@@ -188,9 +188,41 @@ const LIVE_FUNCTION_DECLARATIONS = [
   }
 ];
 
+// Gemini keys stay server-side and may use any of the provider variable names
+// already supported by the original ArixAI project / Google Gen AI SDK.
 function getGeminiKeys() {
   const env = globalThis.process?.env || {};
-  return [env.GEMINI_API_KEY_1, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3, env.GEMINI_API_KEY_4, env.GEMINI_API_KEY_5, env.GEMINI_API_KEY_6, env.GEMINI_API_KEY_7, env.GEMINI_API_KEY_8, env.GEMINI_API_KEY_9, env.GEMINI_API_KEY].filter(Boolean);
+  return [
+    env.GEMINI_API_KEY_1, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3,
+    env.GEMINI_API_KEY_4, env.GEMINI_API_KEY_5, env.GEMINI_API_KEY_6,
+    env.GEMINI_API_KEY_7, env.GEMINI_API_KEY_8, env.GEMINI_API_KEY_9,
+    env.GEMINI_API_KEY, env.GOOGLE_API_KEY, env.GOOGLE_GENAI_API_KEY,
+    env.GOOGLE_GENERATIVE_AI_API_KEY
+  ].map(value => String(value || '').trim()).filter(Boolean)
+    .filter((value, index, all) => all.indexOf(value) === index);
+}
+
+// These four Groq credentials are migrated from the original server-only
+// api/app-builder.js file. They are used only by this server route, never sent
+// to the browser. Keep environment overrides first, as in the original app.
+const ORIGINAL_ARIX_GROQ_KEYS = [
+  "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",
+  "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",
+  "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",
+  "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"
+];
+
+function getGroqKeys() {
+  const env = globalThis.process?.env || {};
+  return [
+    env.GROQ_API_KEY, env.GROQ_API_KEY_1, env.GROQ_KEY, env.GROQ_KEY_1,
+    env.GROQ_API_KEY_2, env.GROQ_KEY_2,
+    env.GROQ_API_KEY_3, env.GROQ_KEY_3,
+    env.GROQ_API_KEY_4, env.GROQ_KEY_4,
+    env.GROQ_API_KEY_5, env.GROQ_KEY_5,
+    ...ORIGINAL_ARIX_GROQ_KEYS
+  ].map(value => String(value || '').trim()).filter(Boolean)
+    .filter((value, index, all) => all.indexOf(value) === index);
 }
 
 async function createLiveToken(userId) {
@@ -220,9 +252,10 @@ async function createLiveToken(userId) {
   };
 
   let lastStatus = 502;
+  let lastProviderMessage = '';
   for (const key of keys) {
     try {
-      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/auth_tokens', {
+      const response = await fetch('https://generativelanguage.googleapis.com/v1alpha/auth_tokens', {
         method: 'POST',
         headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -236,12 +269,20 @@ async function createLiveToken(userId) {
         }),
         signal: AbortSignal.timeout(12000)
       });
+      const responseText = await response.text();
+      let payload = {};
+      try { payload = responseText ? JSON.parse(responseText) : {}; } catch { payload = {}; }
       if (!response.ok) {
         lastStatus = response.status;
+        lastProviderMessage = String(payload?.error?.message || payload?.message || responseText || `HTTP ${response.status}`)
+          .replace(/[\r\n\t]+/g, ' ').slice(0, 280);
         continue;
       }
-      const payload = await response.json();
-      if (!payload?.name || typeof payload.name !== 'string') continue;
+      if (!payload?.name || typeof payload.name !== 'string') {
+        lastStatus = 502;
+        lastProviderMessage = 'Google returned a successful response without an ephemeral token name.';
+        continue;
+      }
       return {
         token: payload.name,
         model: LIVE_MODEL,
@@ -254,7 +295,10 @@ async function createLiveToken(userId) {
       // Try the next configured Gemini key without exposing provider credentials.
     }
   }
-  const error = new Error(lastStatus === 429 ? 'Gemini Live rate limit reached. Wait before retrying.' : 'Gemini could not issue a Live session token. Check that the configured key has Live API access and try again.');
+  const details = lastProviderMessage ? ` Google response: ${lastProviderMessage}` : '';
+  const error = new Error(lastStatus === 429
+    ? `Gemini Live rate limit reached. Wait before retrying.${details}`
+    : `Gemini Live token creation failed (HTTP ${lastStatus}). Confirm the existing Gemini Developer API key is valid for Live API and retry.${details}`);
   error.status = lastStatus === 429 ? 429 : 502;
   error.code = 'LIVE_TOKEN_ISSUE_FAILED';
   throw error;
@@ -279,8 +323,10 @@ function parseJsonText(raw) {
 
 async function callGemini(prompt) {
   const env = globalThis.process?.env || {};
-  const keys = [env.GEMINI_API_KEY_1, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3, env.GEMINI_API_KEY_4, env.GEMINI_API_KEY_5, env.GEMINI_API_KEY_6, env.GEMINI_API_KEY_7, env.GEMINI_API_KEY_8, env.GEMINI_API_KEY_9, env.GEMINI_API_KEY].filter(Boolean);
-  const model = String(env.ARIX_NEXUS_GEMINI_MODEL || 'gemini-3.8-flash');
+  const keys = getGeminiKeys();
+  // Use the current Gemini Flash text model for compilation. Gemini 3.8 Live
+  // remains reserved for bidirectional audio/video sessions.
+  const model = String(env.ARIX_NEXUS_GEMINI_MODEL || env.ARIX_GEMINI_FAST_MODEL || env.ARIX_GEMINI_MODEL || 'gemini-3.8-flash').trim();
   for (const key of keys) {
     try {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
@@ -304,14 +350,15 @@ async function callGemini(prompt) {
 
 async function callGroq(prompt, instruction) {
   const env = globalThis.process?.env || {};
-  const keys = [env.GROQ_API_KEY, env.GROQ_API_KEY_2, env.GROQ_KEY_2, env.GROQ_API_KEY_3, env.GROQ_KEY_3, env.GROQ_API_KEY_4, env.GROQ_KEY_4, env.GROQ_API_KEY_5, env.GROQ_KEY_5].filter(Boolean);
+  const keys = getGroqKeys();
+  const model = String(env.ARIX_GROQ_CHEAP_MODEL || env.ARIX_GROQ_STRONG_MODEL || 'openai/gpt-oss-20b').trim();
   for (const key of keys) {
     try {
       const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'llama-3.3-70b-versatile',
+          model,
           temperature: 0.1,
           response_format: { type: 'json_object' },
           messages: [
@@ -424,7 +471,7 @@ async function compileInstruction(instruction, context = {}) {
   const systemPrompt = `You are the ARIXAI NEXUS Intent Compiler. Translate a user's instruction into a cautious, reviewable action plan. Do not execute anything. Do not claim access to devices, emails, calendars, files, payments, or app usage. Never invent dates, times, people, providers, limits, or device state. Preserve exceptions and conditions. Separate local task/reminder creation from Android device actions and third-party connector actions. Sending, purchasing, deleting, sharing, financial operations, calls and messages always require explicit approval. If a request is ambiguous, create a review_required action and explain the ambiguity. Use only these domains: ${[...DOMAINS].join(', ')}. Use action types from this list only: ${[...LOCAL_ACTIONS, ...DEVICE_ACTIONS, ...CONNECTOR_ACTIONS].join(', ')}. Return strict JSON with keys: objective, summary, actions [{type,domain,description,parameters}], policies [{name,domain,description,config}], flows [{name,trigger,conditions,exceptions,steps}]. Keep parameters plain JSON. User timezone: ${String(context.timezone || 'Asia/Kolkata')}. Current local time supplied by user: ${String(context.now || 'not supplied')}.`;
   const raw = await callGemini(systemPrompt + `\nUser instruction: ${instruction}`) || await callGroq(systemPrompt, instruction);
   if (!raw) {
-    const error = new Error('No configured Gemini or Groq provider completed the intent compilation. Set an existing server-side model key in Vercel Environment Variables.');
+    const error = new Error('NEXUS could not complete intent compilation with the available Gemini or Groq providers. Check provider-key validity, model availability, and provider rate limits; the original ArixAI server-side Groq fallback keys are also enabled.');
     error.status = 503;
     error.code = 'NEXUS_INTENT_PROVIDER_UNAVAILABLE';
     throw error;
