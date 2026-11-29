@@ -10,8 +10,8 @@ export default async function handler(req) {
         const { deviceId, action, token, query, fileId } = payload;
         
         // Hardcoded Upstash Credentials
-        const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || '').replace(/\/$/, '');
-        const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || '');
+        const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
+        const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
 
         if (!deviceId || !action) return new Response(JSON.stringify({ error: 'Missing parameters' }), { status: 400 });
 

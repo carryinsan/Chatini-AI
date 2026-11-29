@@ -12,8 +12,8 @@ export default async function handler(req) {
         // ============================================================================
         // NEW UPSTASH CREDENTIALS (INJECTED)
         // ============================================================================
-        const RAW_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || '';
-        const RAW_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || '';
+        const RAW_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io";
+        const RAW_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw";
 
         const UPSTASH_URL = RAW_URL.trim().replace(/\/$/, '');
         const UPSTASH_TOKEN = RAW_TOKEN.trim();

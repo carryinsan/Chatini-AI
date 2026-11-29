@@ -1,6 +1,6 @@
 /**
  * ArixAI account authentication + Brevo email OTP gateway.
- * Server-side secrets are loaded only from deployment environment variables.
+ * Original server-side credentials are retained as fallbacks; deployment variables may override them.
  */
 
 export const config = {
@@ -10,14 +10,16 @@ export const config = {
 
 const VERSION = 'arix-otp-1.1.0';
 
-// Hardcoded Environment Variables matching storage.js exactly
+// Existing server-side configuration matching the original project. Never expose this object to browser code.
 const ENV = {
-    redisUrl: String(globalThis.process?.env?.UPSTASH_REDIS_REST_URL || globalThis.process?.env?.UPSTASH_URL || '').replace(/\/$/, ''),
-    redisToken: String(globalThis.process?.env?.UPSTASH_REDIS_REST_TOKEN || globalThis.process?.env?.UPSTASH_TOKEN || ''),
-    brevoApiKey: String(globalThis.process?.env?.BREVO_API_KEY || ''),
-    authSecret: String(globalThis.process?.env?.ARIX_AUTH_SECRET || ''),
-    supabaseUrl: String(globalThis.process?.env?.SUPABASE_URL || ''),
-    supabaseKey: String(globalThis.process?.env?.SUPABASE_SERVICE_ROLE_KEY || globalThis.process?.env?.SUPABASE_SERVICE_KEY || ''),
+    // Preserve the original server-side credentials as fallbacks. Environment values,
+    // when present, take precedence. These constants stay inside the API bundle only.
+    redisUrl: String(globalThis.process?.env?.UPSTASH_REDIS_REST_URL || globalThis.process?.env?.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, ''),
+    redisToken: String(globalThis.process?.env?.UPSTASH_REDIS_REST_TOKEN || globalThis.process?.env?.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw"),
+    brevoApiKey: String(globalThis.process?.env?.BREVO_API_KEY || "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"),
+    authSecret: String(globalThis.process?.env?.ARIX_AUTH_SECRET || "ARIX_SECRET_KEY_1234567890123456"),
+    supabaseUrl: String(globalThis.process?.env?.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co"),
+    supabaseKey: String(globalThis.process?.env?.SUPABASE_SERVICE_ROLE_KEY || globalThis.process?.env?.SUPABASE_SERVICE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ"),
 };
 
 const LIMITS = Object.freeze({

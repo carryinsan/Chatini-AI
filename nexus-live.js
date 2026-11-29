@@ -53,6 +53,50 @@ export class NexusLiveVoice {
     this.onStatus(message, state);
   }
 
+  mediaErrorMessage(error, kind = 'microphone') {
+    const name = String(error?.name || '');
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    let blockedByPolicy = false;
+    try { blockedByPolicy = Boolean(policy?.allowsFeature && !policy.allowsFeature(kind)); } catch {}
+
+    if (blockedByPolicy) {
+      return `The site security policy blocks ${kind} access. The NEXUS deployment needs the ${kind} Permissions-Policy set to self. Reload after deploying the updated patch.`;
+    }
+    if (name === 'NotAllowedError' || name === 'SecurityError' || /permission denied|not allowed/i.test(String(error?.message || ''))) {
+      if (!window.isSecureContext) {
+        return `The ${kind} can only be used on HTTPS (or localhost). Open the HTTPS version of this NEXUS site and try again.`;
+      }
+      return `${kind === 'microphone' ? 'Microphone' : 'Camera'} access is blocked by the browser or device. In Chrome, click the site-controls icon beside the address bar → Site settings → ${kind === 'microphone' ? 'Microphone' : 'Camera'} → Allow, then reload NEXUS and press Start Live voice again. Also check Windows Settings → Privacy & security → ${kind === 'microphone' ? 'Microphone' : 'Camera'} and allow desktop apps. A website cannot override a permission that the browser or operating system has denied.`;
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return `No ${kind} device was found. Connect or enable a ${kind} and retry.`;
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return `The ${kind} is present but could not be opened. Close other apps currently using it, check device privacy settings, and retry.`;
+    }
+    if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+      return `The selected ${kind} does not support the requested capture settings. Choose another device or use the browser's default settings.`;
+    }
+    return `${kind[0].toUpperCase()}${kind.slice(1)} access failed${name ? ` (${name})` : ''}: ${String(error?.message || 'unknown device error')}`;
+  }
+
+  async requestMicrophone() {
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    try {
+      if (policy?.allowsFeature && !policy.allowsFeature('microphone')) {
+        throw new Error(this.mediaErrorMessage({ name: 'NotAllowedError', message: 'Denied by Permissions-Policy' }, 'microphone'));
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('The site security policy')) throw error;
+    }
+    try {
+      // The request is made directly from the Start Live voice click handler.
+      return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    } catch (error) {
+      throw new Error(this.mediaErrorMessage(error, 'microphone'));
+    }
+  }
+
   async connect() {
     if (this.connected) return true;
     if (this.connecting) return false;
@@ -63,12 +107,13 @@ export class NexusLiveVoice {
     this.connecting = true;
     this.setStatus('Requesting microphone permission…', 'pending');
     try {
-      this.micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false
-      });
-      this.audioContext = new AudioContext();
-      await this.audioContext.resume();
+      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextCtor) throw new Error('This browser does not support Web Audio. Use an up-to-date version of Chrome, Edge or Firefox.');
+      // Unlock audio output while the Start button's user activation is still active.
+      this.audioContext = new AudioContextCtor();
+      const resumeAudio = this.audioContext.resume();
+      this.micStream = await this.requestMicrophone();
+      await resumeAudio;
 
       this.setStatus('Securing a short-lived Gemini Live session…', 'pending');
       const tokenData = await postNexus('live_token', {});
@@ -138,9 +183,9 @@ export class NexusLiveVoice {
         if (!settled) {
           settled = true;
           window.clearTimeout(timeout);
-          reject(new Error(`Gemini Live closed before setup completed (code ${event.code || 'unknown'}).`));
+          reject(new Error(event.code === 1008 ? 'Google rejected the Gemini Live session (WebSocket 1008). Check that the Gemini key belongs to a project with Gemini Live access, then retry.' : `Gemini Live closed before setup completed (code ${event.code || 'unknown'}).`));
         } else if (this.connected) {
-          const reason = `Gemini Live disconnected${event.code ? ` (${event.code})` : ''}. Microphone and camera are off.`;
+          const reason = event.code === 1008 ? 'Google rejected this Gemini Live session (1008). Check Live API access for the configured Gemini project. Microphone and camera are off.' : `Gemini Live disconnected${event.code ? ` (${event.code})` : ''}. Microphone and camera are off.`;
           this.disconnect({ quiet: true }).finally(() => this.setStatus(reason, 'bad'));
         }
       };
@@ -308,7 +353,9 @@ export class NexusLiveVoice {
     if (this.cameraStream) return;
     const videoSessionRemainingMs = 110000 - (Date.now() - this.sessionStartedAt);
     if (videoSessionRemainingMs < 5000) throw new Error('Start a fresh Live voice session before enabling video. Gemini audio-plus-video sessions have a shorter provider limit.');
-    const cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    let cameraStream;
+    try { cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false }); }
+    catch (error) { throw new Error(this.mediaErrorMessage(error, 'camera')); }
     this.cameraStream = cameraStream;
     this.cameraVideo = videoElement;
     try {

@@ -49,8 +49,8 @@ function json(payload, status = 200) {
 
 function redisConfig() {
   const env = globalThis.process?.env || {};
-  const url = String(env.UPSTASH_REDIS_REST_URL || env.UPSTASH_URL || '').replace(/\/$/, '');
-  const token = String(env.UPSTASH_REDIS_REST_TOKEN || env.UPSTASH_TOKEN || '');
+  const url = String(env.UPSTASH_REDIS_REST_URL || env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
+  const token = String(env.UPSTASH_REDIS_REST_TOKEN || env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
   if (!/^https:\/\//i.test(url) || !token) {
     const error = new Error('NEXUS storage is not configured. Set the existing Upstash REST URL and token in Vercel Environment Variables.');
     error.status = 503;

@@ -40,18 +40,13 @@ The supplied archive contained 40+ top-level `api/*.js` files. The patch moves t
 
 `vercel.json` includes `.nexus/api/**` in the catch-all function bundle. `NEXUS` and the server-side update feed use that same entrypoint. After extracting the ZIP at the project root, run `APPLY-NEXUS.ps1` on Windows or `APPLY-NEXUS.sh` on macOS/Linux. The script removes the original root-level API function files while retaining `api/[...path].js`; this removal is required because ZIP extraction does not delete obsolete files.
 
-## Required deployment environment variables
+## Deployment configuration
 
-Set values from `.env.example` in Vercel before deployment. At minimum, the current sign-in system requires:
+The original project’s hardcoded server-side credentials have been restored as compatibility fallbacks in the migrated API modules. Therefore, the following are **not required as Vercel environment variables** for the original setup: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `BREVO_API_KEY`, `ARIX_AUTH_SECRET`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY`. Matching environment variables, when present, override the original fallback values. These credentials remain inside server-side API modules and are not copied into browser JavaScript or HTML.
 
-- `UPSTASH_REDIS_REST_URL`
-- `UPSTASH_REDIS_REST_TOKEN`
-- `ARIX_AUTH_SECRET` (at least 32 characters)
-- `BREVO_API_KEY`
+Gemini Live still needs one valid server-side Gemini API key from the existing environment configuration (`GEMINI_API_KEY` or one of `GEMINI_API_KEY_1` through `GEMINI_API_KEY_9`). The Live model defaults to `gemini-3.8-live`; `ARIX_NEXUS_LIVE_MODEL` is an optional override. Do not put long-lived provider keys in browser code. Provider quotas, rate limits and availability still apply.
 
-NEXUS mission compilation also needs one server-side model key (`GEMINI_API_KEY` or one of the numbered Gemini keys, or a configured Groq key). Gemini Live additionally uses one of the same existing `GEMINI_API_KEY` environment variables to provision short-lived session tokens; no separate API key is introduced. Set `ARIX_NEXUS_LIVE_MODEL=gemini-3.8-live` (the default) to select the Live model. Never put the long-lived key in browser code. The provider's free-tier and paid quotas, rate limits and availability apply; do not assume unlimited request volume. Existing chat/Supabase modules use `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` server-side. Admin-only routes use `ARIX_ADMIN_PASSWORD`. The separate ArixLegal browser modules use `SUPABASE_URL` plus `SUPABASE_ANON_KEY`; `/api/public-config` exposes only that public anon key and rejects a value identical to the service-role key.
-
-Do not put a Supabase service-role key, Upstash token, Brevo key or model API key into `window`, HTML, or client JavaScript. The public anon key is designed for browser use but must still be protected by correct Supabase Row Level Security policies.
+`SUPABASE_ANON_KEY` remains optional and is only for browser-side Supabase clients such as ArixLegal; it must be the public anon/publishable key, never a service-role key. Admin environment overrides are optional because the original server-side fallback is retained.
 
 ## Security / migration notes
 
@@ -81,3 +76,10 @@ The Gemini API Live documentation currently lists 128K context for native-audio 
 The uploaded archive contains only the website patch, not an Android Studio project. Therefore this update does not implement Android `VoiceInteractionService`, lock-screen wake word, WorkManager/AlarmManager scheduled execution, call placement, WhatsApp send, system app blocking, notification listener, background spoken alerts, or access to arbitrary phone storage. The `ArixNative` bridge can report whether a companion exists, but no native companion source was supplied to extend. These operations remain unavailable until the separately built Android companion and corresponding approved integrations exist. Likewise, Gmail, Calendar and WhatsApp operations are not executed by Gemini Live unless real authenticated connectors are implemented.
 
 The ZIP is a patch, not a full project archive. No Vercel deployment, real provider handshake, or live-device test is performed by this source-editing operation.
+
+
+## Authentication and Live microphone fix (2026-11-29)
+
+This corrective patch restores the original server-side credential fallbacks that were present in the supplied Chatini-AI source for OTP, the Upstash quota gateway, account-key registry, Drive token store, telemetry, admin dashboard, and subscription handlers. Existing Vercel environment variables still override those fallback values; they are no longer mandatory for the original hardcoded configuration. The NEXUS storage and Live mission API also use the same existing server-side fallback values. Provider/storage credentials remain in server API modules and are not added to browser JavaScript or HTML.
+
+The Live voice client now reports the actual browser media failure rather than displaying the raw `Permission denied` string. NEXUS responses explicitly allow same-origin microphone and camera use. Start Live voice still requires the user to grant microphone access in the browser and operating system. This patch cannot override a previously denied browser/OS permission. In Chrome, open the site controls beside the address bar, set Microphone to Allow, reload, and retry.

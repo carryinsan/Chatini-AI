@@ -4,24 +4,66 @@
     {
       "source": "/api/(.*)",
       "headers": [
-        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0, s-maxage=0" },
-        { "key": "Pragma", "value": "no-cache" },
-        { "key": "Expires", "value": "0" }
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0, s-maxage=0"
+        },
+        {
+          "key": "Pragma",
+          "value": "no-cache"
+        },
+        {
+          "key": "Expires",
+          "value": "0"
+        }
       ]
     },
     {
       "source": "/(.*)\\.(js|html|json)",
       "headers": [
-        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
-        { "key": "Pragma", "value": "no-cache" }
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate, max-age=0"
+        },
+        {
+          "key": "Pragma",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
+      "source": "/nexus",
+      "headers": [
+        {
+          "key": "Permissions-Policy",
+          "value": "microphone=(self), camera=(self), autoplay=(self)"
+        }
+      ]
+    },
+    {
+      "source": "/nexus.html",
+      "headers": [
+        {
+          "key": "Permissions-Policy",
+          "value": "microphone=(self), camera=(self), autoplay=(self)"
+        }
       ]
     }
   ],
   "functions": {
-    "api/[...path].js": { "maxDuration": 60, "includeFiles": ".nexus/api/**" }
+    "api/[...path].js": {
+      "maxDuration": 60,
+      "includeFiles": ".nexus/api/**"
+    }
   },
   "rewrites": [
-    { "source": "/reality", "destination": "/reality.html" },
-    { "source": "/nexus", "destination": "/nexus.html" }
+    {
+      "source": "/reality",
+      "destination": "/reality.html"
+    },
+    {
+      "source": "/nexus",
+      "destination": "/nexus.html"
+    }
   ]
 }

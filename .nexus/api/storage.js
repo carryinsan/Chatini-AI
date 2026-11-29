@@ -19,7 +19,7 @@
  * - Rate limiting, strict payload limits, same-origin validation, fail-closed configuration,
  *   transactional writes, and non-sensitive error responses are enforced here.
  *
- * Environment variables (Vercel server-side only):
+ * Optional environment overrides (Vercel server-side only):
  *   SUPABASE_URL
  *   SUPABASE_SERVICE_ROLE_KEY
  *   UPSTASH_REDIS_REST_URL (or UPSTASH_URL)
@@ -27,8 +27,8 @@
  *   ARIX_AUTH_SECRET
  *
  * IMPORTANT:
- * Never hardcode the Supabase service key or Upstash token. Credentials pasted into chat/source
- * should be rotated before production use.
+ * Legacy credentials are retained only in this server-side module for compatibility with the
+ * original project. Never copy these values into browser code, HTML, or client-side bundles.
  */
 
 import { authenticateArixSession } from './otp.js';
@@ -42,11 +42,13 @@ const VERSION = 'arix-storage-1.1.0';
 
 const SERVER_ENV = globalThis.process?.env || {};
 const ENV = Object.freeze({
-    supabaseUrl: String(SERVER_ENV.SUPABASE_URL || ''),
-    supabaseKey: String(SERVER_ENV.SUPABASE_SERVICE_ROLE_KEY || SERVER_ENV.SUPABASE_SERVICE_KEY || ''),
-    redisUrl: String(SERVER_ENV.UPSTASH_REDIS_REST_URL || SERVER_ENV.UPSTASH_URL || '').replace(/\/$/, ''),
-    redisToken: String(SERVER_ENV.UPSTASH_REDIS_REST_TOKEN || SERVER_ENV.UPSTASH_TOKEN || ''),
-    authSecret: String(SERVER_ENV.ARIX_AUTH_SECRET || '')
+    // Keep the originally supplied server credentials as fallback values.
+    // They are referenced only by this server-side API module.
+    supabaseUrl: String(SERVER_ENV.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co"),
+    supabaseKey: String(SERVER_ENV.SUPABASE_SERVICE_ROLE_KEY || SERVER_ENV.SUPABASE_SERVICE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ"),
+    redisUrl: String(SERVER_ENV.UPSTASH_REDIS_REST_URL || SERVER_ENV.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, ''),
+    redisToken: String(SERVER_ENV.UPSTASH_REDIS_REST_TOKEN || SERVER_ENV.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw"),
+    authSecret: String(SERVER_ENV.ARIX_AUTH_SECRET || "ARIX_SECRET_KEY_1234567890123456")
 });
 
 const APP_ORIGINS = new Set([
