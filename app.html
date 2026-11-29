@@ -1121,6 +1121,7 @@ body {
             </div>
             <div id="adv-int-content" class="hidden space-y-0.5 pl-2 border-l-2 border-gray-100 ml-3 py-1">
                 <button onclick="if(window.innerWidth < 1024) toggleSidebar(); openPulseModal();" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-cyan-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-lightning text-sm text-cyan-500 group-hover:scale-110 transition-transform"></i> Your Tasks</button>
+                <a href="./nexus.html" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-slate-100 text-gray-700 py-2 rounded-xl text-xs font-bold transition-colors group"><i class="ph-bold ph-orbit text-sm text-slate-900 group-hover:scale-110 transition-transform"></i> ARIXAI NEXUS</a>
                 <a href="./arixchat.html" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-emerald-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-chats-circle text-sm text-emerald-600 group-hover:scale-110 transition-transform"></i> ArixChat</a>
                 <button onclick="openExtModal()" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-purple-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-brain text-sm text-purple-500 group-hover:scale-110 transition-transform"></i> Manage Extensions</button>
                 <button onclick="generateBrainMap()" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-blue-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-graph text-sm text-blue-500 group-hover:scale-110 transition-transform"></i> Constellation Map</button>
@@ -1879,12 +1880,9 @@ window.onload = async () => {
         // Browser code must never contain an Upstash bearer token. Configure any
         // update-service credentials through a safe, scoped public mechanism or
         // move authenticated Redis calls behind a server endpoint.
-        if (window.AppUpdates && typeof window.AppUpdates.init === 'function' &&
-            window.UPSTASH_REDIS_REST_URL && window.UPSTASH_REDIS_REST_TOKEN) {
+        if (window.AppUpdates && typeof window.AppUpdates.init === 'function') {
             window.AppUpdates.init({
-                redisUrl: window.UPSTASH_REDIS_REST_URL,
-                redisToken: window.UPSTASH_REDIS_REST_TOKEN,
-                redisKey: 'app:system_update',
+                endpoint: '/api/updates',
                 settingsMountSelector: '#arix-settings-updates-slot',
                 autoCheck: true
             });

@@ -7,22 +7,18 @@
  */
 
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_CONFIG } from '../api/file.js';
+import { getSupabaseConfig } from '../lib/public-config.js';
 
-// 1. Fail-Safe Client Initialization
-let supabase;
-try {
-    if (!SUPABASE_CONFIG || !SUPABASE_CONFIG.URL || !SUPABASE_CONFIG.KEY) {
-        throw new Error("Missing Supabase configuration in api/file.js");
-    }
-    // Initialize the Supabase client
-    supabase = createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.KEY);
-    console.log("[Auth] Supabase client initialized successfully.");
-} catch (error) {
-    console.error("[Auth Error] Failed to initialize Supabase:", error.message);
-    // Prevents crashing the entire app if ad-blockers or network issues block initialization
-    supabase = null; 
-}
+// Public anon configuration is loaded from the server; service-role secrets stay server-side.
+let supabase = null;
+const supabaseReady = getSupabaseConfig().then(config => {
+    supabase = createClient(config.URL, config.KEY);
+    console.log('[Auth] Supabase public client initialized.');
+    return supabase;
+}).catch(error => {
+    console.error('[Auth Error] Supabase public configuration unavailable:', error.message);
+    return null;
+});
 
 /**
  * Registers a new Advocate on ArixLegal.
@@ -33,6 +29,7 @@ try {
  * @returns {Promise<Object>} { success: boolean, data: object|null, error: string|null }
  */
 export async function registerAdvocate(email, password, username, fullName) {
+    await supabaseReady;
     if (!supabase) return { success: false, error: "Database connection offline.", data: null };
 
     // Input Validation
@@ -80,6 +77,7 @@ export async function registerAdvocate(email, password, username, fullName) {
  * @returns {Promise<Object>} { success: boolean, session: object|null, error: string|null }
  */
 export async function loginAdvocate(email, password) {
+    await supabaseReady;
     if (!supabase) return { success: false, error: "Database connection offline.", session: null };
 
     if (!email || !password) {
@@ -112,6 +110,7 @@ export async function loginAdvocate(email, password) {
  * @returns {Promise<Object>} { success: boolean, error: string|null }
  */
 export async function logoutAdvocate() {
+    await supabaseReady;
     if (!supabase) return { success: false, error: "Database connection offline." };
 
     try {
@@ -131,6 +130,7 @@ export async function logoutAdvocate() {
  * @returns {Promise<Object|null>} The active session object or null if not logged in.
  */
 export async function getActiveSession() {
+    await supabaseReady;
     if (!supabase) return null;
     
     try {

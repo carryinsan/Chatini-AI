@@ -1920,12 +1920,9 @@ window.onload = async () => {
         // Browser code must never contain an Upstash bearer token. Configure any
         // update-service credentials through a safe, scoped public mechanism or
         // move authenticated Redis calls behind a server endpoint.
-        if (window.AppUpdates && typeof window.AppUpdates.init === 'function' &&
-            window.UPSTASH_REDIS_REST_URL && window.UPSTASH_REDIS_REST_TOKEN) {
+        if (window.AppUpdates && typeof window.AppUpdates.init === 'function') {
             window.AppUpdates.init({
-                redisUrl: window.UPSTASH_REDIS_REST_URL,
-                redisToken: window.UPSTASH_REDIS_REST_TOKEN,
-                redisKey: 'app:system_update',
+                endpoint: '/api/updates',
                 settingsMountSelector: '#arix-settings-updates-slot',
                 autoCheck: true
             });

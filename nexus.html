@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#101828" />
+  <title>ArixAI NEXUS — Personal Autonomy OS</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root{--ink:#101828;--muted:#667085;--line:#e6eaf0;--soft:#f7f9fc;--panel:#fff;--navy:#101828;--cyan:#0e7490;--blue:#2563eb;--green:#16845b;--amber:#a85c08;--red:#b42318;--shadow:0 18px 55px rgba(16,24,40,.07)}
+    *{box-sizing:border-box}body{margin:0;background:#f6f8fb;color:var(--ink);font-family:'DM Sans',sans-serif}button,input,textarea,select{font:inherit}button{cursor:pointer}a{color:inherit;text-decoration:none}.shell{min-height:100vh}.topbar{height:70px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 clamp(16px,4vw,52px);position:sticky;top:0;z-index:20}.brand{display:flex;align-items:center;gap:12px;font:800 17px Manrope}.brand-mark{width:36px;height:36px;border-radius:12px;background:linear-gradient(145deg,#101828,#334155);color:#fff;display:grid;place-items:center;font-size:15px;box-shadow:0 7px 18px #10182826}.brand small{display:block;color:#98a2b3;font:600 10px 'DM Sans';letter-spacing:.16em;text-transform:uppercase;margin-top:2px}.top-actions{display:flex;gap:10px;align-items:center}.pill{border:1px solid var(--line);border-radius:999px;padding:7px 11px;font-size:12px;color:#475467;background:#fff;display:inline-flex;align-items:center;gap:7px}.dot{width:7px;height:7px;border-radius:50%;background:#d0d5dd}.dot.ok{background:#12b76a}.dot.warn{background:#f79009}.button{border:0;border-radius:11px;padding:10px 14px;font-weight:700;font-size:13px;transition:.18s}.button:disabled{opacity:.5;cursor:not-allowed}.button.primary{background:var(--navy);color:#fff}.button.primary:hover{background:#26354a}.button.ghost{background:#fff;border:1px solid var(--line);color:#344054}.button.danger{background:#fff1f0;color:#b42318;border:1px solid #fecdca}.button.small{padding:7px 10px;font-size:12px;border-radius:9px}.layout{max-width:1440px;margin:auto;padding:26px clamp(14px,3vw,42px) 54px;display:grid;grid-template-columns:220px minmax(0,1fr);gap:24px}.side{position:sticky;top:92px;align-self:start}.side-title{color:#98a2b3;font-size:10px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;padding:12px 12px 8px}.nav{display:grid;gap:4px}.nav button{border:0;background:transparent;text-align:left;color:#475467;padding:11px 12px;border-radius:10px;font-weight:600;font-size:13px;display:flex;gap:10px;align-items:center}.nav button.active,.nav button:hover{background:#eaf0f7;color:#101828}.nav .glyph{width:20px;text-align:center;color:#667085}.side-note{margin-top:20px;padding:14px;background:#fff;border:1px solid var(--line);border-radius:14px;color:#667085;font-size:11px;line-height:1.55}.main{min-width:0}.hero{background:linear-gradient(120deg,#101828,#1e3348 65%,#155e75);color:#fff;border-radius:22px;padding:27px clamp(18px,3vw,32px);box-shadow:var(--shadow);position:relative;overflow:hidden}.hero:after{content:"";position:absolute;width:310px;height:310px;border:1px solid #ffffff17;border-radius:50%;right:-95px;top:-150px;box-shadow:0 0 0 34px #ffffff08,0 0 0 70px #ffffff05}.eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;text-transform:uppercase;color:#80d7e5}.hero h1{font:800 clamp(25px,3vw,36px) Manrope;letter-spacing:-.04em;margin:9px 0 7px}.hero p{max-width:700px;color:#d5e0ea;margin:0;line-height:1.65;font-size:14px}.composer{position:relative;z-index:1;margin-top:23px;background:#fff;border-radius:15px;padding:11px;display:grid;grid-template-columns:1fr auto auto;gap:10px}.composer textarea{border:0;outline:0;resize:vertical;min-height:70px;max-height:190px;padding:9px 10px;color:#101828;font-size:14px}.composer .button{align-self:end;min-width:120px;min-height:43px}.chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px;position:relative;z-index:1}.chip{border:1px solid #ffffff35;background:#ffffff12;color:#eff9fb;border-radius:99px;padding:6px 10px;font-size:11px}.grid{display:grid;gap:14px}.metrics{grid-template-columns:repeat(4,minmax(0,1fr));margin:18px 0}.metric,.panel,.domain-card,.permission-group,.connector-card{background:#fff;border:1px solid var(--line);border-radius:16px}.metric{padding:17px}.metric .label{font-size:11px;color:#667085;font-weight:700}.metric .value{font:800 28px Manrope;margin-top:6px;letter-spacing:-.04em}.metric .hint{font-size:10px;color:#98a2b3;margin-top:3px}.panel{padding:20px;margin-top:15px;box-shadow:0 4px 20px rgba(16,24,40,.025)}.panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}.panel-head h2{font:800 17px Manrope;margin:0;letter-spacing:-.02em}.panel-head p{color:#667085;font-size:12px;margin:5px 0 0;line-height:1.5}.subtle{color:#98a2b3;font-size:11px}.empty{border:1px dashed #d0d5dd;border-radius:13px;padding:23px;text-align:center;color:#667085;font-size:12px;line-height:1.6}.mission-list,.flow-list,.task-list{display:grid;gap:10px}.mission,.flow,.task{border:1px solid var(--line);border-radius:13px;padding:14px;background:#fff}.item-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.item-title{font-weight:800;font-size:13px}.item-desc{font-size:11px;color:#667085;line-height:1.55;margin-top:5px}.status{font-size:10px;font-weight:800;border-radius:99px;padding:5px 8px;background:#f2f4f7;color:#475467;white-space:nowrap}.status.good{background:#ecfdf3;color:#027a48}.status.wait{background:#fffaeb;color:#b54708}.status.bad{background:#fef3f2;color:#b42318}.action-line{border-top:1px solid #f0f2f5;margin-top:10px;padding-top:9px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#667085}.action-list{display:grid;gap:7px;margin-top:10px}.action-row{background:#f8fafc;border-radius:10px;padding:9px 10px;display:flex;justify-content:space-between;gap:10px;font-size:11px}.action-row strong{font-weight:700}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.field{display:grid;gap:6px}.field label{font-size:11px;font-weight:700;color:#475467}.field input,.field textarea,.field select,.search{width:100%;border:1px solid #d0d5dd;border-radius:10px;padding:10px 11px;background:#fff;color:#101828;outline:none;font-size:12px}.field input:focus,.field textarea:focus,.field select:focus,.search:focus{border-color:#0e7490;box-shadow:0 0 0 3px #0e74901a}.field textarea{min-height:80px;resize:vertical}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.domains{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:14px}.domain-card{padding:15px}.domain-icon{width:34px;height:34px;background:#eff6ff;color:#1d4ed8;border-radius:11px;display:grid;place-items:center;font-weight:800}.domain-card h3{font-size:13px;margin:10px 0 5px}.domain-card p{font-size:11px;line-height:1.5;color:#667085;margin:0;min-height:50px}.domain-card select{margin-top:10px;width:100%;padding:8px;border:1px solid var(--line);border-radius:9px;font-size:11px;background:#fff}.permission-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0 14px}.search{max-width:330px}.permission-group{overflow:hidden;margin-top:10px}.permission-group summary{padding:14px 16px;cursor:pointer;font-weight:800;font-size:13px;display:flex;justify-content:space-between;list-style:none}.permission-group summary::-webkit-details-marker{display:none}.permission-group summary span{font-weight:500;color:#98a2b3;font-size:10px}.group-intro{padding:0 16px 12px;color:#667085;font-size:11px;line-height:1.5}.permission-row{display:grid;grid-template-columns:minmax(175px,1fr) minmax(250px,2fr) minmax(100px,auto);gap:12px;align-items:center;padding:11px 16px;border-top:1px solid #f0f2f5}.permission-row strong{font:700 11px 'DM Sans';overflow-wrap:anywhere}.permission-row p{margin:0;color:#667085;font-size:10px;line-height:1.5}.access-tag{font-size:9px;border-radius:99px;padding:5px 8px;background:#f2f4f7;color:#475467;text-align:center;white-space:nowrap}.access-tag.restrict{background:#fff1f0;color:#b42318}.connector-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}.connector-card{padding:16px}.connector-card h3{font-size:13px;margin:0 0 5px}.connector-card p{color:#667085;font-size:11px;line-height:1.5;min-height:35px;margin:0 0 11px}.callout{border:1px solid #fedf89;background:#fffaeb;color:#93370d;border-radius:12px;padding:12px 14px;font-size:11px;line-height:1.6;margin-top:12px}.callout.info{border-color:#b2ddff;background:#eff8ff;color:#175cd3}.callout.danger{border-color:#fecdca;background:#fef3f2;color:#b42318}.hidden{display:none!important}.toast{position:fixed;bottom:20px;right:20px;z-index:60;background:#101828;color:#fff;padding:12px 16px;border-radius:12px;box-shadow:var(--shadow);font-size:12px;max-width:min(400px,calc(100vw - 40px));opacity:0;transform:translateY(8px);pointer-events:none;transition:.2s}.toast.show{opacity:1;transform:none}.login-card{max-width:650px;margin:48px auto;background:#fff;border:1px solid var(--line);border-radius:18px;padding:26px;text-align:center}.login-card h2{font:800 21px Manrope}.footer-note{margin-top:18px;color:#98a2b3;font-size:10px;line-height:1.55}
+    @media(max-width:1050px){.layout{grid-template-columns:1fr}.side{position:static}.nav{display:flex;overflow-x:auto;padding-bottom:4px}.nav button{white-space:nowrap}.side-title,.side-note{display:none}.domains{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:650px){.topbar{height:60px}.top-actions .pill.account{display:none}.layout{padding:14px 12px 35px;gap:14px}.hero{padding:21px 16px;border-radius:17px}.composer{grid-template-columns:1fr}.composer .button{width:100%}.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.metric{padding:13px}.metric .value{font-size:24px}.domains,.connector-grid,.form-grid{grid-template-columns:1fr}.panel{padding:15px}.permission-row{grid-template-columns:1fr;gap:5px}.permission-row .access-tag{text-align:left;width:max-content}.panel-head{flex-direction:column}.item-top{flex-direction:column}.action-line{align-items:flex-start;flex-direction:column}}
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <a class="brand" href="/app.html"><span class="brand-mark">N</span><span>ARIXAI <small>PERSONAL AUTONOMY OS</small></span></a>
+    <div class="top-actions">
+      <span class="pill"><i class="dot warn" id="device-dot"></i><span id="device-label">Android companion not connected</span></span>
+      <span class="pill account" id="account-label">Checking account…</span>
+      <a class="button ghost small" href="/app.html">Back to ArixAI</a>
+    </div>
+  </header>
+
+  <div class="layout" id="app-shell">
+    <aside class="side">
+      <div class="side-title">NEXUS control</div>
+      <nav class="nav" id="nav">
+        <button class="active" data-section="overview"><span class="glyph">⌂</span>Overview</button>
+        <button data-section="missions"><span class="glyph">◈</span>Missions</button>
+        <button data-section="flows"><span class="glyph">⟳</span>NEXUS FLOW</button>
+        <button data-section="domains"><span class="glyph">▦</span>15 domains</button>
+        <button data-section="mindguard"><span class="glyph">◉</span>MINDGUARD</button>
+        <button data-section="permissions"><span class="glyph">⌑</span>Permission centre</button>
+        <button data-section="connectors"><span class="glyph">⌘</span>Connectors</button>
+        <button data-section="trust"><span class="glyph">♢</span>NEXUS TRUST</button>
+      </nav>
+      <div class="side-note"><strong>One intelligence. Clear boundaries.</strong><br>Every mission is reviewed before sensitive work. Website features never pretend to have Android access or third-party connector access that has not been granted.</div>
+    </aside>
+
+    <main class="main">
+      <section id="section-overview">
+        <div class="hero">
+          <div class="eyebrow">NEXUS LIFE AUTOPILOT</div>
+          <h1>Tell Arix what needs to happen.</h1>
+          <p>NEXUS turns intentions into reviewable missions, personal rules and reusable flows. It records what is approved, what was completed and what still needs a connected capability.</p>
+          <div class="composer">
+            <textarea id="intent-input" placeholder="Example: Help me protect a 7–9 PM study block, set a 45-minute Instagram goal, remind me at 9:30 PM to review the day, and keep emergency calls available."></textarea>
+            <button class="button ghost" id="voice-input-btn" type="button" title="Tap to speak">◉ Speak</button>
+            <button class="button primary" id="compile-btn">✦ Build my plan</button>
+          </div>
+          <div class="subtle" id="voice-status" style="color:#d5e0ea;margin-top:7px">NEXUS AMBIENT · Tap-to-speak when supported by your browser. No always-on microphone or wake word.</div>
+          <div class="chips">
+            <button class="chip" data-prompt="Create a weekday deep-work flow from 7 PM to 9 PM, with a 10-minute break after each hour. Keep emergency communications available.">Study focus</button>
+            <button class="chip" data-prompt="Help me set a 45-minute daily social-app goal and prepare an honest evening report from actual device usage when the Android companion is connected.">MindGuard goal</button>
+            <button class="chip" data-prompt="Every evening at 9:30 PM, remind me to review unfinished tasks and prepare tomorrow's priorities.">Daily review</button>
+            <button class="chip" data-prompt="Prepare a briefing for my next important calendar event and draft a follow-up, but do not send anything without my approval.">Meeting prep</button>
+          </div>
+        </div>
+        <div class="grid metrics">
+          <div class="metric"><div class="label">Missions</div><div class="value" id="metric-missions">—</div><div class="hint">Saved to your account</div></div>
+          <div class="metric"><div class="label">Open tasks</div><div class="value" id="metric-tasks">—</div><div class="hint">Tracked by NEXUS</div></div>
+          <div class="metric"><div class="label">Flows</div><div class="value" id="metric-flows">—</div><div class="hint">Definitions saved</div></div>
+          <div class="metric"><div class="label">Policies</div><div class="value" id="metric-policies">—</div><div class="hint">Rules awaiting enforcement</div></div>
+        </div>
+        <div id="plan-preview" class="panel hidden"></div>
+        <div class="grid" style="grid-template-columns:1.1fr .9fr;gap:14px">
+          <div class="panel">
+            <div class="panel-head"><div><h2>Recent missions</h2><p>Verified status from your NEXUS records.</p></div><button class="button ghost small" data-go="missions">View all</button></div>
+            <div id="recent-missions" class="mission-list"><div class="empty">Loading your missions…</div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><div><h2>Capability status</h2><p>Live integration availability, not illustrative badges.</p></div></div>
+            <div class="task-list">
+              <div class="task"><div class="item-top"><span class="item-title">Cloud mission records</span><span class="status" id="cloud-status">Checking</span></div><div class="item-desc">Per-account storage through the existing Upstash REST configuration.</div></div>
+              <div class="task"><div class="item-top"><span class="item-title">Android device control</span><span class="status wait">Native app required</span></div><div class="item-desc">Screen-time measurement, focus enforcement, notification access and Android settings are not available to this website.</div></div>
+              <div class="task"><div class="item-top"><span class="item-title">Gmail / Calendar</span><span class="status wait">Not connected</span></div><div class="item-desc">External reading, drafting and calendar changes stay unavailable until an authorised connector is configured.</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="panel"><div class="panel-head"><div><h2>NEXUS Tasks & reminders</h2><p>Local tasks created from approved missions. Mark them complete, reopen or dismiss.</p></div><span class="subtle">Synced to your account</span></div><div id="nexus-task-list" class="task-list"><div class="empty">Loading tasks…</div></div></div>
+      </section>
+
+      <section id="section-missions" class="hidden">
+        <div class="panel-head"><div><h2>Mission Control</h2><p>Review, approve, track and remove long-running objectives.</p></div><button class="button ghost small" data-go="overview">Create a mission</button></div>
+        <div id="all-missions" class="mission-list"><div class="empty">Loading missions…</div></div>
+      </section>
+
+      <section id="section-flows" class="hidden">
+        <div class="panel">
+          <div class="panel-head"><div><h2>NEXUS FLOW</h2><p>Create reusable WHEN / IF / UNLESS / UNTIL workflows in natural language.</p></div></div>
+          <div class="callout info">Flows are stored as real user-owned definitions. A persistent scheduler and native trigger adapter are not deployed in this website release, so a saved flow is not represented as actively running.</div>
+          <div class="form-grid" style="margin-top:15px">
+            <div class="field"><label for="flow-name">Flow name</label><input id="flow-name" maxlength="100" placeholder="Weekday study protection" /></div>
+            <div class="field"><label for="flow-trigger">WHEN — trigger</label><input id="flow-trigger" maxlength="120" placeholder="Every weekday at 7 PM" /></div>
+            <div class="field"><label for="flow-conditions">IF — conditions</label><textarea id="flow-conditions" placeholder="Only if I have no class or meeting scheduled"></textarea></div>
+            <div class="field"><label for="flow-exceptions">UNLESS — exceptions</label><textarea id="flow-exceptions" placeholder="Except on holidays and Sundays"></textarea></div>
+            <div class="field" style="grid-column:1/-1"><label for="flow-steps">THEN — steps, one per line</label><textarea id="flow-steps" placeholder="Prepare my study checklist\nActivate the approved focus policy\nRemind me after the session"></textarea></div>
+          </div>
+          <div class="toolbar" style="margin-top:12px"><button class="button primary" id="save-flow-btn">Save flow definition</button><span class="subtle">Saved flows start paused until their execution runtime is connected.</span></div>
+        </div>
+        <div class="panel"><div class="panel-head"><div><h2>Your flows</h2><p>Pause, resume or delete saved definitions.</p></div></div><div id="flow-list" class="flow-list"><div class="empty">No flows saved yet.</div></div></div>
+      </section>
+
+      <section id="section-domains" class="hidden">
+        <div class="panel-head"><div><h2>15 capability domains</h2><p>One NEXUS intelligence coordinating specialist capabilities. Autonomy is configurable per domain.</p></div></div>
+        <div id="domain-grid" class="grid domains"></div>
+      </section>
+
+      <section id="section-mindguard" class="hidden">
+        <div class="panel">
+          <div class="panel-head"><div><h2>NEXUS MINDGUARD</h2><p>Digital wellbeing goals and focus policies, without invented usage metrics.</p></div><span class="status wait">Android access needed</span></div>
+          <div class="callout info">This web release can save your intended limits and routines. It cannot measure other apps or block them. Actual app usage requires Android UsageStatsManager with the user's usage-access approval; enforcement requires a supported platform mechanism and cannot be promised by a normal web page.</div>
+          <div class="form-grid" style="margin-top:15px">
+            <div class="field"><label for="mg-app">App or app category</label><input id="mg-app" maxlength="100" placeholder="Instagram / social apps" /></div>
+            <div class="field"><label for="mg-limit">Daily goal (minutes)</label><input id="mg-limit" type="number" min="1" max="1440" value="45" /></div>
+            <div class="field"><label for="mg-focus">Focus window</label><input id="mg-focus" placeholder="Weekdays, 19:00–21:00" /></div>
+            <div class="field"><label for="mg-exception">Exceptions</label><input id="mg-exception" placeholder="Emergency calls and user-approved exceptions" /></div>
+          </div>
+          <div class="toolbar" style="margin-top:12px"><button class="button primary" id="save-mindguard">Save wellbeing policy</button><span class="subtle">Saved as a policy; not enforced by this website.</span></div>
+        </div>
+        <div class="panel"><div class="panel-head"><div><h2>MindGuard policies</h2><p>Each policy shows whether it is merely stored or actually enforced.</p></div></div><div id="mindguard-list" class="task-list"><div class="empty">No MindGuard policies yet.</div></div></div>
+        <div class="panel"><div class="panel-head"><div><h2>Daily personal report</h2><p>Counts missions and tasks NEXUS actually stored. Device usage is excluded until connected.</p></div><button class="button ghost small" id="refresh-report">Refresh report</button></div><div id="report-content" class="empty">No report loaded.</div></div>
+      </section>
+
+      <section id="section-permissions" class="hidden">
+        <div class="panel-head"><div><h2>Universal Permission Centre</h2><p>Requested Android permission inventory, classified by the real grant mechanism.</p></div></div>
+        <div class="callout danger">No master Android permission exists. This website cannot ask for Android runtime permissions, read notifications, inspect app usage or enforce blocking. Those actions belong to the native Android build, with explicit user consent and platform eligibility checks.</div>
+        <div class="permission-toolbar"><input class="search" id="permission-search" type="search" placeholder="Search permission, role or service…" /><span class="subtle" id="permission-count"></span></div>
+        <div id="permission-groups"></div>
+      </section>
+
+      <section id="section-connectors" class="hidden">
+        <div class="panel-head"><div><h2>Connector Fabric</h2><p>Every connector must expose typed operations, clear permissions and a verification method.</p></div></div>
+        <div class="callout info">No connector is marked connected just because its card exists. The current project archive contains no authorised Gmail, Google Calendar, Health Connect or smart-home account connection flow for NEXUS.</div>
+        <div class="grid connector-grid" id="connector-grid"></div>
+      </section>
+
+      <section id="section-trust" class="hidden">
+        <div class="panel">
+          <div class="panel-head"><div><h2>NEXUS TRUST</h2><p>Autonomy boundaries, action approvals, audit trail and data deletion.</p></div></div>
+          <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:10px" id="autonomy-levels"></div>
+          <div class="callout">High-impact actions such as sending messages, sharing data, deleting files, purchases and financial operations must receive explicit confirmation. A domain autonomy setting does not override system permissions or connector scopes.</div>
+          <div class="panel-head" style="margin-top:20px"><div><h2>Recent audit events</h2><p>Actions recorded by the NEXUS backend for this account.</p></div></div>
+          <div id="audit-list" class="task-list"><div class="empty">No audit events yet.</div></div>
+          <div class="toolbar" style="margin-top:18px"><button class="button danger" id="purge-nexus">Delete all NEXUS data</button><span class="subtle">This removes NEXUS missions, flows, policies, tasks and audit records from this account's NEXUS store.</span></div>
+        </div>
+      </section>
+      <div class="footer-note">ARIXAI NEXUS · A privacy-first personal autonomy layer. Device, connector and background-runner capabilities are shown as unavailable until a real implementation is connected and verified.</div>
+    </main>
+  </div>
+  <div id="login-required" class="login-card hidden"><div class="brand-mark" style="margin:0 auto 12px">N</div><h2>Sign in to use NEXUS</h2><p style="color:#667085;font-size:13px;line-height:1.6">NEXUS uses your existing ArixAI account session. No separate NEXUS password or account is created.</p><a class="button primary" style="display:inline-block;margin-top:10px" href="/app.html">Open ArixAI and sign in</a></div>
+</div>
+<div class="toast" id="toast"></div>
+<script type="module" src="/nexus.js"></script>
+</body>
+</html>

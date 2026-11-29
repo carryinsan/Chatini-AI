@@ -7,21 +7,19 @@
  */
 
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_CONFIG } from '../api/file.js';
+import { getSupabaseConfig } from '../lib/public-config.js';
 import { getActiveSession } from './auth.js';
 
 // 1. Fail-Safe Client Initialization
-let supabase;
-try {
-    if (!SUPABASE_CONFIG || !SUPABASE_CONFIG.URL || !SUPABASE_CONFIG.KEY) {
-        throw new Error("Missing Supabase configuration.");
-    }
-    supabase = createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.KEY);
-    console.log("[CourtSync] Supabase client initialized.");
-} catch (error) {
-    console.error("[CourtSync Error] Database connection offline:", error.message);
-    supabase = null;
-}
+let supabase = null;
+const supabaseReady = getSupabaseConfig().then(config => {
+    supabase = createClient(config.URL, config.KEY);
+    console.log('[CourtSync] Supabase public client initialized.');
+    return supabase;
+}).catch(error => {
+    console.error('[CourtSync Error] Public database configuration unavailable:', error.message);
+    return null;
+});
 
 // The route corresponding to your api/legalscrape.js backend endpoint
 const SCRAPER_API_ENDPOINT = '/api/legalscrape';
@@ -34,6 +32,7 @@ const SCRAPER_TIMEOUT_MS = 60000; // 60 seconds max wait time for the headless b
  * @returns {Promise<Object>} { success, matter, error }
  */
 export async function createNewMatter(matterDetails) {
+    await supabaseReady;
     if (!supabase) return { success: false, error: "Database offline.", matter: null };
 
     try {
@@ -89,6 +88,7 @@ export async function createNewMatter(matterDetails) {
  * @returns {Promise<Array>} List of matter objects
  */
 export async function fetchUserMatters() {
+    await supabaseReady;
     if (!supabase) return [];
 
     try {
