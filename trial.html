@@ -374,26 +374,118 @@ main{width:min(1050px,calc(100% - 32px));margin:42px auto 70px}.brand{display:fl
     busy=true;el.commitBtn.disabled=true;el.previewBtn.disabled=true;setProgress(0);
     const p=preview;const startedHead=p.headSha;const encodedRepo='/repos/'+encodeURIComponent(p.owner)+'/'+encodeURIComponent(p.repo);
     const isMerge=p.publishMode==='merge';
-    let createdCommit=null;let refUpdateAttempted=false;
     const refPath=encodedRepo+'/git/ref/heads/'+p.branch.split('/').map(encodeURIComponent).join('/');
+    const updateRefPath=encodedRepo+'/git/refs/heads/'+p.branch.split('/').map(encodeURIComponent).join('/');
+    let createdCommit=p.pendingCommit||null;
 
-    function showPublished(commit,ref){
+    function showPublished(commit,ref,advanced=false){
       setProgress(100);
-      setStatus('Success — one verified commit published to '+ref.ref+'.','good');
+      setStatus(advanced?'Success — the commit is confirmed in the current branch history.':'Success — one verified commit published to '+ref.ref+'.','good');
       setPill('Published');
       el.successArea.classList.remove('hidden');el.successArea.replaceChildren();
       const title=document.createElement('b');title.textContent='Published successfully · one commit';
-      const detail=document.createElement('div');detail.textContent=isMerge?'Uploaded paths were added or updated. Existing paths not included in the upload were preserved.':'The upload replaced the tracked repository contents; old paths absent from the upload were removed.';
-      const br=document.createElement('br');const link=document.createElement('a');link.href=commit.html_url;link.target='_blank';link.rel='noopener';
+      const detail=document.createElement('div');
+      detail.textContent=(isMerge?'Uploaded paths were added or updated. Existing paths not included in the upload were preserved.':'The upload replaced the tracked repository contents; old paths absent from the upload were removed.')+(advanced?' The branch has since advanced, and this commit is present in its history.':'');
+      const br=document.createElement('br');const link=document.createElement('a');link.href=commit.html_url||('https://github.com/'+p.owner+'/'+p.repo+'/commit/'+commit.sha);link.target='_blank';link.rel='noopener';
       link.textContent=commit.sha.slice(0,12)+' · Open commit on GitHub ↗';link.style.color='#9bc6ff';
       el.successArea.append(title,detail,br,link);
-      log('BRANCH VERIFIED: '+ref.ref+' points to the new commit.');
+      log(advanced?'BRANCH VERIFIED: the branch has advanced, and the published commit is confirmed in its history.':'BRANCH VERIFIED: '+ref.ref+' points to the new commit.');
       log('Exactly one new commit was published.');
       log(isMerge?'All existing tracked paths not present in the upload were retained.':'All old tracked paths absent from the upload were deleted in that same commit.');
-      el.token.value='';preview=null;el.commitArea.classList.add('hidden');el.confirmText.value='';
+      p.pendingCommit=null;el.token.value='';preview=null;el.commitArea.classList.add('hidden');el.confirmText.value='';
+    }
+
+    async function delay(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
+
+    async function branchContainsCommit(currentRef,commit){
+      if(currentRef.object&&currentRef.object.sha===commit.sha)return true;
+      if(!currentRef.object||!currentRef.object.sha||currentRef.object.sha===startedHead)return false;
+      // If another push happened after ours, verify whether our commit is an
+      // ancestor of the current branch tip instead of treating any SHA change
+      // as either success or failure.
+      const comparison=await api(encodedRepo+'/compare/'+startedHead+'...'+currentRef.object.sha,p.token);
+      return Array.isArray(comparison.commits)&&comparison.commits.some(item=>item.sha===commit.sha);
+    }
+
+    async function finishExistingCommit(commit){
+      setStatus('Checking whether the previously created commit reached GitHub…');
+      let current=await api(refPath,p.token);
+      if(await branchContainsCommit(current,commit)){
+        showPublished(commit,current,current.object.sha!==commit.sha);
+        return true;
+      }
+      if(current.object.sha!==startedHead){
+        throw new Error('The branch moved from the previewed SHA '+startedHead.slice(0,12)+' to '+current.object.sha.slice(0,12)+', and the pending commit '+commit.sha.slice(0,12)+' is not in its current history. Nothing was force-pushed. Run Validate files & preview again and inspect the new branch state.');
+      }
+
+      log('Branch is still at the original preview SHA. Reusing the existing commit '+commit.sha+'; no duplicate commit will be created.');
+      setStatus('Updating the branch reference to the already-created commit…');
+      let patchResult;
+      try {
+        patchResult=await api(updateRefPath,p.token,{method:'PATCH',body:JSON.stringify({sha:commit.sha,force:false})});
+      } catch(patchError) {
+        // A network interruption can happen after GitHub has applied the PATCH.
+        // Re-read the ref before reporting failure or allowing another commit.
+        log('Branch update request returned an error: '+patchError.message);
+        let observed=null;
+        for(const pause of [300,700,1300,2200]){
+          await delay(pause);
+          observed=await api(refPath,p.token);
+          if(await branchContainsCommit(observed,commit)){
+            showPublished(commit,observed,observed.object.sha!==commit.sha);
+            return true;
+          }
+          if(observed.object.sha!==startedHead)break;
+        }
+        if(observed&&observed.object.sha!==startedHead){
+          throw new Error(patchError.message+' The branch has moved to '+observed.object.sha.slice(0,12)+', but the pending commit was not found in its history. No force update was attempted.');
+        }
+        throw new Error('GitHub did not confirm the branch update. '+patchError.message+' The branch still appears to be at '+startedHead.slice(0,12)+'. The already-created commit is retained in this page; retrying will reuse that same commit rather than create a duplicate.');
+      }
+
+      const patchSha=patchResult&&patchResult.object&&patchResult.object.sha;
+      if(patchSha===commit.sha)log('GitHub PATCH response confirms the branch reference was updated to '+commit.sha+'.');
+      else log('GitHub accepted the update request but did not return the expected SHA in its response; checking the branch directly.');
+
+      let lastRef=null;
+      for(const pause of [250,500,900,1600,2600,4000]){
+        await delay(pause);
+        lastRef=await api(refPath,p.token);
+        if(await branchContainsCommit(lastRef,commit)){
+          showPublished(commit,lastRef,lastRef.object.sha!==commit.sha);
+          return true;
+        }
+        if(lastRef.object.sha!==startedHead){
+          throw new Error('The branch advanced to '+lastRef.object.sha.slice(0,12)+', but the new commit '+commit.sha.slice(0,12)+' could not be confirmed in its history. Stop here and inspect GitHub before retrying.');
+        }
+      }
+
+      // A successful PATCH response is authoritative evidence that GitHub
+      // accepted the ref update. Do not label it as a failed publish solely
+      // because an immediate read still returns the previous SHA.
+      if(patchSha===commit.sha){
+        setPill('Verifying');setProgress(100);
+        setStatus('GitHub accepted the branch update, but read-back is still returning the previous SHA. Do not re-upload. Click Publish again to check this same commit; no duplicate commit will be created.','warn');
+        el.successArea.classList.remove('hidden');el.successArea.replaceChildren();
+        const title=document.createElement('b');title.textContent='GitHub accepted the commit · verification pending';
+        const detail=document.createElement('div');detail.textContent='The update endpoint returned the new commit SHA, but the follow-up branch read has not caught up yet. The pending commit is saved in this page session.';
+        const link=document.createElement('a');link.href=commit.html_url||('https://github.com/'+p.owner+'/'+p.repo+'/commit/'+commit.sha);link.target='_blank';link.rel='noopener';link.textContent=commit.sha.slice(0,12)+' · Inspect commit on GitHub ↗';link.style.color='#9bc6ff';
+        el.successArea.append(title,detail,link);
+        log('UPDATE ACCEPTED BY GITHUB: '+commit.sha+'. Read-back has not caught up after polling. No second commit will be created on retry.');
+        return false;
+      }
+      throw new Error('GitHub did not confirm that the branch points to the new commit. The current branch still reports '+(lastRef&&lastRef.object?lastRef.object.sha.slice(0,12):'an unknown SHA')+'. The pending commit is retained so it can be checked without creating a duplicate.');
     }
 
     try {
+      // A previous click may already have created the commit. Check or retry
+      // that exact commit before uploading blobs again.
+      if(createdCommit){
+        log('A commit from a previous publish attempt is already staged: '+createdCommit.sha+'. Checking its branch status before doing any more uploads.');
+        await finishExistingCommit(createdCommit);
+        return;
+      }
+
       setStatus('Uploading Git objects. The branch has not been changed yet…');
       log('Starting '+(isMerge?'update/merge':'full replacement')+' upload. No branch update has occurred yet.');
       const treeEntries=new Array(p.files.length);let cursor=0,done=0;const errors=[];
@@ -426,8 +518,6 @@ main{width:min(1050px,calc(100% - 32px));margin:42px auto 70px}.brand{display:fl
       const verifiedTree=await api(encodedRepo+'/git/trees/'+newTree.sha+'?recursive=1',p.token);
       if(verifiedTree.truncated)throw new Error('GitHub marked the resulting tree as truncated during verification. No commit was created. Reduce the repository tree size and retry.');
 
-      // In update mode, verify the complete merged tree: all old entries plus
-      // uploaded replacements/additions. In replace mode, verify upload entries only.
       const expected=new Map();
       if(isMerge)for(const item of p.oldEntries)expected.set(item.path,{sha:item.sha,type:item.type,mode:item.mode});
       for(const item of treeEntries)expected.set(item.path,{sha:item.sha,type:'blob',mode:item.mode});
@@ -443,34 +533,18 @@ main{width:min(1050px,calc(100% - 32px));margin:42px auto 70px}.brand{display:fl
       setProgress(87);
 
       const latest=await api(refPath,p.token);
-      if(latest.object.sha!==startedHead)throw new Error('Branch changed while you were preparing the upload. Nothing was committed to the branch. Re-run Validate files & preview and review the new head.');
+      if(latest.object.sha!==startedHead)throw new Error('Branch changed while you were preparing the upload. Expected '+startedHead.slice(0,12)+' but found '+latest.object.sha.slice(0,12)+'. No commit was created and nothing was force-pushed. Run Validate files & preview again.');
       log('Branch head unchanged. Creating exactly one commit.');
       createdCommit=await api(encodedRepo+'/git/commits',p.token,{method:'POST',body:JSON.stringify({message:el.message.value.trim()||(isMerge?'Update repository files':'Replace repository files'),tree:newTree.sha,parents:[startedHead]})});
       if(!createdCommit.sha||!createdCommit.tree||createdCommit.tree.sha!==newTree.sha||!Array.isArray(createdCommit.parents)||createdCommit.parents.length!==1||createdCommit.parents[0].sha!==startedHead) throw new Error('GitHub returned a commit whose tree or single parent did not match the verified tree. The branch was not changed.');
+      p.pendingCommit=createdCommit;
       setProgress(93);log('Exactly one commit object created: '+createdCommit.sha+'. Updating branch without force.');
-      refUpdateAttempted=true;
-      await api(encodedRepo+'/git/refs/heads/'+p.branch.split('/').map(encodeURIComponent).join('/'),p.token,{method:'PATCH',body:JSON.stringify({sha:createdCommit.sha,force:false})});
-      const finalRef=await api(refPath,p.token);
-      if(finalRef.object.sha!==createdCommit.sha)throw new Error('GitHub did not leave the branch at the new commit SHA. Check the branch history before retrying.');
-      showPublished(createdCommit,finalRef);
+      await finishExistingCommit(createdCommit);
     } catch(e) {
-      if(refUpdateAttempted&&createdCommit){
-        try {
-          const observed=await api(refPath,p.token);
-          if(observed.object.sha===createdCommit.sha){
-            log('The update response was interrupted, but a follow-up read confirms that GitHub moved the branch to the new commit.');
-            showPublished(createdCommit,observed);
-          } else {
-            setStatus(e.message+' The branch was checked and does not point to the new commit; no successful publish was confirmed.','bad');
-            log('PUBLISH NOT CONFIRMED: current branch SHA '+observed.object.sha+'; attempted commit '+createdCommit.sha+'.');setPill('Not published');setProgress(0);
-          }
-        } catch(verifyError) {
-          setStatus('The branch-update request was sent, but GitHub could not be reached for final verification. Do not retry blindly. Open the branch on GitHub and check for commit '+createdCommit.sha.slice(0,12)+' before trying again.','warn');
-          log('FINAL VERIFICATION UNAVAILABLE. Attempted commit: '+createdCommit.sha+'. Check GitHub before retrying.');setPill('Check GitHub');setProgress(0);
-        }
-      } else {
-        setStatus(e.message,'bad');log('PUBLISH STOPPED: '+e.message);setPill('Stopped');setProgress(0);
-      }
+      const pending=createdCommit||p.pendingCommit;
+      setStatus(e.message+(pending?' The created commit '+pending.sha.slice(0,12)+' is retained in this page. Retry will check/reuse it rather than create another commit.':''),'bad');
+      log((pending?'COMMIT HELD FOR SAFE RETRY: '+pending.sha+'. ':'PUBLISH STOPPED: ')+e.message);
+      setPill(pending?'Commit pending':'Stopped');setProgress(0);
     } finally {busy=false;el.previewBtn.disabled=false;syncCommitButton();}
   }
 
