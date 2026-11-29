@@ -6,7 +6,7 @@
  */
 import { authenticateArixSession } from './otp.js';
 
-const VERSION = 'nexus-1.0.0';
+const VERSION = 'nexus-1.1.0';
 const TTL_SECONDS = 60 * 60 * 24 * 365;
 const DOMAINS = new Set([
   'communication', 'schedule', 'wellbeing', 'knowledge', 'learning', 'files',
@@ -159,6 +159,117 @@ async function requireUser(request) {
     throw Object.assign(new Error('Sign in to your ArixAI account to use NEXUS.'), { status: 401, code: 'AUTH_REQUIRED' });
   }
   return String(result.user.uid);
+}
+
+
+const LIVE_MODEL = String(globalThis.process?.env?.ARIX_NEXUS_LIVE_MODEL || 'gemini-3.8-live').trim();
+const LIVE_SYSTEM_INSTRUCTION = `You are Arix, the real-time voice interface for ARIXAI NEXUS. Speak naturally, warmly, and concisely. The user may speak in English, Hindi, Gujarati, or another supported language; follow the user's language. You are an interface to NEXUS, not an unrestricted phone-control agent.
+
+When the user asks you to plan, research, organise, prepare, or carry out multi-step work, call create_nexus_mission with the complete instruction. This creates a real, account-owned mission proposal and stores it in NEXUS. It does NOT execute sensitive external actions. Tell the user that the proposal is in Mission Control and requires their review/approval. Do not say a task, call, email, message, upload, purchase, device setting, or scheduled automation has completed unless the NEXUS tool result explicitly confirms that exact result.
+
+Use get_nexus_status when asked what NEXUS has saved or completed. Only report the returned counts and statuses. Google Search is available for current research; distinguish sourced findings from assumptions. Never claim to control the phone, WhatsApp, contacts, files, camera, microphone, calendar, email, or device when no corresponding connector or Android capability is present. Do not make calls, send messages, share files, delete data, make purchases, or change device settings. Such actions require their real connector/device adapter and the relevant user approval. If the user gives a future time, preserve it in the proposed plan; do not promise that a website will wake a locked phone or run a job after the browser closes. Be explicit about anything waiting for Android or an external connector.`;
+
+const LIVE_FUNCTION_DECLARATIONS = [
+  {
+    name: 'create_nexus_mission',
+    description: 'Compile the user request into a real NEXUS mission proposal and save it to the signed-in account. Call when the user explicitly asks for a task, plan, research, report, reminder, project, or multi-step outcome. The proposal remains awaiting approval; this function does not execute calls, messages, payments, file sharing, Android controls, or third-party actions.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        instruction: { type: 'STRING', description: 'The complete user request, preserving people, dates, times, conditions, exceptions, requested deliverables and desired recipients.' }
+      },
+      required: ['instruction']
+    }
+  },
+  {
+    name: 'get_nexus_status',
+    description: 'Read real NEXUS mission and task counts and the latest mission statuses for the signed-in user. Use when asked what has been saved, approved, completed, or is waiting.',
+    parameters: { type: 'OBJECT', properties: {} }
+  }
+];
+
+function getGeminiKeys() {
+  const env = globalThis.process?.env || {};
+  return [env.GEMINI_API_KEY_1, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3, env.GEMINI_API_KEY_4, env.GEMINI_API_KEY_5, env.GEMINI_API_KEY_6, env.GEMINI_API_KEY_7, env.GEMINI_API_KEY_8, env.GEMINI_API_KEY_9, env.GEMINI_API_KEY].filter(Boolean);
+}
+
+async function createLiveToken(userId) {
+  const minuteBucket = Math.floor(Date.now() / 60000);
+  const rateKey = `arix:nexus:live-token-rate:${userId}:${minuteBucket}`;
+  const count = Number(await redis(['INCR', rateKey]));
+  if (count === 1) await redis(['EXPIRE', rateKey, '75']);
+  if (count > 6) throw Object.assign(new Error('Too many Live sessions were requested. Wait a minute before starting another session.'), { status: 429, code: 'LIVE_TOKEN_RATE_LIMIT' });
+
+  const keys = getGeminiKeys();
+  if (!keys.length) throw Object.assign(new Error('Gemini Live is not configured. Add an existing GEMINI_API_KEY to Vercel Environment Variables.'), { status: 503, code: 'LIVE_PROVIDER_NOT_CONFIGURED' });
+
+  const now = Date.now();
+  const expiresAt = new Date(now + 30 * 60 * 1000).toISOString();
+  const newSessionExpireTime = new Date(now + 60 * 1000).toISOString();
+  const setupConfig = {
+    responseModalities: ['AUDIO'],
+    systemInstruction: { parts: [{ text: LIVE_SYSTEM_INSTRUCTION }] },
+    tools: [
+      { googleSearch: {} },
+      { functionDeclarations: LIVE_FUNCTION_DECLARATIONS }
+    ],
+    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+    sessionResumption: {}
+  };
+
+  let lastStatus = 502;
+  for (const key of keys) {
+    try {
+      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/auth_tokens', {
+        method: 'POST',
+        headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uses: 1,
+          expireTime: expiresAt,
+          newSessionExpireTime,
+          liveConnectConstraints: {
+            model: `models/${LIVE_MODEL}`,
+            config: setupConfig
+          }
+        }),
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!response.ok) {
+        lastStatus = response.status;
+        continue;
+      }
+      const payload = await response.json();
+      if (!payload?.name || typeof payload.name !== 'string') continue;
+      return {
+        token: payload.name,
+        model: LIVE_MODEL,
+        setupConfig,
+        expiresAt,
+        newSessionExpiresAt: newSessionExpireTime,
+        limits: { uses: 1, sessionMinutes: 15, videoSessionMinutes: 2 }
+      };
+    } catch {
+      // Try the next configured Gemini key without exposing provider credentials.
+    }
+  }
+  const error = new Error(lastStatus === 429 ? 'Gemini Live rate limit reached. Wait before retrying.' : 'Gemini could not issue a Live session token. Check that the configured key has Live API access and try again.');
+  error.status = lastStatus === 429 ? 429 : 502;
+  error.code = 'LIVE_TOKEN_ISSUE_FAILED';
+  throw error;
+}
+
+function createMissionRecord(plan) {
+  const id = crypto.randomUUID();
+  return {
+    id,
+    title: String(plan.objective || 'NEXUS mission').slice(0, 180),
+    plan,
+    status: 'awaiting_approval',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
 }
 
 function parseJsonText(raw) {
@@ -408,6 +519,53 @@ function executeLocalAction(state, mission, action) {
 
 async function performAction(userId, body) {
   const action = String(body.action || '').toLowerCase();
+
+  if (action === 'live_token') {
+    return await createLiveToken(userId);
+  }
+
+  if (action === 'live_create_mission') {
+    const instruction = String(body.instruction || '').trim();
+    if (!instruction || instruction.length > 6000) throw Object.assign(new Error('Speak or provide an instruction up to 6,000 characters.'), { status: 400 });
+    const plan = await compileInstruction(instruction, {
+      timezone: String(body.timezone || 'Asia/Kolkata'),
+      now: String(body.now || new Date().toISOString())
+    });
+    const mission = createMissionRecord(plan);
+    const { state } = await mutateState(userId, next => {
+      next.missions.push(mission);
+      pushAudit(next, 'mission_created_from_live_voice', { missionId: mission.id, actionCount: plan.actions.length });
+    });
+    return {
+      mission: state.missions.find(item => item.id === mission.id),
+      userMessage: 'Mission proposal saved. It is awaiting approval and has not executed device or external actions.'
+    };
+  }
+
+  if (action === 'live_get_status') {
+    const { state } = await loadState(userId);
+    const recentMissions = state.missions.slice(-8).reverse().map(mission => ({
+      id: mission.id,
+      title: mission.title,
+      status: mission.status,
+      createdAt: mission.createdAt,
+      actions: (mission.plan?.actions || []).slice(0, 12).map(item => ({
+        description: item.description,
+        status: item.status || 'planned',
+        execution: item.execution
+      }))
+    }));
+    return {
+      counts: {
+        missions: state.missions.length,
+        awaitingApproval: state.missions.filter(item => item.status === 'awaiting_approval').length,
+        completedMissions: state.missions.filter(item => item.status === 'completed').length,
+        openTasks: state.tasks.filter(item => item.status === 'open').length,
+        completedTasks: state.tasks.filter(item => item.status === 'completed').length
+      },
+      recentMissions
+    };
+  }
   if (action === 'compile') {
     const instruction = String(body.instruction || '').trim();
     if (!instruction || instruction.length > 6000) throw Object.assign(new Error('Enter an instruction up to 6,000 characters.'), { status: 400 });

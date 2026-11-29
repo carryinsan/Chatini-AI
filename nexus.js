@@ -1,10 +1,13 @@
 import { NEXUS_DOMAINS, ANDROID_PERMISSION_GROUPS, NEXUS_AUTONOMY_LEVELS, NEXUS_CONNECTORS } from './nexus-registry.js';
+import { NexusLiveVoice } from './nexus-live.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
 const state = { missions: [], flows: [], tasks: [], policies: [], audit: [], autonomy: {}, report: null, plan: null, user: null };
 const API = '/api/nexus';
+let liveVoice = null;
+let liveConnecting = false;
 
 function toast(message) {
   const node = $('#toast');
@@ -25,6 +28,133 @@ async function request(action, payload = {}) {
   try { data = await response.json(); } catch { throw new Error(`NEXUS returned an unreadable response (${response.status}).`); }
   if (!response.ok || !data.ok) throw new Error(data.error || `NEXUS request failed (${response.status}).`);
   return data;
+}
+
+function updateLiveUi(message, kind = 'info') {
+  const status = $('#voice-status');
+  if (status) status.textContent = `NEXUS AMBIENT · ${message}`;
+  const button = $('#live-voice-btn');
+  if (button) {
+    button.textContent = liveVoice?.connected ? '■ Stop Live voice' : '◉ Start Live voice';
+    button.disabled = liveConnecting;
+    button.className = liveVoice?.connected ? 'button primary' : 'button ghost';
+  }
+  const active = Boolean(liveVoice?.connected);
+  if (!active) {
+    const camera = $('#live-camera-preview');
+    if (camera) camera.classList.add('hidden');
+    const cameraButton = $('#live-camera-btn');
+    if (cameraButton) cameraButton.textContent = 'Start live camera';
+  }
+  ['live-text-btn', 'live-image-btn', 'live-camera-btn'].forEach(id => {
+    const node = $('#' + id);
+    if (node) node.disabled = !active;
+  });
+  if (status) status.dataset.state = kind;
+  const capability = $('#live-capability-status');
+  if (capability) setStatus(capability, liveVoice?.connected ? 'Connected' : liveConnecting ? 'Connecting' : 'User initiated', liveVoice?.connected ? 'good' : 'wait');
+}
+
+function appendLiveTranscript(role, text) {
+  const target = $('#live-transcript');
+  if (!target || !text) return;
+  const line = document.createElement('p');
+  const label = document.createElement('strong');
+  label.textContent = role === 'you' ? 'You: ' : 'Arix: ';
+  const value = document.createElement('span');
+  value.textContent = String(text);
+  line.append(label, value);
+  target.append(line);
+  while (target.children.length > 36) target.firstElementChild.remove();
+  target.scrollTop = target.scrollHeight;
+}
+
+function announceStatus(message) {
+  if ($('#voice-updates-enabled')?.checked === false) return;
+  const text = String(message || '').trim();
+  if (!text) return;
+  if (liveVoice?.speak(text)) return;
+  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return;
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = navigator.language || 'en-IN';
+    utterance.rate = 1;
+    window.speechSynthesis.speak(utterance);
+  } catch { /* Speech is an optional foreground browser capability. */ }
+}
+
+async function toggleLiveVoice() {
+  if (!liveVoice) {
+    toast('Sign in and load NEXUS before starting Live voice.');
+    return;
+  }
+  if (liveVoice.connected || liveVoice.connecting) {
+    await liveVoice.disconnect();
+    updateLiveUi('Live voice disconnected. Microphone and camera are off.');
+    return;
+  }
+  liveConnecting = true;
+  updateLiveUi('Connecting to Gemini 3.8 Live…', 'pending');
+  try {
+    await liveVoice.connect();
+    updateLiveUi('Connected. Speak naturally; Arix will respond aloud.');
+  } catch (error) {
+    toast(error.message);
+    updateLiveUi(error.message, 'bad');
+  } finally {
+    liveConnecting = false;
+    updateLiveUi(liveVoice.connected ? 'Connected · microphone active' : 'Not connected. You can type an instruction instead.', liveVoice.connected ? 'good' : 'info');
+  }
+}
+
+async function shareLiveImage() {
+  const file = $('#live-image-input')?.files?.[0];
+  if (!file) return;
+  try {
+    await liveVoice.sendImage(file);
+    toast('Image sent to the active Gemini Live session.');
+    announceStatus('I received your image and am examining it now.');
+  } catch (error) { toast(error.message); }
+  finally { $('#live-image-input').value = ''; }
+}
+
+async function toggleLiveCamera() {
+  const video = $('#live-camera-preview');
+  const button = $('#live-camera-btn');
+  if (!video || !button || !liveVoice?.connected) return;
+  if (liveVoice.cameraStream) {
+    liveVoice.stopCamera();
+    video.classList.add('hidden');
+    button.textContent = 'Start live camera';
+    updateLiveUi('Live camera stopped. Microphone session remains active.');
+    return;
+  }
+  try {
+    video.classList.remove('hidden');
+    await liveVoice.startCamera(video);
+    button.textContent = 'Stop live camera';
+  } catch (error) {
+    video.classList.add('hidden');
+    toast(error.message);
+  }
+}
+
+function initLiveVoice() {
+  liveVoice = new NexusLiveVoice({
+    onStatus: (message, kind) => updateLiveUi(message, kind),
+    onTranscript: appendLiveTranscript,
+    onMissionCreated: async mission => {
+      await refreshState();
+      showSection('missions');
+      toast(`Mission saved for approval: ${mission.title || 'NEXUS mission'}`);
+    },
+    onError: error => {
+      toast(error.message || 'Gemini Live reported an error.');
+      updateLiveUi(error.message || 'Gemini Live error.', 'bad');
+    }
+  });
+  updateLiveUi('Ready. Tap Start Live voice to grant microphone access.');
 }
 
 async function checkSession() {
@@ -78,13 +208,13 @@ function renderMissions() {
 
 async function approveMission(id) {
   if (!window.confirm('Approve this mission plan? Local task records may be created. Device and external actions will remain pending until the required connection exists.')) return;
-  try { await request('approve_mission', { missionId: id }); await refreshState(); toast('Mission approved. Review each action status for what actually ran.'); }
+  try { const data = await request('approve_mission', { missionId: id }); await refreshState(); const actions = data.mission?.plan?.actions || []; const completed = actions.filter(item => item.status === 'completed' || item.status === 'stored').length; const waiting = actions.filter(item => String(item.status || '').startsWith('waiting_for_') || item.status === 'requires_manual_review').length; toast('Mission approved. Review each action status for what actually ran.'); announceStatus(`Mission approved. ${completed} local action or record step completed or stored. ${waiting} action${waiting === 1 ? '' : 's'} still need a connected device, provider or manual review.`); }
   catch (error) { toast(error.message); }
 }
 
 async function deleteMission(id) {
   if (!window.confirm('Delete this mission from your NEXUS records?')) return;
-  try { await request('delete_mission', { missionId: id }); await refreshState(); toast('Mission deleted.'); }
+  try { await request('delete_mission', { missionId: id }); await refreshState(); toast('Mission deleted.'); announceStatus('The mission was deleted from your NEXUS account.'); }
   catch (error) { toast(error.message); }
 }
 
@@ -92,18 +222,18 @@ function renderFlows() {
   const root = $('#flow-list');
   root.innerHTML = state.flows.slice().reverse().map(flow => `<article class="flow"><div class="item-top"><div><div class="item-title">${esc(flow.name)}</div><div class="item-desc">WHEN ${esc(flow.trigger)}</div></div><span class="status ${flow.runtimeStatus === 'paused' ? '' : 'wait'}">${esc(flow.runtimeStatus || 'stored not running').replaceAll('_',' ')}</span></div><div class="item-desc">IF: ${esc((flow.conditions || []).join('; ') || 'No conditions')}<br>UNLESS: ${esc((flow.exceptions || []).join('; ') || 'No exceptions')}<br>THEN: ${esc((flow.steps || []).join(' → ') || 'No steps')}</div><div class="action-line"><span>Definition only · persistent runner unavailable</span><div class="toolbar"><button class="button ghost small" data-flow-revise="${esc(flow.id)}">Revise with Arix</button>${flow.revisionHistory?.length ? `<button class="button ghost small" data-flow-undo="${esc(flow.id)}">Undo revision</button>` : ''}<button class="button ghost small" data-flow-op="${esc(flow.id)}" data-op="${flow.enabled ? 'pause' : 'resume'}">${flow.enabled ? 'Pause' : 'Enable definition'}</button><button class="button danger small" data-flow-op="${esc(flow.id)}" data-op="delete">Delete</button></div></div></article>`).join('') || '<div class="empty">No flows saved yet.</div>';
   $$('[data-flow-op]').forEach(button => button.addEventListener('click', async () => {
-    try { await request('flow_update', { flowId: button.dataset.flowOp, operation: button.dataset.op }); await refreshState(); toast('Flow definition updated.'); }
+    try { await request('flow_update', { flowId: button.dataset.flowOp, operation: button.dataset.op }); await refreshState(); toast('Flow definition updated.'); announceStatus(button.dataset.op === 'delete' ? 'The flow definition was deleted.' : button.dataset.op === 'pause' ? 'The flow definition was paused. No workflow runner is active.' : 'The flow definition was enabled as a saved definition, but it is not running because no trigger scheduler is connected.'); }
     catch (error) { toast(error.message); }
   }));
   $$('[data-flow-revise]').forEach(button => button.addEventListener('click', async () => {
     const instruction = window.prompt('Describe how Arix should change this flow. Existing conditions and exceptions will be preserved unless you ask to change them.');
     if (!instruction?.trim()) return;
-    try { await request('flow_revise', { flowId: button.dataset.flowRevise, instruction: instruction.trim() }); await refreshState(); toast('Flow revised and previous version saved.'); }
+    try { await request('flow_revise', { flowId: button.dataset.flowRevise, instruction: instruction.trim() }); await refreshState(); toast('Flow revised and previous version saved.'); announceStatus('The flow definition was revised. The previous version was kept so it can be restored. The flow is not running until a scheduler is deployed.'); }
     catch (error) { toast(error.message); }
   }));
   $$('[data-flow-undo]').forEach(button => button.addEventListener('click', async () => {
     if (!window.confirm('Undo the most recent revision to this flow?')) return;
-    try { await request('flow_undo', { flowId: button.dataset.flowUndo }); await refreshState(); toast('Previous flow revision restored.'); }
+    try { await request('flow_undo', { flowId: button.dataset.flowUndo }); await refreshState(); toast('Previous flow revision restored.'); announceStatus('The previous flow definition was restored. It remains a saved definition, not an active scheduled workflow.'); }
     catch (error) { toast(error.message); }
   }));
 }
@@ -114,7 +244,7 @@ function renderDomains() {
     return `<article class="domain-card"><div class="domain-icon">${esc(domain.icon)}</div><h3>${esc(domain.name)}</h3><p>${esc(domain.summary)}</p><select aria-label="${esc(domain.name)} autonomy" data-autonomy="${esc(domain.id)}">${NEXUS_AUTONOMY_LEVELS.map(level => `<option value="${level.id}" ${level.id === current ? 'selected' : ''}>${esc(level.name)}</option>`).join('')}</select></article>`;
   }).join('');
   $$('[data-autonomy]').forEach(select => select.addEventListener('change', async () => {
-    try { await request('autonomy_update', { domain: select.dataset.autonomy, level: select.value }); state.autonomy[select.dataset.autonomy] = select.value; toast('Autonomy policy saved. It does not grant Android or connector permissions.'); }
+    try { await request('autonomy_update', { domain: select.dataset.autonomy, level: select.value }); state.autonomy[select.dataset.autonomy] = select.value; toast('Autonomy policy saved. It does not grant Android or connector permissions.'); announceStatus(`Your ${select.dataset.autonomy} autonomy preference was saved. This setting does not grant device or external service access.`); }
     catch (error) { toast(error.message); }
   }));
 }
@@ -158,7 +288,7 @@ function renderTaskList() {
   const tasks = state.tasks.slice().reverse();
   target.innerHTML = tasks.map(task => `<article class="task"><div class="item-top"><div><div class="item-title">${esc(task.title)}</div><div class="item-desc">${esc(task.type || 'task')} · ${task.dueAt ? `Due ${esc(new Date(task.dueAt).toLocaleString())}` : 'No due time'}</div></div><span class="status ${task.status === 'completed' ? 'good' : task.status === 'open' ? 'wait' : ''}">${esc(task.status)}</span></div>${task.details ? `<div class="item-desc">${esc(task.details)}</div>` : ''}<div class="action-line"><span>Created ${esc(new Date(task.createdAt || Date.now()).toLocaleString())}</span><div class="toolbar">${task.status !== 'completed' ? `<button class="button ghost small" data-task-status="${esc(task.id)}" data-status="completed">Complete</button>` : `<button class="button ghost small" data-task-status="${esc(task.id)}" data-status="open">Reopen</button>`}${task.status !== 'dismissed' ? `<button class="button ghost small" data-task-status="${esc(task.id)}" data-status="dismissed">Dismiss</button>` : ''}</div></div></article>`).join('') || '<div class="empty">No tasks or reminders yet. Tell Arix what you need to remember.</div>';
   $$('[data-task-status]').forEach(button => button.addEventListener('click', async () => {
-    try { await request('task_update', { taskId: button.dataset.taskStatus, status: button.dataset.status }); await refreshState(); toast('Task status updated.'); }
+    try { await request('task_update', { taskId: button.dataset.taskStatus, status: button.dataset.status }); await refreshState(); const spoken = button.dataset.status === 'completed' ? 'Task marked complete.' : button.dataset.status === 'dismissed' ? 'Task dismissed.' : 'Task reopened.'; toast('Task status updated.'); announceStatus(spoken); }
     catch (error) { toast(error.message); }
   }));
 }
@@ -194,6 +324,7 @@ async function compile() {
     const data = await request('compile', { instruction, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: new Date().toISOString() });
     state.plan = data.plan;
     renderPlan(data.plan);
+    announceStatus('I prepared a proposed mission plan. Review its actions and approve it before any eligible local action runs. Device and external actions still require their real connections.');
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; button.textContent = '✦ Build my plan'; }
 }
@@ -214,6 +345,7 @@ async function savePlan() {
     $('#plan-preview').innerHTML = '';
     await refreshState();
     toast('Mission saved. Approve it from Mission Control after reviewing the actions.');
+    announceStatus('Your mission was saved. Please review it in Mission Control and approve it before any eligible local actions run. Device and external actions are still waiting for their real connections.');
     showSection('missions');
   } catch (error) { toast(error.message); }
 }
@@ -232,6 +364,7 @@ async function saveFlow() {
     ['flow-name','flow-trigger','flow-conditions','flow-exceptions','flow-steps'].forEach(id => $('#' + id).value = '');
     await refreshState();
     toast('Flow definition saved. Its trigger runner is not yet connected.');
+    announceStatus('Your Flow definition was saved, but its scheduled trigger runner is not connected yet. It is not running.');
   } catch (error) { toast(error.message); }
 }
 
@@ -244,79 +377,33 @@ async function saveMindguard() {
     description: `Daily goal ${limit} minutes for ${app}. Focus window: ${$('#mg-focus').value.trim() || 'not set'}. Exceptions: ${$('#mg-exception').value.trim() || 'not set'}.`,
     config: { app, dailyLimitMinutes: limit, focusWindow: $('#mg-focus').value.trim(), exceptions: $('#mg-exception').value.trim(), enforcement: 'android_companion_required' }
   };
-  try { await request('policy_save', { policy }); await refreshState(); toast('MindGuard policy saved. It is not enforced by the website.'); }
+  try { await request('policy_save', { policy }); await refreshState(); toast('MindGuard policy saved. It is not enforced by the website.'); announceStatus('Your MindGuard policy was saved. The website does not measure device usage or enforce app blocking.'); }
   catch (error) { toast(error.message); }
 }
 
 async function refreshReport() {
-  try { const data = await request('report'); state.report = data.report; renderReport(); toast('Report refreshed from NEXUS records.'); }
+  try { const data = await request('report'); state.report = data.report; renderReport(); toast('Report refreshed from NEXUS records.'); announceStatus(`Your NEXUS report is ready. It includes ${data.report?.missionsCreated || 0} missions and ${data.report?.tasksCreated || 0} recorded tasks. It does not contain device usage statistics.`); }
   catch (error) { toast(error.message); }
 }
 
 async function purge() {
   if (!window.confirm('Permanently delete all NEXUS missions, flows, tasks, policies, reports and audit records for your account? This cannot be undone.')) return;
   if (!window.confirm('Confirm deletion of all NEXUS data?')) return;
-  try { await request('purge'); Object.assign(state, { missions: [], flows: [], tasks: [], policies: [], audit: [], autonomy: {}, report: null }); renderTasks(); renderFlows(); renderMindguard(); renderTrust(); toast('NEXUS data deleted.'); }
+  try { await request('purge'); Object.assign(state, { missions: [], flows: [], tasks: [], policies: [], audit: [], autonomy: {}, report: null }); renderTasks(); renderFlows(); renderMindguard(); renderTrust(); toast('NEXUS data deleted.'); announceStatus('Your NEXUS records were deleted from this account.'); }
   catch (error) { toast(error.message); }
 }
 
-
-let activeRecognition = null;
-function toggleVoiceInput() {
-  const button = $('#voice-input-btn');
-  const status = $('#voice-status');
-  if (activeRecognition) {
-    activeRecognition.stop();
-    return;
-  }
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRecognition) {
-    status.textContent = 'Voice input is not supported by this browser. Type your instruction instead.';
-    toast('This browser does not support speech recognition.');
-    return;
-  }
-  const recognition = new SpeechRecognition();
-  activeRecognition = recognition;
-  recognition.lang = navigator.language || 'en-IN';
-  recognition.continuous = false;
-  recognition.interimResults = true;
-  let finalText = '';
-  const originalText = $('#intent-input').value.trim();
-  button.textContent = '■ Stop';
-  status.textContent = 'Listening only after your tap. Speak your instruction, then review the recognised text.';
-  recognition.onresult = event => {
-    let interim = '';
-    for (let index = event.resultIndex; index < event.results.length; index += 1) {
-      const transcript = event.results[index][0]?.transcript || '';
-      if (event.results[index].isFinal) finalText += `${transcript} `;
-      else interim += transcript;
-    }
-    const recognised = `${finalText}${interim}`.trim();
-    if (recognised) $('#intent-input').value = `${originalText}${originalText ? ' ' : ''}${recognised}`;
-  };
-  recognition.onerror = event => {
-    status.textContent = `Voice input stopped (${event.error || 'recognition error'}). You can continue by typing.`;
-  };
-  recognition.onend = () => {
-    activeRecognition = null;
-    button.textContent = '◉ Speak';
-    if (finalText.trim()) status.textContent = 'Voice text added. Review it and choose Build my plan.';
-    else if (!/stopped \(/.test(status.textContent)) status.textContent = 'Voice input ended. No speech was captured.';
-  };
-  try { recognition.start(); }
-  catch {
-    activeRecognition = null;
-    button.textContent = '◉ Speak';
-    status.textContent = 'Could not start browser voice input. Check microphone permission and try again.';
-  }
-}
 
 function bindUI() {
   $$('#nav button').forEach(button => button.addEventListener('click', () => showSection(button.dataset.section)));
   $$('[data-go]').forEach(button => button.addEventListener('click', () => showSection(button.dataset.go)));
   $$('[data-prompt]').forEach(button => button.addEventListener('click', () => { $('#intent-input').value = button.dataset.prompt; $('#intent-input').focus(); }));
   $('#compile-btn').addEventListener('click', compile);
-  $('#voice-input-btn').addEventListener('click', toggleVoiceInput);
+  $('#live-voice-btn').addEventListener('click', toggleLiveVoice);
+  $('#live-text-btn').addEventListener('click', () => { const message = $('#intent-input').value.trim(); if (!message) { toast('Type a message first.'); return; } try { liveVoice.sendText(message); appendLiveTranscript('you', message); $('#intent-input').value = ''; } catch (error) { toast(error.message); } });
+  $('#live-image-btn').addEventListener('click', () => $('#live-image-input').click());
+  $('#live-image-input').addEventListener('change', shareLiveImage);
+  $('#live-camera-btn').addEventListener('click', toggleLiveCamera);
   $('#intent-input').addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') compile(); });
   $('#save-flow-btn').addEventListener('click', saveFlow);
   $('#save-mindguard').addEventListener('click', saveMindguard);
@@ -336,6 +423,7 @@ async function init() {
   }
   state.user = session.user || { username: session.username, arixName: session.arixName };
   $('#account-label').textContent = `Signed in · ${state.user.username || state.user.arixName || 'ArixAI account'}`;
+  initLiveVoice();
   const native = globalThis.ArixNative;
   if (native && typeof native.getCapabilities === 'function') {
     try {

@@ -1,11 +1,16 @@
 # ARIXAI NEXUS — website patch
 
+This Gemini Live update is an incremental overlay for the previously supplied ARIXAI NEXUS website patch. Apply it on top of that NEXUS version; it contains only the changed and new files, not a replacement project.
+
 This patch adds the NEXUS web control plane to the existing ArixAI project without replacing the existing chat, Spark/Flux/Oracle gateway, OTP account system, or working page structure.
 
 ## What is included
 
 - **NEXUS CORE / Intent Compiler:** converts a natural-language objective into a structured, reviewable plan using the project's configured Gemini or Groq server-side key. It does not execute model-generated instructions directly.
-- **NEXUS AMBIENT (website surface):** adds user-initiated tap-to-speak input through browser speech recognition where supported. It does not run a wake word, listen continuously or record in the background.
+- **NEXUS AMBIENT (Gemini Live website surface):** connects to Google Gemini 3.8 Live over a persistent WebSocket using a short-lived, single-use ephemeral token provisioned by the authenticated NEXUS backend. Live microphone audio is converted to 16 kHz PCM and streamed directly to Google; model audio is decoded and played aloud in the browser. Input/output transcription is shown in the session transcript. The user must press Start Live voice and grant microphone access; there is no always-on wake word or locked-screen microphone in this web patch.
+- **Live multimodal input:** allows a user to explicitly share a still image or start the camera. Camera frames are sent as JPEG images at approximately 1 frame per second. The camera session is closed before the provider's shorter audio-plus-video session limit. Standard Gemini 3.8 Live returns native audio (plus transcription), not a generated video avatar.
+- **Live tool calling:** Google Search grounding is declared in the Live session. Two real function tools are available: `create_nexus_mission` compiles and saves a real account-owned mission proposal awaiting the user's review; `get_nexus_status` reports real stored mission/task counts. Tool calls are handled manually by the client and their actual results are returned to Gemini. The model cannot directly dispatch unsupported Android or external actions.
+- **Spoken task updates:** when the user enables Speak task updates, completed/saved/status changes are announced through an active Gemini Live voice session; when Live is disconnected, supported foreground browsers use their built-in speech synthesis. Browser speech is not a background or locked-screen notification service.
 - **Mission Control:** saves plans against the signed-in ArixAI account, requires an explicit approval action, records per-action status, and records what was actually completed.
 - **NEXUS FLOW:** saves reusable WHEN / IF / UNLESS workflows, supports natural-language revisions, keeps a short revision history, and can undo the last revision.
 - **Tasks & reminders:** locally stored tasks can be completed, reopened, or dismissed. Due times are recorded when the compiler returns a valid date.
@@ -44,7 +49,7 @@ Set values from `.env.example` in Vercel before deployment. At minimum, the curr
 - `ARIX_AUTH_SECRET` (at least 32 characters)
 - `BREVO_API_KEY`
 
-NEXUS also needs one server-side model key (`GEMINI_API_KEY` or one of the numbered Gemini keys, or a configured Groq key). Existing chat/Supabase modules use `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` server-side. Admin-only routes use `ARIX_ADMIN_PASSWORD`. The separate ArixLegal browser modules use `SUPABASE_URL` plus `SUPABASE_ANON_KEY`; `/api/public-config` exposes only that public anon key and rejects a value identical to the service-role key.
+NEXUS mission compilation also needs one server-side model key (`GEMINI_API_KEY` or one of the numbered Gemini keys, or a configured Groq key). Gemini Live additionally uses one of the same existing `GEMINI_API_KEY` environment variables to provision short-lived session tokens; no separate API key is introduced. Set `ARIX_NEXUS_LIVE_MODEL=gemini-3.8-live` (the default) to select the Live model. Never put the long-lived key in browser code. The provider's free-tier and paid quotas, rate limits and availability apply; do not assume unlimited request volume. Existing chat/Supabase modules use `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` server-side. Admin-only routes use `ARIX_ADMIN_PASSWORD`. The separate ArixLegal browser modules use `SUPABASE_URL` plus `SUPABASE_ANON_KEY`; `/api/public-config` exposes only that public anon key and rejects a value identical to the service-role key.
 
 Do not put a Supabase service-role key, Upstash token, Brevo key or model API key into `window`, HTML, or client JavaScript. The public anon key is designed for browser use but must still be protected by correct Supabase Row Level Security policies.
 
@@ -56,11 +61,23 @@ The old `api/server.js` sample contained simulated authentication and a simulate
 
 ## Apply
 
-1. Make a backup or commit of the existing project.
-2. Extract this ZIP into the project root, preserving the `.nexus` hidden folder.
-3. Run `APPLY-NEXUS.ps1` (PowerShell) or `APPLY-NEXUS.sh` (bash) from the project root.
-4. Configure the Vercel environment variables listed above.
-5. Deploy and test sign-in, `/api/nexus?health=1`, mission creation, mission approval, task status updates and update-feed behaviour.
+1. Make a backup or commit of the project.
+2. Extract this incremental ZIP into the existing NEXUS project root, preserving the `.nexus` hidden folder and allowing the seven included files to overwrite their matching versions.
+3. Do **not** rerun the initial `APPLY-NEXUS` migration script when the base NEXUS patch is already installed; this update adds no new API entrypoint.
+4. Confirm `ARIX_NEXUS_LIVE_MODEL=gemini-3.8-live` and one existing server-side `GEMINI_API_KEY` variable are set in Vercel.
+5. Deploy and test sign-in, `/api/nexus?health=1`, then press Start Live voice and verify microphone consent, model audio response, transcripts, mission creation and the spoken task-update setting.
 6. Only after the website is verified, implement the separate native Android companion using the permission registry as a design reference.
 
-The ZIP is a patch, not a full project archive. No Vercel deployment or live-device test is performed by this source-editing operation.
+## Gemini Live implementation notes and limits
+
+The website uses the Gemini Live API's documented client-to-server WebSocket pattern with a backend-minted ephemeral token. The server sends the long-lived Gemini API key only to Google's token-provisioning endpoint; the browser receives only the short-lived token. Token issuance is rate-limited per signed-in account and uses the existing Upstash Redis store. The browser handles Live function responses itself, as required by the Live API.
+
+The browser's Live integration uses the Gemini API Developer API endpoint and supports voice input/output, typed messages within an active Live session, explicit image sharing, low-rate camera-frame sharing, Google Search grounding and the two NEXUS mission/status functions. On this endpoint the configured response modality is `AUDIO`; output transcription supplies text for the transcript and accessibility.
+
+**Live Avatar clarification:** Google documents a genuine 24 FPS synchronized video-avatar output for Gemini 3.8 Live on the separate Gemini Enterprise Agent Platform / Vertex AI path, configured with `response_modalities: ["VIDEO"]` and `avatar_config`. That endpoint uses a regional Google Cloud WebSocket and OAuth 2.0 bearer authentication, unlike the Developer API key + ephemeral-token route used above. The uploaded project contains no Google Cloud project/location, service-account OAuth configuration, or long-lived WebSocket relay. Therefore this patch does not claim to enable Live Avatar, and it deliberately does not substitute a simulated avatar. The existing spoken Live session and user-shared camera input work on the Developer API route; an enterprise Live Avatar relay is a separate deployment requirement.
+
+The Gemini API Live documentation currently lists 128K context for native-audio sessions, a 15-minute audio-only session limit, and a 2-minute audio-plus-video session limit. This patch conservatively disconnects before those session windows and asks the user to start another session rather than silently claiming indefinite sessions. Gemini API quotas and pricing vary by account and model; the application does not bypass provider rate limits. The separate Vertex AI model catalogue lists a 128K input / 64K output budget for its Cloud Live Avatar model path; those limits should not be assumed for the Developer API endpoint used by this patch.
+
+The uploaded archive contains only the website patch, not an Android Studio project. Therefore this update does not implement Android `VoiceInteractionService`, lock-screen wake word, WorkManager/AlarmManager scheduled execution, call placement, WhatsApp send, system app blocking, notification listener, background spoken alerts, or access to arbitrary phone storage. The `ArixNative` bridge can report whether a companion exists, but no native companion source was supplied to extend. These operations remain unavailable until the separately built Android companion and corresponding approved integrations exist. Likewise, Gmail, Calendar and WhatsApp operations are not executed by Gemini Live unless real authenticated connectors are implemented.
+
+The ZIP is a patch, not a full project archive. No Vercel deployment, real provider handshake, or live-device test is performed by this source-editing operation.
