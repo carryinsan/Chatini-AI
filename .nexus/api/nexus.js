@@ -190,6 +190,8 @@ const LIVE_FUNCTION_DECLARATIONS = [
 
 // Gemini keys stay server-side and may use any of the provider variable names
 // already supported by the original ArixAI project / Google Gen AI SDK.
+// Gemini 3.8 Live ephemeral-token REST provisioning uses v1beta; keep the
+// token-creation endpoint and constrained WebSocket protocol on the same version.
 function getGeminiKeys() {
   const env = globalThis.process?.env || {};
   return [
@@ -255,7 +257,7 @@ async function createLiveToken(userId) {
   let lastProviderMessage = '';
   for (const key of keys) {
     try {
-      const response = await fetch('https://generativelanguage.googleapis.com/v1alpha/auth_tokens', {
+      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/auth_tokens', {
         method: 'POST',
         headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
         body: JSON.stringify({

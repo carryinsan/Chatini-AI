@@ -141,9 +141,9 @@ export class NexusLiveVoice {
   openSocket(tokenData) {
     return new Promise((resolve, reject) => {
       const token = encodeURIComponent(tokenData.token);
-      // Ephemeral auth tokens are supported only by v1alpha and must connect
-      // through BidiGenerateContentConstrained (not the standard API-key route).
-      const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${token}`;
+      // Gemini 3.8 Live ephemeral tokens are provisioned on v1beta and must
+      // connect through the constrained Live WebSocket method.
+      const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=${token}`;
       const socket = new WebSocket(url);
       this.socket = socket;
       socket.binaryType = 'arraybuffer';
