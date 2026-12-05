@@ -34,7 +34,6 @@ const LIMITS = Object.freeze({
     otpSendsPerIpHour: 100,
     sessionTtlSeconds: 7 * 24 * 60 * 60,
     pendingTtlSeconds: 15 * 60,
-    // Keep the identity reservation alive for the full OTP challenge lifetime.
     reservationTtlSeconds: 30 * 60,
     sessionRefreshWindowSeconds: 7 * 24 * 60 * 60,
 });
@@ -272,56 +271,35 @@ function parseJsonSafely(value, fallback = null) {
     }
 }
 
-async function redisRequest(url, body, operation) {
-    requireConfig();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-
-    try {
-        const res = await fetch(url, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${ENV.redisToken}`,
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-            },
-            body: JSON.stringify(body),
-            signal: controller.signal,
-        });
-
-        const raw = await res.text();
-        let data = null;
-        try { data = raw ? JSON.parse(raw) : null; } catch {
-            throw new Error('Redis returned an invalid response.');
-        }
-
-        const pipelineError = Array.isArray(data)
-            ? data.find((item) => item?.error)?.error
-            : null;
-        if (!res.ok || data?.error || pipelineError) {
-            const detail = data?.error || pipelineError || `HTTP ${res.status}`;
-            console.error(`[ArixAI OTP] Redis ${operation} failed:`, String(detail).slice(0, 200));
-            throw new Error('Redis request was rejected.');
-        }
-        return data;
-    } catch (cause) {
-        const error = new Error('Authentication storage is temporarily unavailable.');
-        error.code = 'REDIS_UNAVAILABLE';
-        error.cause = cause;
-        throw error;
-    } finally {
-        clearTimeout(timer);
-    }
-}
-
 async function redisCommand(command) {
-    const data = await redisRequest(ENV.redisUrl, command, 'command');
+    requireConfig();
+    const res = await fetch(ENV.redisUrl, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${ENV.redisToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+        },
+        body: JSON.stringify(command),
+    });
+    if (!res.ok) throw new Error(`Redis request failed (${res.status}).`);
+    const data = await res.json();
     return data?.result ?? null;
 }
 
 async function redisPipeline(commands) {
-    const data = await redisRequest(`${ENV.redisUrl}/pipeline`, commands, 'pipeline');
-    return Array.isArray(data) ? data : [];
+    requireConfig();
+    const res = await fetch(`${ENV.redisUrl}/pipeline`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${ENV.redisToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+        },
+        body: JSON.stringify(commands),
+    });
+    if (!res.ok) throw new Error(`Redis pipeline failed (${res.status}).`);
+    return res.json();
 }
 
 async function redisGet(key) {
@@ -468,12 +446,75 @@ async function loadUserByIdentifier(identifier) {
     return parseJsonSafely(await redisGet(`arix:user:${uid}`), null);
 }
 
+async function releaseReservation(key, owner) {
+    // Delete only the lock owned by this registration attempt; never remove
+    // another user's reservation after a race or a retry.
+    const script = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end`;
+    await redisCommand(['EVAL', script, '1', key, owner]);
+}
+
+async function clearStaleReservation(key) {
+    const owner = await redisGet(key);
+    if (!owner) return;
+
+    // Older versions used the shared literal "pending" before an OTP challenge
+    // was created. Such locks have no owner record and can safely be cleared.
+    if (owner === 'pending') {
+        await releaseReservation(key, owner);
+        return;
+    }
+
+    // New reservations have a separate owner marker created before either
+    // identity key is locked. Legacy completed OTP challenges are also kept
+    // alive by their challenge record.
+    const [ownerMarker, challenge, consumed] = await Promise.all([
+        redisGet(`arix:reservation-owner:${owner}`),
+        redisGet(`arix:challenge:${owner}`),
+        redisGet(`arix:challenge-consumed:${owner}`),
+    ]);
+    // consumeChallenge removes the challenge record before account creation;
+    // its replay marker keeps legacy reservations protected during that step.
+    if (!ownerMarker && !challenge && !consumed) await releaseReservation(key, owner);
+}
+
 async function reserveIdentity(emailKey, nameKey, challengeId) {
-    const nameResult = await redisSet(`arix:reservation:name:${nameKey}`, challengeId, LIMITS.reservationTtlSeconds, true);
-    if (nameResult !== 'OK') return { ok: false, conflict: 'name' };
-    const emailResult = await redisSet(`arix:reservation:email:${emailKey}`, challengeId, LIMITS.reservationTtlSeconds, true);
-    if (emailResult !== 'OK') return { ok: false, conflict: 'email' };
-    return { ok: true };
+    const emailReservationKey = `arix:reservation:email:${emailKey}`;
+    const nameReservationKey = `arix:reservation:name:${nameKey}`;
+    const ownerKey = `arix:reservation-owner:${challengeId}`;
+
+    // The owner marker prevents another concurrent request from mistaking a
+    // just-created reservation for an orphan while its challenge is starting.
+    const ownerResult = await redisSet(ownerKey, '1', LIMITS.reservationTtlSeconds, true);
+    if (ownerResult !== 'OK') return { ok: false, conflict: 'owner' };
+
+    try {
+        await Promise.all([
+            clearStaleReservation(nameReservationKey),
+            clearStaleReservation(emailReservationKey),
+        ]);
+
+        const nameResult = await redisSet(nameReservationKey, challengeId, LIMITS.reservationTtlSeconds, true);
+        if (nameResult !== 'OK') {
+            await redisDel(ownerKey);
+            return { ok: false, conflict: 'name' };
+        }
+
+        const emailResult = await redisSet(emailReservationKey, challengeId, LIMITS.reservationTtlSeconds, true);
+        if (emailResult !== 'OK') {
+            await releaseReservation(nameReservationKey, challengeId);
+            await redisDel(ownerKey);
+            return { ok: false, conflict: 'email' };
+        }
+
+        return { ok: true };
+    } catch (error) {
+        await Promise.allSettled([
+            releaseReservation(nameReservationKey, challengeId),
+            releaseReservation(emailReservationKey, challengeId),
+            redisDel(ownerKey),
+        ]);
+        throw error;
+    }
 }
 
 async function assertReservation(challenge, emailKey, nameKey) {
@@ -552,20 +593,13 @@ async function sendBrevoOtp({ email, arixName, otp, purpose }) {
         }
 
         return { messageId: data?.messageId || null };
-    } catch (cause) {
-        if (cause?.code === 'BREVO_SEND_FAILED') throw cause;
-        console.error('[ArixAI OTP] Brevo request could not be completed:', cause?.name || 'network error');
-        const error = new Error('OTP delivery is temporarily unavailable. Please try again later.');
-        error.code = 'BREVO_SEND_FAILED';
-        error.cause = cause;
-        throw error;
     } finally {
         clearTimeout(timer);
     }
 }
 
-async function createChallenge({ type, email, arixName, passwordRecord = null, displayName = null, req, existingUser = null }) {
-    const challengeId = bytesToBase64Url(randomBytes(18));
+async function createChallenge({ type, email, arixName, passwordRecord = null, displayName = null, req, existingUser = null, challengeId: suppliedChallengeId = null }) {
+    const challengeId = suppliedChallengeId || bytesToBase64Url(randomBytes(18));
     const otp = randomOtp();
     const otpHash = await makeOtpDigest(challengeId, otp);
     const now = nowSeconds();
@@ -744,6 +778,7 @@ async function createAccountFromChallenge(challenge) {
         ['SET', `arix:name:${nameKey}`, uid],
         ['DEL', `arix:reservation:email:${emailKey}`],
         ['DEL', `arix:reservation:name:${nameKey}`],
+        ['DEL', `arix:reservation-owner:${challenge.challengeId}`],
     ]);
 
     return user;
@@ -808,46 +843,63 @@ async function registrationStart(req, body) {
     await rateLimit(`arix:register:email-hour:${emailKey}`, LIMITS.registrationStartsPerEmailHour, 60 * 60);
 
     const nameKey = await keyForName(arixName);
-    const [existingEmailUid, existingNameUid, reserved] = await Promise.all([
+    const [existingEmailUid, existingNameUid] = await Promise.all([
         redisGet(`arix:email:${emailKey}`),
         redisGet(`arix:name:${nameKey}`),
-        Promise.all([
-            redisGet(`arix:reservation:email:${emailKey}`),
-            redisGet(`arix:reservation:name:${nameKey}`),
-        ]),
     ]);
 
-    if (existingEmailUid || existingNameUid || reserved[0] || reserved[1]) {
-        return fail(req, 409, 'ACCOUNT_DETAILS_UNAVAILABLE', 'Those ArixName/email details are unavailable.');
+    // Distinguish a genuinely-used email from an ArixName collision instead
+    // of returning the same misleading message for every registration failure.
+    if (existingEmailUid) {
+        return fail(req, 409, 'EMAIL_ALREADY_REGISTERED', 'An account with this email already exists. Sign in instead.');
+    }
+    if (existingNameUid) {
+        return fail(req, 409, 'ARIXNAME_TAKEN', 'This ArixName is already in use. Choose another one.');
     }
 
-    const reservation = await reserveIdentity(emailKey, nameKey, 'pending');
-    if (!reservation.ok) {
-        return fail(req, 409, 'ACCOUNT_DETAILS_UNAVAILABLE', 'Those ArixName/email details are unavailable.');
-    }
-
+    // Generate the challenge ID before reserving either identity so both locks
+    // have a unique owner from the beginning (not the shared value "pending").
+    const challengeId = bytesToBase64Url(randomBytes(18));
     const passwordRecord = await createPasswordRecord(password);
-    const challenge = await createChallenge({
-        type: 'registration',
-        email,
-        arixName,
-        passwordRecord,
-        displayName: displayName || arixName,
-        req,
-    });
+    const reservation = await reserveIdentity(emailKey, nameKey, challengeId);
+    if (!reservation.ok) {
+        if (reservation.conflict === 'name') {
+            return fail(req, 409, 'ARIXNAME_PENDING', 'This ArixName has an unfinished signup. Complete its OTP verification or try again after it expires.');
+        }
+        if (reservation.conflict === 'email') {
+            return fail(req, 409, 'EMAIL_PENDING', 'This email has an unfinished signup. Complete its OTP verification or try again after it expires.');
+        }
+        return fail(req, 409, 'REGISTRATION_CONFLICT', 'Another registration attempt is in progress. Please retry.');
+    }
 
-    await redisPipeline([
-        ['SET', `arix:reservation:email:${emailKey}`, challenge.challengeId, 'EX', String(LIMITS.reservationTtlSeconds)],
-        ['SET', `arix:reservation:name:${nameKey}`, challenge.challengeId, 'EX', String(LIMITS.reservationTtlSeconds)],
-    ]);
+    try {
+        const challenge = await createChallenge({
+            type: 'registration',
+            email,
+            arixName,
+            passwordRecord,
+            displayName: displayName || arixName,
+            req,
+            challengeId,
+        });
 
-    return reply(req, {
-        success: true,
-        next: 'verify_otp',
-        challengeId: challenge.challengeId,
-        expiresIn: LIMITS.otpTtlSeconds,
-        message: 'A verification code has been sent to your email.',
-    });
+        return reply(req, {
+            success: true,
+            next: 'verify_otp',
+            challengeId: challenge.challengeId,
+            expiresIn: LIMITS.otpTtlSeconds,
+            message: 'A verification code has been sent to your email.',
+        });
+    } catch (error) {
+        // A failed email/provider request must not permanently reserve a new
+        // ArixName or email. Compare-and-delete protects concurrent signups.
+        await Promise.allSettled([
+            releaseReservation(`arix:reservation:email:${emailKey}`, challengeId),
+            releaseReservation(`arix:reservation:name:${nameKey}`, challengeId),
+            redisDel(`arix:reservation-owner:${challengeId}`),
+        ]);
+        throw error;
+    }
 }
 
 async function otpVerify(req, body) {
@@ -997,9 +1049,7 @@ export default async function handler(req) {
         if (error?.code === 'OTP_LOCKED') return fail(req, 429, error.code, error.message);
         if (error?.code === 'OTP_EXPIRED' || error?.code === 'OTP_REPLAY') return fail(req, 400, error.code, error.message);
         if (error?.code === 'BREVO_DAILY_CAP') return fail(req, 429, error.code, error.message);
-        if (error?.code === 'BREVO_SEND_FAILED' || error?.code === 'REDIS_UNAVAILABLE') {
-            return fail(req, 503, error.code, error.message);
-        }
+        if (error?.code === 'BREVO_SEND_FAILED') return fail(req, 503, error.code, error.message);
         if (error?.code === 'ORIGIN_DENIED') return fail(req, 403, error.code, error.message);
         if (error?.code === 'CONFIGURATION_ERROR') {
             return fail(req, 503, 'AUTH_SERVICE_UNAVAILABLE', 'Authentication service is temporarily unavailable.');
