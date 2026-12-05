@@ -340,15 +340,43 @@ if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
 return (n / (1024 * 1024)).toFixed(n >= 10 * 1024 * 1024 ? 0 : 1) + ' MB';
 }
 function formatMessageText(text) { return esc(text).replace(/\\n/g, '<br>'); }
-// Never expose private model-thinking blocks in chat, history, retries, or shared storage.
+// Remove model-internal blocks and orchestration preambles before rendering or saving.
+// Handles literal, backslash-escaped, and common HTML/numeric-entity tag spellings.
 function stripArixThinking(value) {
-let text = String(value ?? '');
-const startTag = String.raw`\\?(?:<|&lt;)\s*think_s\s*(?:>|&gt;)`;
-const endTag = String.raw`\\?(?:<|&lt;)\s*think_e\s*(?:>|&gt;)`;
-text = text.replace(new RegExp(startTag + String.raw`[\s\S]*?(?:` + endTag + '|$)', 'gi'), '');
-// Remove stray wrappers too, including escaped or HTML-encoded tag spellings.
-text = text.replace(/\\?(?:<|&lt;)\s*\/?\s*think_[se]\s*(?:>|&gt;)/gi, '');
-return text.replace(/\u0000/g, '').trim();
+let text = String(value ?? '').replace(/\u0000/g, '');
+const lt = String.raw`(?:<|&lt;|&#0*60;|&#x0*3c;)`;
+const gt = String.raw`(?:>|&gt;|&#0*62;|&#x0*3e;)`;
+const slash = String.raw`\\*`;
+const startSource = slash + lt + String.raw`\s*think_s\s*` + gt;
+const endSource = slash + lt + String.raw`\s*\/?\s*think_e\s*` + gt;
+const startRe = new RegExp(startSource, 'gi');
+const endRe = new RegExp(endSource, 'gi');
+
+// Remove every complete think_s … think_e block. If a model truncates an
+// unfinished block, discard everything from its opening marker onward.
+let match;
+while ((match = startRe.exec(text))) {
+  endRe.lastIndex = startRe.lastIndex;
+  const closing = endRe.exec(text);
+  if (!closing) {
+    text = text.slice(0, match.index);
+    break;
+  }
+  text = text.slice(0, match.index) + text.slice(endRe.lastIndex);
+  startRe.lastIndex = match.index;
+}
+// Remove any leaked standalone think markers (including escaped variants).
+const anyThinkTag = new RegExp(slash + lt + String.raw`\s*\/?\s*think_[se]\s*` + gt, 'gi');
+text = text.replace(anyThinkTag, '');
+
+// These are model-planning metadata, not part of Arix's answer. Strip the
+// whole lines even when they are emitted as Markdown bullets or escaped bullets.
+const internalPreambleLine = /^\s*(?:\\?[-*•]\s*)?(?:confidence\s+score\s*:\s*[^\r\n]*|okay,?\s*i['’]?m\s+ready\s+to\s+generate(?:\s+the\s+response)?[^\r\n]*|i['’]?m\s+ready\s+to\s+generate(?:\s+the\s+response)?[^\r\n]*)\s*$/gim;
+text = text.replace(internalPreambleLine, '');
+
+// Remove empty lines left at the very beginning/end without changing the
+// intentional paragraph spacing in the actual answer.
+return text.replace(/\r\n?/g, '\n').replace(/^\s*\n+/, '').replace(/\n+\s*$/, '').replace(/\n{3,}/g, '\n\n').trim();
 }
 function arixInlineMarkdown(value) {
 let safe = esc(value);
