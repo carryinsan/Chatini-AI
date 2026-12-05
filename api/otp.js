@@ -14,7 +14,7 @@ const VERSION = 'arix-otp-1.1.0';
 const ENV = {
     redisUrl: "https://immortal-eagle-36171.upstash.io",
     redisToken: "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw",
-    brevoApiKey: "xkeysib-27ad70d29abc14649f3bf3466c023d00b1c73b85fe77549ccb31030", 
+    brevoApiKey: "xsmtpsib-27ad70d29abc14649f3bf3466c023d00b1c73b85fe77549ccb31030468714896-0Kg7aWXTD4lG9NMZ", 
     authSecret: "ARIX_SECRET_KEY_1234567890123456",
     supabaseUrl: "https://vvcpfdofihdmzshdglxr.supabase.co",
     supabaseKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ",
