@@ -340,6 +340,16 @@ if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
 return (n / (1024 * 1024)).toFixed(n >= 10 * 1024 * 1024 ? 0 : 1) + ' MB';
 }
 function formatMessageText(text) { return esc(text).replace(/\\n/g, '<br>'); }
+// Never expose private model-thinking blocks in chat, history, retries, or shared storage.
+function stripArixThinking(value) {
+let text = String(value ?? '');
+const startTag = String.raw`\\?(?:<|&lt;)\s*think_s\s*(?:>|&gt;)`;
+const endTag = String.raw`\\?(?:<|&lt;)\s*think_e\s*(?:>|&gt;)`;
+text = text.replace(new RegExp(startTag + String.raw`[\s\S]*?(?:` + endTag + '|$)', 'gi'), '');
+// Remove stray wrappers too, including escaped or HTML-encoded tag spellings.
+text = text.replace(/\\?(?:<|&lt;)\s*\/?\s*think_[se]\s*(?:>|&gt;)/gi, '');
+return text.replace(/\u0000/g, '').trim();
+}
 function arixInlineMarkdown(value) {
 let safe = esc(value);
 safe = safe.replace(/`([^`\n]+)`/g, '<code>$1</code>');
@@ -351,7 +361,7 @@ safe = safe.replace(/(^|\s)(https?:\/\/[^\s<]+)/g, (whole, prefix, url) => `${pr
 return safe;
 }
 function renderArixMarkdown(value) {
-const source = String(value || '').replace(/\r\n?/g, '\n');
+const source = stripArixThinking(value).replace(/\r\n?/g, '\n');
 if (!source.trim()) return '';
 const blocks = source.split(/\n{2,}/);
 const rendered = [];
@@ -1393,6 +1403,7 @@ const ordered = [...merged.values()].filter(m => !m.deleted && !m.event).sort((a
 let foundTrigger = false;
 const transcriptLines = ordered.map(message => {
 let text = String(message.text || '');
+if (message.isArix) text = stripArixThinking(text);
 if (triggerMessage && ((message.clientMessageId && message.clientMessageId === triggerMessage.clientMessageId) || (message.serverId && message.serverId === triggerMessage.serverId) || message.id === triggerMessage.id)) {
 text = prompt;
 foundTrigger = true;
@@ -1472,8 +1483,8 @@ for (const event of events) consumeEvent(event);
 buffer += decoder.decode();
 if (buffer.trim()) consumeEvent(buffer);
 if (serverError) throw new Error(serverError.slice(0, 260));
-answer = answer.replace(/\u0000/g, '').trim();
-if (!answer) throw new Error('ArixAI returned an empty answer. Please retry.');
+answer = stripArixThinking(answer);
+if (!answer) throw new Error('ArixAI returned no user-facing answer after removing internal thinking content. Please retry.');
 if (answer.length > ARIX_REPLY_LIMIT) answer = Array.from(answer).slice(0, ARIX_REPLY_LIMIT - 54).join('') + '\n\n… Response shortened to fit one room message.';
 return answer;
 } catch (error) {
@@ -1484,8 +1495,9 @@ throw error;
 async function saveArixReply(roomId, placeholder) {
 if (!state.authenticated || !navigator.onLine) throw new Error('Reconnect to the internet to share Arix’s answer.');
 if (!state.rooms.some(room => room.id === roomId)) throw new Error('This room was removed before the answer could be shared.');
-const answer = String(placeholder.text || '').trim();
-if (!answer) throw new Error('There is no Arix answer to share yet.');
+const answer = stripArixThinking(placeholder.text);
+if (!answer) throw new Error('There is no user-facing Arix answer to share yet.');
+placeholder.text = answer;
 const clientMessageId = placeholder.clientMessageId || makeRoomId();
 placeholder.clientMessageId = clientMessageId;
 reserveSendRate();
@@ -1615,6 +1627,7 @@ try {
 const parsed = JSON.parse(body.slice(PREFIX.length));
 if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') throw new Error('Invalid envelope');
 if (parsed.type === 'message' && typeof parsed.text === 'string' && parsed.text.startsWith(ARIX_BOT_MARKER)) { parsed.text = parsed.text.slice(ARIX_BOT_MARKER.length); parsed.isArix = true; }
+if (parsed.isArix && typeof parsed.text === 'string') parsed.text = stripArixThinking(parsed.text);
 return parsed;
 } catch { return { type:'message', clientMessageId:null, text:body.slice(0, 4000), sentAt:Number(raw?.ts) || now(), replyTo:null, attachment:null, legacy:true }; }
 }
