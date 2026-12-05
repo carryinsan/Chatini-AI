@@ -3,7 +3,6 @@
 
 
 
-
 <!doctype html>
 <html lang="en">
 <head>
@@ -98,7 +97,7 @@
 </header>
 <section class="messages-wrap" id="messages-wrap" aria-live="polite" aria-relevant="additions text">
 <div class="history-toolbar" id="history-toolbar" hidden><button class="secondary-btn" id="load-older-btn">Load earlier messages</button></div>
-<div class="empty-state" id="welcome-state"><div><div class="empty-art"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 5.8C4 4.8 4.8 4 5.8 4h12.4c1 0 1.8.8 1.8 1.8v8.4c0 1-.8 1.8-1.8 1.8h-5.4l-4.8 3.3V16H5.8C4.8 16 4 15.2 4 14.2V5.8Z" stroke-linejoin="round"/><path d="M8 9h8M8 12h5" stroke-linecap="round"/></svg></div><h2>Your conversations, in one calm space.</h2><p>Create a private-by-link room for a conversation, or join a room with an invite link. Messages sync through your authenticated ArixChat service and are stored in your Supabase project.</p><div class="feature-pills"><span>Live message sync</span><span>Replies & reactions</span><span>Voice & video calls</span></div><div style="display:flex;justify-content:center;gap:9px;margin-top:23px;flex-wrap:wrap"><button class="primary-btn" id="welcome-new-room">Create a room</button><button class="secondary-btn" id="welcome-join-room">Join with link</button><button class="secondary-btn" id="welcome-call-btn">Call by ArixID</button></div></div></div>
+<div class="empty-state" id="welcome-state"><div><div class="empty-art"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 5.8C4 4.8 4.8 4 5.8 4h12.4c1 0 1.8.8 1.8 1.8v8.4c0 1-.8 1.8-1.8 1.8h-5.4l-4.8 3.3V16H5.8C4.8 16 4 15.2 4 14.2V5.8Z" stroke-linejoin="round"/><path d="M8 9h8M8 12h5" stroke-linecap="round"/></svg></div><h2>Your conversations, in one calm space.</h2><p>Create a private-by-link room for a conversation, or join a room with an invite link. Messages sync through ArixChat and are stored in its configured Supabase project. No ArixAI account or sign-in is required.</p><div class="feature-pills"><span>No account required</span><span>Live message sync</span><span>Replies & reactions</span><span>Voice & video calls</span></div><div style="display:flex;justify-content:center;gap:9px;margin-top:23px;flex-wrap:wrap"><button class="primary-btn" id="welcome-new-room">Create a room</button><button class="secondary-btn" id="welcome-join-room">Join with link</button><button class="secondary-btn" id="welcome-call-btn">Call by ArixID</button></div></div></div>
 <div id="message-list" hidden></div>
 </section>
 <section class="composer-area" id="composer-area" hidden>
@@ -146,6 +145,7 @@
 (() => {
 'use strict';
 const API = '/api/multiplayer';
+let guestSessionRequest = null;
 const PREFIX = 'ARIXCHAT1:';
 const ARIX_BOT_MARKER = '\u2063ARIXBOT:v1\u2063\n';
 const ARIX_ENDPOINT = '/api/chat1.js';
@@ -294,7 +294,7 @@ state.pendingEvents = [];
 $('active-room-title').textContent = roomTitle(room);
 $('active-avatar').textContent = roomTitle(room).trim().charAt(0).toUpperCase() || 'A';
 $('active-avatar').className = 'avatar';
-$('room-access-label').textContent = state.authenticated ? 'Private invite room' : 'Offline cached room';
+$('room-access-label').textContent = state.authenticated ? 'Shared invite room' : 'Offline cached room';
 $('welcome-state').hidden = true; $('message-list').hidden = false; $('composer-area').hidden = false;
 $('message-input').value = getDraft(roomId); $('file-input').value = '';
 $('message-input').style.height = 'auto'; $('message-input').style.height = Math.min($('message-input').scrollHeight, 130) + 'px';
@@ -308,7 +308,7 @@ if (state.authenticated) $('message-input').focus();
 }
 function renderRoomList() {
 const host = $('room-list'); const query = $('room-search').value.trim().toLowerCase();
-// Never display unowned/legacy cached conversations to an unrelated signed-in account.
+// Cached rooms are scoped to the pseudonymous guest identity stored on this browser.
 const scopedRooms = state.user?.id ? state.rooms.filter(r => r.accountId === state.user.id) : (state.offlineCached ? state.rooms.filter(r => !r.accountId || r.accountId === state.user?.id) : []);
 const list = scopedRooms.filter(r => !query || roomTitle(r).toLowerCase().includes(query) || r.id.toLowerCase().includes(query) || String(r.lastMessage || '').toLowerCase().includes(query)).slice().sort((a,b) => Number(!!b.pinned)-Number(!!a.pinned) || (Number(b.updatedAt)||0)-(Number(a.updatedAt)||0));
 $('room-count-label').textContent = scopedRooms.length + (scopedRooms.length === 1 ? ' room' : ' rooms');
@@ -560,6 +560,10 @@ throw error;
 }
 return data;
 }
+function requestGuestSession() {
+if (!guestSessionRequest) guestSessionRequest = apiRequest({ action:'session' }).finally(() => { guestSessionRequest = null; });
+return guestSessionRequest;
+}
 function callIdIsValid(value) { return /^ARX-[A-F0-9]{32}$/.test(String(value || '').trim().toUpperCase()); }
 function callWait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 async function copyArixId() {
@@ -628,7 +632,7 @@ async function waitForCallStream() {
   return false;
 }
 function showDialModal(mediaType) {
-  if (!state.authenticated || state.offlineCached) return requireMainAppAuth();
+  if (!state.authenticated || state.offlineCached) return ensureGuestSession();
   if (callState.id) return toast('Finish your current call before starting another.');
   if (!callEventSource) startCallSignaling();
   const label = mediaType === 'video' ? 'video' : 'voice';
@@ -1095,7 +1099,7 @@ state.rateWindow.push(nowTs);
 }
 function sendEnvelope(envelope) {
 if (!state.activeRoomId) return Promise.reject(new Error('No room selected'));
-if (!state.authenticated && !(state.offlineCached && !navigator.onLine)) return Promise.reject(new Error('Your ArixAI session is not active. Open the main app to authenticate.'));
+if (!state.authenticated && !(state.offlineCached && !navigator.onLine)) return Promise.reject(new Error('Your guest session is not connected. Reconnect and try again.'));
 try { reserveSendRate(); } catch (error) { return Promise.reject(error); }
 return apiRequest({ roomId: state.activeRoomId, action: 'send', message: PREFIX + JSON.stringify(envelope) });
 }
@@ -1270,7 +1274,7 @@ updateUploadProgress(100, 'Upload complete');
 return { objectPath: upload.objectPath, size: file.size };
 }
 async function sendAttachmentMessage(message, roomId) {
-if (!state.authenticated || !navigator.onLine) throw new Error('Connect to the internet and open your ArixAI session before uploading an attachment.');
+if (!state.authenticated || !navigator.onLine) throw new Error('Connect to the internet to upload an attachment.');
 reserveSendRate();
 const attachment = message.attachment;
 if (!attachment) throw new Error('Attachment details are missing.');
@@ -1335,7 +1339,7 @@ const input = $('message-input'); const text = input.value.trim();
 if (!text && !state.stagedAttachment) return;
 if (text.length > MAX_TEXT) return toast('Message is too long.');
 if (!state.profile.name) return openProfileModal(true);
-if (!state.authenticated && !state.offlineCached) return requireMainAppAuth('login', 'Open the main ArixAI app to authenticate.');
+if (!state.authenticated && !state.offlineCached) { ensureGuestSession(); return; }
 const roomId = state.activeRoomId;
 const arixMention = extractArixMention(text);
 if (arixMention && !arixMention.prompt) return toast('Add your request after @arix.');
@@ -1648,7 +1652,7 @@ renderMessages(false); toast(message.error);
 }
 async function retryMessage(message) {
 if (!message || message.status !== 'failed' || !message.clientMessageId || message.retrying) return;
-if (message.senderId && state.user?.id && message.senderId !== state.user.id) return toast('This queued message belongs to a different account.');
+if (message.senderId && state.user?.id && message.senderId !== state.user.id) return toast('This queued message belongs to a different guest session.');
 if (message.attachment && !message.attachment.objectPath && !state.pendingAttachmentFiles.has(message.clientMessageId)) {
 state.retryAttachmentMessage = message;
 $('file-input').value = '';
@@ -1727,11 +1731,11 @@ const res = await fetch(API, { method:'POST', credentials:'same-origin', signal:
 let data = {}; try { data = await res.json(); } catch {}
 if (roomId !== state.activeRoomId || generation !== state.pollGeneration) return;
 if (!res.ok || !data.success || !Array.isArray(data.messages)) {
-if (res.status === 401) { state.authenticated = false; setConnection(false, 'ArixAI session required'); requireMainAppAuth('login', 'Your ArixAI session needs to be renewed in the main app.'); }
+if (res.status === 401) { state.authenticated = false; setConnection(false, 'Guest session unavailable'); ensureGuestSession(); }
 else setConnection(false, res.status === 403 ? 'Room access unavailable' : 'Waiting for room service');
 return;
 }
-setConnection(true, 'ArixAI session active');
+setConnection(true, 'Guest session active');
 if (!after) { state.hasOlderMessages = !!data.hasMore; $('history-toolbar').hidden = !state.hasOlderMessages; }
 let changed = false;
 const wrap = $('messages-wrap');
@@ -1937,7 +1941,7 @@ return { name, mime, data, url: data, size, storage, objectPath: typeof input.ob
 }
 function stopPolling() { if (state.pollTimer) clearInterval(state.pollTimer); state.pollTimer = null; state.pollGeneration++; if (state.pollController) state.pollController.abort(); state.pollController = null; state.pollBusy = false; }
 async function sendControlEvent(event) {
-if (!state.authenticated) { toast('Open the main ArixAI app to authenticate before syncing this action.'); return false; }
+if (!state.authenticated) { toast('Guest session is reconnecting. Try again when connected.'); return false; }
 const payload = { ...event, eventId: event.eventId || makeRoomId(), sentAt: now(), by: state.profile.name };
 try {
 const data = await sendEnvelope(payload);
@@ -1961,7 +1965,7 @@ persist(); renderMessages(false);
 }
 function reactToMessage(msg, emoji) {
 if (!msg || msg.deleted) return;
-if (!state.authenticated && !state.offlineCached) { requireMainAppAuth('login', 'Open the main ArixAI app to authenticate.'); return; }
+if (!state.authenticated && !state.offlineCached) { ensureGuestSession(); return; }
 const by = state.profile.name;
 const byId = String(state.user?.id || '');
 const reactions = Array.isArray(msg.reactions) ? msg.reactions : (msg.reactions = []);
@@ -2012,19 +2016,19 @@ document.querySelectorAll('[data-emoji-choice]').forEach(btn => btn.addEventList
 }
 function openModal(content) { $('modal-content').innerHTML = content; $('modal-backdrop').classList.add('show'); document.querySelectorAll('[data-modal-cancel]').forEach(btn => btn.addEventListener('click', closeModal)); }
 function closeModal() { state.authGateOpen = false; $('modal-backdrop').classList.remove('show'); $('modal-content').innerHTML = ''; }
-function requireMainAppAuth() {
+function ensureGuestSession() {
+if (state.authenticated) return;
+if (!navigator.onLine) return toast('You are offline. Reconnect to start your guest session.');
 if (state.authGateOpen) return;
 state.authGateOpen = true;
-const target = new URL('/app.html', window.location.origin).href;
-openModal(`<h2 id="modal-title">Use your ArixAI account</h2><p>ArixChat uses the secure session from the main ArixAI app. There is no separate ArixChat sign-in or account creation.</p><div class="security-card" role="status">Open ArixAI, sign in or create your account there, then return to ArixChat. Your main-app session is checked securely by the server.</div><div class="modal-actions"><button class="secondary-btn" data-modal-cancel>Not now</button><button class="primary-btn" id="open-main-app-btn">Open ArixAI</button></div>`);
-const openButton = $('open-main-app-btn');
-if (openButton) openButton.onclick = () => { window.location.assign(target); };
+toast('Connecting to ArixChat as a guest…');
+refreshSession().finally(() => { state.authGateOpen = false; });
 }
-async function activateAuthenticatedUser(user) {
+async function activateGuestSession(user) {
 const savedChatName = cleanName(state.profile.name);
-state.user = { id:String(user.id), email:String(user.email || ''), displayName:cleanName(user.displayName || user.email?.split('@')[0] || 'ArixAI user'), arixCallId:String(user.arixCallId || ''), callIceServers:Array.isArray(user.callIceServers) ? user.callIceServers : null };
-// Keep ArixChat's optional local display name separate from the main app's profile.
-state.profile.name = savedChatName || state.user.displayName || 'ArixAI user';
+state.user = { id:String(user.id), email:String(user.email || ''), displayName:cleanName(user.displayName || user.email?.split('@')[0] || 'Guest'), arixCallId:String(user.arixCallId || ''), callIceServers:Array.isArray(user.callIceServers) ? user.callIceServers : null };
+// Keep the local chat display name separate from the server-issued guest identity.
+state.profile.name = savedChatName || state.user.displayName || 'Guest';
 state.authenticated = true; state.offlineCached = false;
 startCallSignaling();
 try { saveSessionHint(); } catch {}
@@ -2037,8 +2041,8 @@ await setActiveRoomFromUrl();
 await retryFailedMessages();
 }
 function openProfileModal(required = false) {
-if (!state.authenticated && !state.offlineCached) return requireMainAppAuth();
-openModal(`<h2 id="modal-title">Your ArixChat profile</h2><p>Choose the display name shown in ArixChat. Account sign-in and identity remain managed by ArixAI.</p><div class="security-card"><strong>ArixAI account</strong><br>${esc(state.user?.displayName || localStorage.getItem('Arix_arixName') || 'Connected through the main app')}</div><label class="field-label" for="profile-name-field">Chat display name</label><input class="field" id="profile-name-field" maxlength="32" autocomplete="nickname" value="${esc(state.profile.name)}" placeholder="Your display name"><div class="modal-actions"><button class="secondary-btn" data-modal-cancel ${required ? 'hidden' : ''}>Cancel</button><button class="primary-btn" id="save-profile-btn">Save name</button></div>`);
+if (!state.authenticated && !state.offlineCached) return ensureGuestSession();
+openModal(`<h2 id="modal-title">Your ArixChat profile</h2><p>Choose the display name other people see in your rooms. No account or sign-in is required.</p><div class="security-card"><strong>Guest identity</strong><br>A random guest identity is kept in a signed browser cookie and a pseudonymous server-side record; no email or password is needed.</div><label class="field-label" for="profile-name-field">Chat display name</label><input class="field" id="profile-name-field" maxlength="32" autocomplete="nickname" value="${esc(state.profile.name)}" placeholder="Your display name"><div class="modal-actions"><button class="secondary-btn" data-modal-cancel ${required ? 'hidden' : ''}>Cancel</button><button class="primary-btn" id="save-profile-btn">Save name</button></div>`);
 $('save-profile-btn').onclick = () => {
 const name = cleanName($('profile-name-field').value);
 if (!name) { toast('Please enter a valid display name.'); return; }
@@ -2062,7 +2066,7 @@ $('copy-arix-id-btn').hidden = !arixId;
 $('copy-arix-id-btn').title = arixId ? 'Copy ArixID ' + arixId : 'ArixID not available';
 }
 async function createRoom() {
-if (!state.authenticated) return requireMainAppAuth('login', 'Authenticate in the main ArixAI app to create a synced room.');
+if (!state.authenticated) { ensureGuestSession(); return; }
 try {
 const result = await apiRequest({ action:'create_room', title:'New conversation' });
 const id = result.room?.room_id || result.room?.id;
@@ -2074,7 +2078,7 @@ persist(); setActiveRoom(room.id); await copyText(shareUrl(room.id)); toast('Roo
 async function joinRoomFromInput(value, title) {
 const id = normalizeRoomInput(value);
 if (!roomIdValid(id)) { toast('That invite link or room ID is not valid.'); return; }
-if (!state.authenticated) { state.pendingRoomInvite = value; state.pendingRoomTitle = title || ''; return requireMainAppAuth('login', 'Authenticate in the main ArixAI app to join this room. Your invite will be kept.'); }
+if (!state.authenticated) { state.pendingRoomInvite = value; state.pendingRoomTitle = title || ''; ensureGuestSession(); return; }
 try {
 const result = await apiRequest({ action:'join_room', roomId:id });
 const room = findOrAddRoom(id, cleanRoomTitle(title) || result.room?.title || 'Room ' + id.slice(0,8));
@@ -2082,14 +2086,14 @@ room.accountId = state.user?.id || null; room.shared = true; persist(); setActiv
 } catch (error) { toast(String(error.message || 'Could not join this room.')); }
 }
 function showJoinModal() {
-openModal(`<h2 id="modal-title">Join a room</h2><p>Paste an ArixChat invite link or enter its room ID. You need an active ArixAI session from the main app to join.</p><label class="field-label" for="join-room-field">Invite link or room ID</label><input class="field" id="join-room-field" maxlength="500" placeholder="https://…/arixchat.html?room=…" autocomplete="off"><label class="field-label" for="join-room-title-field">Room name (optional, saved on this device)</label><input class="field" id="join-room-title-field" maxlength="48" placeholder="Study group, family, project…"><div class="modal-actions"><button class="secondary-btn" data-modal-cancel>Cancel</button><button class="primary-btn" id="confirm-join-btn">Join room</button></div>`);
+openModal(`<h2 id="modal-title">Join a room</h2><p>Paste an ArixChat invite link or enter its room ID. Anyone with a valid invite can join; no account is needed.</p><label class="field-label" for="join-room-field">Invite link or room ID</label><input class="field" id="join-room-field" maxlength="500" placeholder="https://…/arixchat.html?room=…" autocomplete="off"><label class="field-label" for="join-room-title-field">Room name (optional, saved on this device)</label><input class="field" id="join-room-title-field" maxlength="48" placeholder="Study group, family, project…"><div class="modal-actions"><button class="secondary-btn" data-modal-cancel>Cancel</button><button class="primary-btn" id="confirm-join-btn">Join room</button></div>`);
 $('confirm-join-btn').onclick = () => joinRoomFromInput($('join-room-field').value, $('join-room-title-field').value);
 $('join-room-field').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoomFromInput(e.currentTarget.value, $('join-room-title-field').value); });
 setTimeout(() => $('join-room-field')?.focus(), 20);
 }
 function showRoomOptions() {
 const room = activeRoom(); if (!room) return toast('Choose a room first.');
-openModal(`<h2 id="modal-title">Room details</h2><p>Room names and pins are saved on this device. Only signed-in accounts with this invite link can join. Treat the link like a private key.</p><label class="field-label" for="room-name-field">Display name</label><input class="field" id="room-name-field" maxlength="48" value="${esc(roomTitle(room))}"><div class="security-card"><strong>Room ID</strong><br><code style="overflow-wrap:anywhere">${esc(room.id)}</code></div><div class="modal-actions"><button class="secondary-btn" id="pin-room-btn">${room.pinned ? 'Unpin chat' : 'Pin chat'}</button><button class="secondary-btn" id="export-room-btn">Export messages</button></div><div class="modal-actions"><button class="secondary-btn" data-modal-cancel>Close</button><button class="secondary-btn" id="remove-room-btn" style="color:#b42318">Remove chat</button><button class="primary-btn" id="save-room-name-btn">Save name</button></div>`);
+openModal(`<h2 id="modal-title">Room details</h2><p>Room names and pins are saved on this device. Anyone with this invite link can join without an account. Treat the link like a private key.</p><label class="field-label" for="room-name-field">Display name</label><input class="field" id="room-name-field" maxlength="48" value="${esc(roomTitle(room))}"><div class="security-card"><strong>Room ID</strong><br><code style="overflow-wrap:anywhere">${esc(room.id)}</code></div><div class="modal-actions"><button class="secondary-btn" id="pin-room-btn">${room.pinned ? 'Unpin chat' : 'Pin chat'}</button><button class="secondary-btn" id="export-room-btn">Export messages</button></div><div class="modal-actions"><button class="secondary-btn" data-modal-cancel>Close</button><button class="secondary-btn" id="remove-room-btn" style="color:#b42318">Remove chat</button><button class="primary-btn" id="save-room-name-btn">Save name</button></div>`);
 $('save-room-name-btn').onclick = () => { const title = cleanRoomTitle($('room-name-field').value); if (title) room.title = title; persist(); $('active-room-title').textContent = roomTitle(room); $('active-avatar').textContent = roomTitle(room).charAt(0).toUpperCase(); renderRoomList(); closeModal(); toast('Room name saved on this device'); };
 $('export-room-btn').onclick = () => { exportActiveRoom(); closeModal(); };
 $('pin-room-btn').onclick = () => { room.pinned = !room.pinned; persist(); renderRoomList(); closeModal(); toast(room.pinned ? 'Chat pinned' : 'Chat unpinned'); };
@@ -2214,7 +2218,7 @@ window.addEventListener('resize', applySidebarPreference);
 window.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('room-search').focus(); $('room-search').select(); } }); 
 }
 function showPrivacyModal() {
-openModal(`<h2 id="modal-title">Privacy & security</h2><p>ArixChat uses your main ArixAI session and a server-side API for room and message access.</p><div class="security-card"><strong>Protections in this build</strong><br>• The chat session uses a Secure, HttpOnly cookie bound to the main-app session.<br>• Room membership and message writes are checked by the server and database functions.<br>• Message sends/actions have stable idempotency keys and a server-side room rate limit.<br>• Text is escaped before rendering; attachment types and sizes are restricted.<br>• Edit and delete actions are checked against the authenticated message author.</div><div class="security-card"><strong>Important limitations</strong><br>Room links are bearer invites: anyone with a valid account and the link can join. Messages are encrypted in transit by HTTPS and stored in your Supabase project, but this build does not provide end-to-end encryption. Earlier exports, screenshots, or database backups may retain deleted content. Do not treat it as a secure channel for passwords or highly sensitive data.</div><div class="modal-actions"><button class="primary-btn" data-modal-cancel>Understood</button></div>`);
+openModal(`<h2 id="modal-title">Privacy & security</h2><p>ArixChat does not require you to register or sign in with an account, email, or password. It creates a random guest identity in this browser and uses a signed, HttpOnly cookie to reconnect that identity. For database membership checks, the server automatically creates a pseudonymous internal Supabase identity; it is not a user-managed login and uses no real email or password.</p><div class="security-card"><strong>Protections in this build</strong><br>• A guest session uses a signed, Secure, HttpOnly cookie; no sign-in token, email, or password is stored in the browser.<br>• Room membership and message writes are checked by the server and database functions.<br>• Message sends/actions have stable idempotency keys and a server-side room rate limit.<br>• Text is escaped before rendering; attachment types and sizes are restricted.<br>• Edit and delete actions are checked against the original guest identity.</div><div class="security-card"><strong>Important limitations</strong><br>Room links are bearer invites: anyone with the link can join, even without an account. Messages are encrypted in transit by HTTPS and stored in your Supabase project, but this build does not provide end-to-end encryption. Earlier exports, screenshots, or database backups may retain deleted content. Do not treat it as a secure channel for passwords or highly sensitive data.</div><div class="modal-actions"><button class="primary-btn" data-modal-cancel>Understood</button></div>`);
 }
 async function setActiveRoomFromUrl() {
 const params = new URLSearchParams(location.search); const roomId = normalizeRoomInput(params.get('room') || '');
@@ -2228,7 +2232,7 @@ candidate.accountId = state.user?.id || null; candidate.title = candidate.title 
 setActiveRoom(candidate.id); return;
 } catch { /* Ignore stale local invites and try the next cached room. */ }
 }
-state.activeRoomId = null; state.activeMessages = []; $('welcome-state').hidden = false; $('message-list').hidden = true; $('composer-area').hidden = true; $('app').classList.remove('chat-open'); setRoomUrl(null); setConnection(true, 'ArixAI session active · create or join a room'); return;
+state.activeRoomId = null; state.activeMessages = []; $('welcome-state').hidden = false; $('message-list').hidden = true; $('composer-area').hidden = true; $('app').classList.remove('chat-open'); setRoomUrl(null); setConnection(true, 'Guest session active · create or join a room'); return;
 }
 if (state.offlineCached) {
 const candidate = (roomId && roomIdValid(roomId) ? state.rooms.find(r => r.id === roomId && (!r.accountId || r.accountId === state.user?.id)) : null) || state.rooms.filter(r => r.accountId === state.user?.id).slice().sort((a,b) => (Number(b.updatedAt)||0) - (Number(a.updatedAt)||0))[0];
@@ -2236,17 +2240,17 @@ if (candidate) { setActiveRoom(candidate.id); setConnection(false, 'Offline · c
 else { $('welcome-state').hidden = false; $('message-list').hidden = true; $('composer-area').hidden = true; setConnection(false, 'Offline · no cached rooms'); }
 return;
 }
-state.activeRoomId = null; state.activeMessages = []; $('welcome-state').hidden = false; $('message-list').hidden = true; $('composer-area').hidden = true; $('app').classList.remove('chat-open'); setConnection(false, 'ArixAI session required');
+state.activeRoomId = null; state.activeMessages = []; $('welcome-state').hidden = false; $('message-list').hidden = true; $('composer-area').hidden = true; $('app').classList.remove('chat-open'); setConnection(false, 'Guest session unavailable');
 }
 async function refreshSession() {
 try {
-const result = await apiRequest({ action:'session' });
+const result = await requestGuestSession();
 if (result.authenticated && result.user?.id) {
-if (!state.authenticated || state.user?.id !== result.user.id || state.offlineCached) { await activateAuthenticatedUser(result.user); await retryFailedMessages(); }
-else { state.authenticated = true; state.offlineCached = false; if (result.user?.arixCallId) state.user.arixCallId = String(result.user.arixCallId); if (Array.isArray(result.user?.callIceServers)) state.user.callIceServers = result.user.callIceServers; renderProfile(); startCallSignaling(); setConnection(true, 'ArixAI session active'); if (state.activeRoomId) { await pollRoom(); await retryFailedMessages(); } }
+if (!state.authenticated || state.user?.id !== result.user.id || state.offlineCached) { await activateGuestSession(result.user); await retryFailedMessages(); }
+else { state.authenticated = true; state.offlineCached = false; if (result.user?.arixCallId) state.user.arixCallId = String(result.user.arixCallId); if (Array.isArray(result.user?.callIceServers)) state.user.callIceServers = result.user.callIceServers; renderProfile(); startCallSignaling(); setConnection(true, 'Guest session active'); if (state.activeRoomId) { await pollRoom(); await retryFailedMessages(); } }
 return;
 }
-state.authenticated = false; state.offlineCached = false; state.user = null; stopCallSignaling(); closeLocalCall(false); setConnection(false, 'ArixAI session required'); requireMainAppAuth('login', 'Your ArixAI session is no longer active.');
+state.authenticated = false; state.offlineCached = false; state.user = null; stopCallSignaling(); closeLocalCall(false); setConnection(false, 'Guest session unavailable'); toast('Guest session expired. Reconnect to continue.');
 } catch {
 setConnection(false, 'Reconnecting… cached messages remain available');
 }
@@ -2258,24 +2262,24 @@ setActiveRoomFromUrl(); setConnection(false, 'Offline · cached messages only');
 }
 // Message-status click handling is intentionally delegated; server records are never overwritten by the client.
 async function boot() {
-bindEvents(); applySidebarPreference(); renderRoomList(); setConnection(false, 'Checking secure session…');
+bindEvents(); applySidebarPreference(); renderRoomList(); setConnection(false, 'Starting guest session…');
 try {
-const result = await apiRequest({ action:'session' });
-if (result.authenticated && result.user?.id) { await activateAuthenticatedUser(result.user); return; }
+const result = await requestGuestSession();
+if (result.authenticated && result.user?.id) { await activateGuestSession(result.user); return; }
 state.authenticated = false; state.offlineCached = false; state.user = null; renderProfile();
 $('welcome-state').hidden = false; $('message-list').hidden = true; $('composer-area').hidden = true;
-requireMainAppAuth('login', 'Authenticate in the main ArixAI app to access synced chat.');
+setConnection(false, 'Guest session unavailable');
 } catch (error) {
 const hint = safeJson(localStorage.getItem(STORE_SESSION_HINT), null);
 if (hint && hint.id) {
 loadOfflineCache(hint);
 toast('ArixChat server unavailable. Showing locally cached messages.');
-} else if (error?.status === 502 || error?.status === 503 || error?.code === 'MAIN_SESSION_UNAVAILABLE') {
+} else if (error?.status === 502 || error?.status === 503 || error?.code === 'GUEST_SESSION_UNAVAILABLE') {
 setConnection(false, 'Server connection required');
-openModal(`<h2 id="modal-title">ArixChat could not connect</h2><p>${esc(error.message || 'The chat API could not complete its secure session check.')}</p><div class="security-card">Check that <code>/api/multiplayer</code> is deployed and that the server has <code>SUPABASE_URL</code> and <code>SUPABASE_SECRET_KEY</code> configured. Authentication is handled in the main ArixAI app.</div><div class="modal-actions"><button class="secondary-btn" data-modal-cancel>Close</button><button class="primary-btn" id="retry-chat-connection">Retry</button></div>`);
+openModal(`<h2 id="modal-title">ArixChat could not connect</h2><p>${esc(error.message || 'The chat API could not complete its secure session check.')}</p><div class="security-card">Check that <code>/api/multiplayer</code> is deployed and that the server has <code>SUPABASE_URL</code> and <code>SUPABASE_SECRET_KEY</code> configured. ArixChat creates a guest session automatically; no account is required.</div><div class="modal-actions"><button class="secondary-btn" data-modal-cancel>Close</button><button class="primary-btn" id="retry-chat-connection">Retry</button></div>`);
 $('retry-chat-connection')?.addEventListener('click', () => { closeModal(); boot(); });
 } else {
-requireMainAppAuth();
+ensureGuestSession();
 }
 }
 }
