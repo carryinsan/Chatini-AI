@@ -39,7 +39,7 @@ const CALL_SIGNAL_TYPES = new Set(['accept', 'decline', 'cancel', 'hangup', 'off
 function runtimeEnv() {
   const env = typeof process !== 'undefined' && process.env ? process.env : {};
   const url = String(env.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co").trim().replace(/\/+$/, '');
-  const serviceKey = String(env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const serviceKey = String(env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ").trim();
   if (!url || !serviceKey) return null;
   try {
     const parsed = new URL(url);

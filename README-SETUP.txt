@@ -38,12 +38,17 @@ Never use a NEXT_PUBLIC_ variable for this key. Never put it in HTML or client
 JavaScript. The server key must have Supabase Auth Admin permissions because
 the API provisions pseudonymous guest identities.
 
-SECURITY WARNING — ROTATE THE OLD KEY
-------------------------------------
-The previous uploaded multiplayer.js contained a hard-coded Supabase service-
-role JWT. This package removes that hard-coded fallback. Treat the old key as
-exposed: rotate/revoke it in Supabase and set the newly rotated key only as a
-Vercel server-side environment variable before deploying this package.
+HARDCODED SERVER-SIDE FALLBACK
+------------------------------
+The original Supabase service-role key fallback from the uploaded backend has
+been restored in api/multiplayer.js as requested. SUPABASE_SECRET_KEY or
+SUPABASE_SERVICE_ROLE_KEY environment variables override that fallback.
+
+The key is used only by the server API file; it is not embedded in the HTML
+client. Keep this repository private and do not copy the key into browser-side
+JavaScript or a NEXT_PUBLIC_ variable. Anyone who can read a public copy of
+the backend source can recover the embedded key; rotate it if it has been
+exposed outside your trusted environment.
 
 OPTIONAL: ARIXCALL
 ------------------
