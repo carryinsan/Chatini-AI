@@ -344,6 +344,12 @@ function formatMessageText(text) { return esc(text).replace(/\\n/g, '<br>'); }
 // Handles literal, backslash-escaped, and common HTML/numeric-entity tag spellings.
 function stripArixThinking(value) {
 let text = String(value ?? '').replace(/\u0000/g, '');
+// Some providers serialize visible line breaks as the two characters \\n.
+// Normalize that form when this payload contains our internal markers so the
+// same filtering rules apply to literal and real line breaks.
+if (/think_[se]|confidence\s+score\s*:|ready\s+to\s+generate/i.test(text)) {
+  text = text.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\r/g, '\r');
+}
 const lt = String.raw`(?:<|&lt;|&#0*60;|&#x0*3c;)`;
 const gt = String.raw`(?:>|&gt;|&#0*62;|&#x0*3e;)`;
 const slash = String.raw`\\*`;
@@ -369,12 +375,31 @@ while ((match = startRe.exec(text))) {
 const anyThinkTag = new RegExp(slash + lt + String.raw`\s*\/?\s*think_[se]\s*` + gt, 'gi');
 text = text.replace(anyThinkTag, '');
 
-// These are model-planning metadata, not part of Arix's answer. Strip the
-// whole lines even when they are emitted as Markdown bullets or escaped bullets.
-const internalPreambleLine = /^\s*(?:\\?[-*•]\s*)?(?:confidence\s+score\s*:\s*[^\r\n]*|okay,?\s*i['’]?m\s+ready\s+to\s+generate(?:\s+the\s+response)?[^\r\n]*|i['’]?m\s+ready\s+to\s+generate(?:\s+the\s+response)?[^\r\n]*)\s*$/gim;
-text = text.replace(internalPreambleLine, '');
+// These are the model's private planning boundary markers. Once either marker
+// appears, everything before the LAST marker is preamble/context, not the
+// user-facing answer. Remove the marker line itself as well. This intentionally
+// drops role/context/objective/constraint/confidence/ready-to-answer scaffolding.
+const markerLinePatterns = [
+  /^\s*(?:\\?[-*•]\s*)?confidence\s+score\s*:[^\r\n]*(?:\r?\n|$)/gim,
+  /^\s*(?:\\?[-*•]\s*)?okay\s*,?\s*i['’]?m\s+ready\s+to\s+generate(?:\s+the\s+response)?[^\r\n]*(?:\r?\n|$)/gim,
+  /^\s*(?:\\?[-*•]\s*)?i['’]?m\s+ready\s+to\s+generate(?:\s+the\s+response)?[^\r\n]*(?:\r?\n|$)/gim
+];
+let discardThrough = -1;
+for (const pattern of markerLinePatterns) {
+  pattern.lastIndex = 0;
+  let marker;
+  while ((marker = pattern.exec(text))) {
+    discardThrough = Math.max(discardThrough, pattern.lastIndex);
+    if (pattern.lastIndex === marker.index) pattern.lastIndex++;
+  }
+}
+if (discardThrough >= 0) text = text.slice(discardThrough);
 
-// Remove empty lines left at the very beginning/end without changing the
+// Remove any repeated confidence/readiness metadata emitted after the first
+// boundary too, so retries or multi-part responses cannot leak it into chat.
+text = text.replace(/^\s*(?:\\?[-*•]\s*)?(?:confidence\s+score\s*:[^\r\n]*|okay\s*,?\s*i['’]?m\s+ready\s+to\s+generate(?:\s+the\s+response)?[^\r\n]*|i['’]?m\s+ready\s+to\s+generate(?:\s+the\s+response)?[^\r\n]*)\s*$/gim, '');
+
+// Remove empty lines left at the beginning/end without changing the
 // intentional paragraph spacing in the actual answer.
 return text.replace(/\r\n?/g, '\n').replace(/^\s*\n+/, '').replace(/\n+\s*$/, '').replace(/\n{3,}/g, '\n\n').trim();
 }
