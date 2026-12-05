@@ -14,7 +14,7 @@ const VERSION = 'arix-otp-1.1.0';
 const ENV = {
     redisUrl: "https://immortal-eagle-36171.upstash.io",
     redisToken: "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw",
-    brevoApiKey: "xkeysib-27ad70d29abc14649f3bf3466c023d00b1c73b85fe77549ccb31030", 
+    brevoApiKey: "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", 
     authSecret: "ARIX_SECRET_KEY_1234567890123456",
     supabaseUrl: "https://vvcpfdofihdmzshdglxr.supabase.co",
     supabaseKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ",
@@ -34,7 +34,8 @@ const LIMITS = Object.freeze({
     otpSendsPerIpHour: 100,
     sessionTtlSeconds: 7 * 24 * 60 * 60,
     pendingTtlSeconds: 15 * 60,
-    reservationTtlSeconds: 15 * 60,
+    // Keep the identity reservation alive for the full OTP challenge lifetime.
+    reservationTtlSeconds: 30 * 60,
     sessionRefreshWindowSeconds: 7 * 24 * 60 * 60,
 });
 
@@ -271,35 +272,56 @@ function parseJsonSafely(value, fallback = null) {
     }
 }
 
-async function redisCommand(command) {
+async function redisRequest(url, body, operation) {
     requireConfig();
-    const res = await fetch(ENV.redisUrl, {
-        method: 'POST',
-        headers: {
-            Authorization: `Bearer ${ENV.redisToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-        },
-        body: JSON.stringify(command),
-    });
-    if (!res.ok) throw new Error(`Redis request failed (${res.status}).`);
-    const data = await res.json();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+
+    try {
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${ENV.redisToken}`,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+            },
+            body: JSON.stringify(body),
+            signal: controller.signal,
+        });
+
+        const raw = await res.text();
+        let data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch {
+            throw new Error('Redis returned an invalid response.');
+        }
+
+        const pipelineError = Array.isArray(data)
+            ? data.find((item) => item?.error)?.error
+            : null;
+        if (!res.ok || data?.error || pipelineError) {
+            const detail = data?.error || pipelineError || `HTTP ${res.status}`;
+            console.error(`[ArixAI OTP] Redis ${operation} failed:`, String(detail).slice(0, 200));
+            throw new Error('Redis request was rejected.');
+        }
+        return data;
+    } catch (cause) {
+        const error = new Error('Authentication storage is temporarily unavailable.');
+        error.code = 'REDIS_UNAVAILABLE';
+        error.cause = cause;
+        throw error;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function redisCommand(command) {
+    const data = await redisRequest(ENV.redisUrl, command, 'command');
     return data?.result ?? null;
 }
 
 async function redisPipeline(commands) {
-    requireConfig();
-    const res = await fetch(`${ENV.redisUrl}/pipeline`, {
-        method: 'POST',
-        headers: {
-            Authorization: `Bearer ${ENV.redisToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-        },
-        body: JSON.stringify(commands),
-    });
-    if (!res.ok) throw new Error(`Redis pipeline failed (${res.status}).`);
-    return res.json();
+    const data = await redisRequest(`${ENV.redisUrl}/pipeline`, commands, 'pipeline');
+    return Array.isArray(data) ? data : [];
 }
 
 async function redisGet(key) {
@@ -530,6 +552,13 @@ async function sendBrevoOtp({ email, arixName, otp, purpose }) {
         }
 
         return { messageId: data?.messageId || null };
+    } catch (cause) {
+        if (cause?.code === 'BREVO_SEND_FAILED') throw cause;
+        console.error('[ArixAI OTP] Brevo request could not be completed:', cause?.name || 'network error');
+        const error = new Error('OTP delivery is temporarily unavailable. Please try again later.');
+        error.code = 'BREVO_SEND_FAILED';
+        error.cause = cause;
+        throw error;
     } finally {
         clearTimeout(timer);
     }
@@ -968,7 +997,9 @@ export default async function handler(req) {
         if (error?.code === 'OTP_LOCKED') return fail(req, 429, error.code, error.message);
         if (error?.code === 'OTP_EXPIRED' || error?.code === 'OTP_REPLAY') return fail(req, 400, error.code, error.message);
         if (error?.code === 'BREVO_DAILY_CAP') return fail(req, 429, error.code, error.message);
-        if (error?.code === 'BREVO_SEND_FAILED') return fail(req, 503, error.code, error.message);
+        if (error?.code === 'BREVO_SEND_FAILED' || error?.code === 'REDIS_UNAVAILABLE') {
+            return fail(req, 503, error.code, error.message);
+        }
         if (error?.code === 'ORIGIN_DENIED') return fail(req, 403, error.code, error.message);
         if (error?.code === 'CONFIGURATION_ERROR') {
             return fail(req, 503, 'AUTH_SERVICE_UNAVAILABLE', 'Authentication service is temporarily unavailable.');
