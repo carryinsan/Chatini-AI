@@ -1394,14 +1394,14 @@ main > header {
 <div id="sentinel-modal" class="fixed inset-0 bg-gray-900/40 z-[80] hidden flex items-center justify-center backdrop-blur-sm px-4">
     <div class="bg-white p-6 sm:p-8 max-w-lg w-full rounded-3xl border border-gray-100 shadow-2xl flex flex-col max-h-[85vh]">
         <div class="flex justify-between items-center mb-6">
-            <h2 class="text-xl font-bold flex items-center gap-2 text-gray-900 tracking-tight"><i class="ph-fill ph-robot text-purple-600"></i> 24x7 Sentinel Core</h2>
-            <button onclick="closeSentinelModal()" class="text-gray-400 hover:text-gray-600 transition-colors"><i class="ph-bold ph-x text-xl"></i></button>
+            <h2 class="text-xl font-bold flex items-center gap-2 text-gray-900 tracking-tight"><i class="ph-fill ph-robot text-purple-600"></i> Sentinel Reminders</h2>
+            <button id="sentinel-close-btn" type="button" onclick="closeSentinelModal()" class="text-gray-400 hover:text-gray-600 transition-colors"><i class="ph-bold ph-x text-xl"></i></button>
         </div>
         <div class="flex flex-col flex-1 min-h-0">
-            <p class="text-xs text-gray-500 font-medium mb-3">Set an autonomous time-based task. The OS will alert you natively even if this tab is closed.</p>
+            <p class="text-xs text-gray-500 font-medium mb-3">Schedule recurring or one-time reminders. Saved reminders persist across reloads and deliver best-effort browser notifications while ArixAI or its service worker is active.</p>
             <div class="flex gap-2 mb-6 shrink-0">
-                <textarea id="sentinel-prompt" placeholder="e.g., Remind me to review Q3 financials at 5:30 PM..." class="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm text-gray-800 outline-none focus:border-purple-300 focus:bg-white transition-all h-14 resize-none custom-scrollbar" onkeypress="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); deploySentinel(); }"></textarea>
-                <button onclick="deploySentinel()" class="bg-purple-600 hover:bg-purple-700 text-white font-bold px-4 rounded-xl transition-all shadow-md shadow-purple-200"><i class="ph-bold ph-paper-plane-right text-lg"></i></button>
+                <textarea id="sentinel-prompt" placeholder="e.g., Remind me daily at 5:30 PM to review Q3 financials..." class="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm text-gray-800 outline-none focus:border-purple-300 focus:bg-white transition-all h-14 resize-none custom-scrollbar" onkeypress="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); deploySentinel(); }"></textarea>
+                <button id="sentinel-deploy-btn" type="button" onclick="deploySentinel()" class="bg-purple-600 hover:bg-purple-700 text-white font-bold px-4 rounded-xl transition-all shadow-md shadow-purple-200"><i class="ph-bold ph-paper-plane-right text-lg"></i></button>
             </div>
             <h3 class="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3 shrink-0"><i class="ph-bold ph-clock"></i> Active Background Tasks</h3>
             <div id="sentinel-task-list" class="flex-1 overflow-y-auto space-y-2 pr-2 custom-scrollbar bg-gray-50 border border-gray-100 rounded-xl p-2 min-h-[150px]">
@@ -3101,7 +3101,9 @@ function scheduleSentinelDelivery(taskObj) {
             action: 'SCHEDULE_TASK',
             id: key,
             task: String(taskObj.task || ''),
-            timestamp: triggerTs
+            timestamp: triggerTs,
+            recurrence: taskObj.recurrence || 'none',
+            customDays: taskObj.customDays || null
         });
     } else {
         const delay = triggerTs - Date.now();
@@ -3139,14 +3141,22 @@ function deleteSentinelTask(id) {
 }
 
 function openSentinelModal() {
-    if(Notification.permission !== 'granted') {
+    if (typeof Notification === 'undefined') {
+        document.getElementById('sentinel-modal').classList.remove('hidden');
+        renderSentinelTasks();
+        showToast("Reminders will be saved and tracked in-app (browser Notification API unavailable).");
+        return;
+    }
+    if (Notification.permission !== 'granted') {
         Notification.requestPermission().then(p => {
-            if(p === 'granted') {
-                document.getElementById('sentinel-modal').classList.remove('hidden');
-                renderSentinelTasks();
-            } else {
-                alert("Browser notification permission is required for Sentinel reminders while the browser or active service worker is running.");
+            document.getElementById('sentinel-modal').classList.remove('hidden');
+            renderSentinelTasks();
+            if (p !== 'granted') {
+                showToast("Notifications denied — reminders will still be tracked in-app.");
             }
+        }).catch(() => {
+            document.getElementById('sentinel-modal').classList.remove('hidden');
+            renderSentinelTasks();
         });
     } else {
         document.getElementById('sentinel-modal').classList.remove('hidden');
@@ -3161,10 +3171,8 @@ function closeSentinelModal() {
 async function deploySentinel() {
     const prompt = document.getElementById('sentinel-prompt').value.trim();
     if(!prompt) return;
-    if (Notification.permission !== 'granted') {
-        return showToast("Permission required for OS alerts.");
-    }
-    const btn = document.querySelector('#sentinel-modal button');
+    const btn = document.getElementById('sentinel-deploy-btn');
+    if (!btn || btn.disabled) return;
     const origHtml = btn.innerHTML;
     btn.innerHTML = '<i class="ph-bold ph-spinner animate-spin"></i>';
     btn.disabled = true;
@@ -5938,15 +5946,18 @@ ${autoDeps}${extraHead}
   .ax-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
   .ax-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
   .ax-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
-  .ax-hero { background: linear-gradient(135deg, #eef2ff 0%, #ffffff 55%, #f0f9ff 100%); border: 1px solid #e0e7ff; border-radius: 16px; padding: 18px 20px; }
+  .ax-grid-2 > *, .ax-grid-3 > *, .ax-grid-4 > *, .ax-stack > *, .ax-row > * { min-width: 0; max-width: 100%; }
+  .ax-hero { background: linear-gradient(135deg, #eef2ff 0%, #ffffff 55%, #f0f9ff 100%); border: 1px solid #e0e7ff; border-radius: 16px; padding: 18px 20px; color: var(--ax-text); overflow-wrap: anywhere; word-break: break-word; overflow: hidden; }
   .ax-eyebrow { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ax-primary); margin-bottom: 4px; }
-  .ax-title { font-size: 18px; font-weight: 800; color: var(--ax-text); letter-spacing: -0.02em; margin: 0; }
-  .ax-sub { font-size: 12.5px; color: var(--ax-muted); margin: 4px 0 0; line-height: 1.5; }
-  .ax-card { background: #ffffff; border: 1px solid var(--ax-border); border-radius: 14px; padding: 15px 16px; box-shadow: 0 4px 16px -6px rgba(15,23,42,0.06); transition: border-color .2s, box-shadow .2s, transform .2s; }
+  .ax-title { font-size: 18px; font-weight: 800; color: var(--ax-text); letter-spacing: -0.02em; margin: 0; overflow-wrap: anywhere; }
+  .ax-sub { font-size: 12.5px; color: #475569; margin: 4px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+  .ax-card { background: #ffffff; color: var(--ax-text); border: 1px solid var(--ax-border); border-radius: 14px; padding: 15px 16px; box-shadow: 0 4px 16px -6px rgba(15,23,42,0.06); transition: border-color .2s, box-shadow .2s, transform .2s; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; overflow: hidden; }
   .ax-card:hover { border-color: #c7d2fe; box-shadow: 0 12px 26px -10px rgba(79,70,229,0.14); }
-  .ax-card-soft { background: var(--ax-surface); border: 1px solid var(--ax-border); border-radius: 14px; padding: 14px 16px; }
-  .ax-glass { background: rgba(255,255,255,0.78); backdrop-filter: blur(12px); border: 1px solid rgba(148,163,184,0.22); border-radius: 14px; padding: 14px 16px; }
-  .ax-callout { background: linear-gradient(90deg, #eef2ff, #f8fafc); border-left: 3px solid var(--ax-primary); border-radius: 0 12px 12px 0; padding: 12px 15px; font-size: 13px; color: #334155; }
+  .ax-card-soft { background: var(--ax-surface); color: var(--ax-text); border: 1px solid var(--ax-border); border-radius: 14px; padding: 14px 16px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; overflow: hidden; }
+  .ax-glass { background: rgba(255,255,255,0.92); color: var(--ax-text); backdrop-filter: blur(12px); border: 1px solid rgba(148,163,184,0.28); border-radius: 14px; padding: 14px 16px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; overflow: hidden; }
+  .ax-callout { background: linear-gradient(90deg, #eef2ff, #f8fafc); border-left: 3px solid var(--ax-primary); border-radius: 0 12px 12px 0; padding: 12px 15px; font-size: 13px; color: #1e293b; overflow-wrap: anywhere; word-break: break-word; }
+  .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
+  .katex { max-width: 100%; white-space: normal; word-break: break-word; }
   .ax-kpi { background: #ffffff; border: 1px solid var(--ax-border); border-radius: 14px; padding: 14px 16px; }
   .ax-kpi-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ax-muted); }
   .ax-kpi-val { font-size: 24px; font-weight: 800; color: var(--ax-text); letter-spacing: -0.03em; margin-top: 4px; }
@@ -5999,10 +6010,86 @@ ${'<' + 'script>'}
       window.parent.postMessage({ type: 'ARIX_LIVE_HEIGHT', uid: window.__arixUid, height: Math.min(Math.max(h + 8, 160), 940), empty: empty }, '*');
     } catch(_) {}
   }
+  function __arixParseRgb(str) {
+    var m = String(str || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : parseFloat(m[4]) };
+  }
+  function __arixLuminance(rgb) {
+    var a = [rgb.r, rgb.g, rgb.b].map(function(v) {
+      v /= 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
+  }
+  function __arixEffectiveBg(el) {
+    var cur = el;
+    while (cur && cur.nodeType === 1) {
+      var bg = __arixParseRgb(getComputedStyle(cur).backgroundColor);
+      if (bg && bg.a > 0.18) return bg;
+      cur = cur.parentElement;
+    }
+    return { r: 255, g: 255, b: 255, a: 1 };
+  }
+  // Failsafe contrast normalizer: eliminates white-on-white / faint-on-light / dark-on-dark camouflage
+  function __arixFixContrast() {
+    try {
+      var root = document.getElementById('arix-canvas-root') || document.body;
+      if (!root) return;
+      var nodes = root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,span,div,li,td,th,strong,em,small,label,a');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (!el.textContent || !el.textContent.trim()) continue;
+        if (el.closest('svg, .katex')) continue;
+        var cs = getComputedStyle(el);
+        var fg = __arixParseRgb(cs.color);
+        var bg = __arixEffectiveBg(el);
+        if (!fg || !bg) continue;
+        var op = parseFloat(cs.opacity);
+        if (!isNaN(op) && op < 0.72) el.style.opacity = '1';
+        var fgEff = fg.a < 0.78 ? { r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 } : fg;
+        var l1 = __arixLuminance(fgEff);
+        var l2 = __arixLuminance(bg);
+        var ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        if (ratio < 3.6) {
+          var isHeading = /^H[1-6]$|^STRONG$/.test(el.tagName) || parseInt(cs.fontWeight, 10) >= 600;
+          el.style.color = l2 > 0.5 ? (isHeading ? '#0f172a' : '#334155') : (isHeading ? '#f8fafc' : '#e2e8f0');
+        }
+      }
+    } catch (_) {}
+  }
+  // Smart KaTeX guard: prevents plain English prose from collapsing into space-less math italics
+  function __arixIsLikelyMath(expr) {
+    var s = String(expr || '').trim();
+    if (!s || s.length > 260) return false;
+    if (/\b[A-Za-z]{2,}\s+[A-Za-z]{2,}\s+[A-Za-z]{2,}\b/.test(s) && !/\\(frac|sum|int|sqrt|alpha|beta|gamma|theta|pi|sigma|lim|log|sin|cos|tan|vec|hat|text|mathbf)/.test(s)) {
+      return false;
+    }
+    return /[\\^_=+*/<>|]/.test(s) || /^\d/.test(s);
+  }
   function __arixRenderMath() {
     try {
       if (typeof window.renderMathInElement !== 'function') return;
       var root = document.getElementById('arix-canvas-root') || document.body;
+      // Strip accidental prose wrapped in $...$ or \(...\) before KaTeX runs
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+      var textNodes = [];
+      var tn;
+      while ((tn = walker.nextNode())) {
+        if (!tn.parentElement || /^(SCRIPT|STYLE|CODE|PRE|TEXTAREA)$/.test(tn.parentElement.tagName)) continue;
+        if (tn.parentElement.closest('.katex')) continue;
+        if (/[\$\\]/.test(tn.nodeValue || '')) textNodes.push(tn);
+      }
+      for (var i = 0; i < textNodes.length; i++) {
+        var val = textNodes[i].nodeValue;
+        val = val.replace(/\$([^$\n]+)\$/g, function(full, inner) {
+          return __arixIsLikelyMath(inner) ? full : inner;
+        });
+        val = val.replace(/\\\(([^\n]+?)\\\)/g, function(full, inner) {
+          return __arixIsLikelyMath(inner) ? full : inner;
+        });
+        if (val !== textNodes[i].nodeValue) textNodes[i].nodeValue = val;
+      }
       window.renderMathInElement(root, {
         delimiters: [
           { left: '$$', right: '$$', display: true },
@@ -6017,9 +6104,10 @@ ${'<' + 'script>'}
   }
   window.addEventListener('load', function() {
     __arixRenderMath();
+    __arixFixContrast();
     __arixSendHeight();
-    setTimeout(function() { __arixRenderMath(); __arixSendHeight(); }, 160);
-    setTimeout(function() { __arixRenderMath(); __arixSendHeight(); }, 550);
+    setTimeout(function() { __arixRenderMath(); __arixFixContrast(); __arixSendHeight(); }, 160);
+    setTimeout(function() { __arixRenderMath(); __arixFixContrast(); __arixSendHeight(); }, 550);
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(__arixSendHeight).observe(document.body);
     }
@@ -6028,7 +6116,7 @@ ${'<' + 'script>'}
       var root = document.getElementById('arix-canvas-root') || document.body;
       new MutationObserver(function() {
         if (mathTimer) clearTimeout(mathTimer);
-        mathTimer = setTimeout(function() { __arixRenderMath(); __arixSendHeight(); }, 120);
+        mathTimer = setTimeout(function() { __arixRenderMath(); __arixFixContrast(); __arixSendHeight(); }, 120);
       }).observe(root, { childList: true, subtree: true, characterData: true });
     }
   });
@@ -8214,11 +8302,14 @@ if (
             window.ArixV5Bridge.attachMessageBar(contentContainer, {
                 ...(v5PromptContext || {}),
                 query: text,
+                responseText: fullResponse,
                 messageId: assistantMsgObj.id,
                 strategyUsed,
+                toolUsed: window.__arixLastToolUsed || '',
                 modelId: activeModelId,
                 projectId: activeProjObj?.id || ''
             });
+            window.__arixLastToolUsed = '';
         }
         messages.push({ role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: activeModelId });
         saveCurrentChat();
@@ -11841,6 +11932,8 @@ window.downloadWorkspaceZip = async function() {
     }
 
     function cloudEnabled() {
+        const privCloud = (typeof userProfile !== 'undefined' && userProfile && userProfile.v6_privacy && userProfile.v6_privacy.cloud_sync === false);
+        if (privCloud) return false;
         return bridge.mode === 'cloud' && bridge.authenticated;
     }
 
@@ -13498,9 +13591,16 @@ window.downloadWorkspaceZip = async function() {
     }
 
     function persistProfile() {
-        try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch (_) {}
+        const priv = (userProfile && userProfile.v6_privacy) ? userProfile.v6_privacy : {};
+        try {
+            if (priv.local_persistence === false) {
+                localStorage.removeItem('Arix_user_profile');
+            } else {
+                localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {}));
+            }
+        } catch (_) {}
         updateSummaryBadge();
-        if (typeof window.__arixScheduleCloudSync === 'function') {
+        if (priv.cloud_sync !== false && typeof window.__arixScheduleCloudSync === 'function') {
             window.__arixScheduleCloudSync(350);
         }
     }
@@ -13736,9 +13836,13 @@ window.downloadWorkspaceZip = async function() {
             Object.assign(userProfile, updated);
         }
         const priv = userProfile?.v6_privacy || {};
-        if (priv.local_persistence !== false) {
-            try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch (_) {}
-        }
+        try {
+            if (priv.local_persistence === false) {
+                localStorage.removeItem('Arix_user_profile');
+            } else {
+                localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {}));
+            }
+        } catch (_) {}
         if (window.ArixMemoryVault && typeof window.ArixMemoryVault.refreshBadge === 'function') {
             window.ArixMemoryVault.refreshBadge();
         }
@@ -13762,6 +13866,45 @@ window.downloadWorkspaceZip = async function() {
         if (typeof showToast === 'function') showToast('Prompt loaded — press Send to run.');
     }
 
+    async function executeWorkflowStepViaApi(stepPrompt) {
+        const res = await fetch('/api/chat1', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                messages: [{ role: 'user', content: String(stepPrompt || '').slice(0, 4000) }],
+                modelId: typeof activeModelId !== 'undefined' ? activeModelId : 'oracle',
+                userProfile: getProfileSafe(),
+                useGlobalMemory: true,
+                visualPreference: 'text_only'
+            })
+        });
+        if (!res.ok || !res.body) throw new Error(`Workflow step HTTP ${res.status}`);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let out = '';
+        let buf = '';
+        while (true) {
+            const { done, value } = await reader.read();
+            if (value) {
+                buf += decoder.decode(value, { stream: true });
+                const lines = buf.split('\n');
+                buf = lines.pop();
+                for (const line of lines) {
+                    if (!line.startsWith('data: ')) continue;
+                    const s = line.slice(6).trim();
+                    if (s === '[DONE]') continue;
+                    try {
+                        const j = JSON.parse(s);
+                        if (j.choices?.[0]?.delta?.content) out += j.choices[0].delta.content;
+                        else if (j.candidates?.[0]?.content?.parts?.[0]?.text) out += j.candidates[0].content.parts[0].text;
+                    } catch (_) {}
+                }
+            }
+            if (done) break;
+        }
+        return out.trim() || 'Step completed.';
+    }
+
     function refreshWelcomeWidgets() {
         if (!window.ArixV5UI || !window.ArixV5Core) return;
         const hasMessages = (typeof messages !== 'undefined' && Array.isArray(messages) && messages.length > 0);
@@ -13774,13 +13917,16 @@ window.downloadWorkspaceZip = async function() {
             return;
         }
         const activeProj = window.getActiveProjectObj();
+        const prof = getProfileSafe();
         window.ArixV5UI.renderContinuityCard(
             contSlot,
             getProfileSafe,
             () => ({
                 chats: (typeof chats !== 'undefined' && Array.isArray(chats)) ? chats : [],
                 projects: (typeof customProjects !== 'undefined' && Array.isArray(customProjects)) ? customProjects : [],
-                tasks: (typeof activeSentinelTasks !== 'undefined' && Array.isArray(activeSentinelTasks)) ? activeSentinelTasks : []
+                tasks: (typeof activeSentinelTasks !== 'undefined' && Array.isArray(activeSentinelTasks)) ? activeSentinelTasks : [],
+                activeProjectId: activeProj?.id || null,
+                artifacts: Array.isArray(prof.v7_artifacts) ? prof.v7_artifacts : []
             }),
             {
                 onResumeChat: (chatId) => { if (typeof loadChat === 'function') loadChat(chatId); },
@@ -13788,17 +13934,22 @@ window.downloadWorkspaceZip = async function() {
                 onRunPrompt: runPromptInComposer
             }
         );
+        if (typeof window.ArixV5UI.renderOnboardingCard === 'function') {
+            window.ArixV5UI.renderOnboardingCard(contSlot, getProfileSafe, saveProfileSafe, refreshWelcomeWidgets);
+        }
         window.ArixV5UI.renderAdaptiveDock(
             dockSlot,
             getProfileSafe,
             (tool) => {
+                window.__arixLastToolUsed = tool.id;
                 const p = getProfileSafe();
                 window.ArixV5Core.trackToolUsage(p, tool.id, isSaveDataOn());
                 if (isSaveDataOn()) saveProfileSafe(p);
                 runPromptInComposer(tool.prompt);
             },
             () => openGraph('privacy'),
-            { activeProjectId: activeProj?.id || '' }
+            { activeProjectId: activeProj?.id || '' },
+            saveProfileSafe
         );
     }
 
@@ -13817,6 +13968,12 @@ window.downloadWorkspaceZip = async function() {
         }, tab, {
             getProjects: () => (typeof customProjects !== 'undefined' && Array.isArray(customProjects)) ? customProjects : [],
             getActiveProjectId: () => window.getActiveProjectObj()?.id || '',
+            getWorkspaceExport: () => ({
+                chats: (typeof chats !== 'undefined' && Array.isArray(chats)) ? chats : [],
+                projects: (typeof customProjects !== 'undefined' && Array.isArray(customProjects)) ? customProjects : [],
+                sentinelTasks: (typeof activeSentinelTasks !== 'undefined' && Array.isArray(activeSentinelTasks)) ? activeSentinelTasks : []
+            }),
+            onRunWorkflowStep: executeWorkflowStepViaApi,
             onRunPrompt: runPromptInComposer
         });
     }
@@ -13827,6 +13984,17 @@ window.downloadWorkspaceZip = async function() {
             onOpenGraph: (tab) => openGraph(tab || 'intelligence'),
             onRetryApproach: (origQuery, status) => {
                 runPromptInComposer(`Try a different approach for this (previous attempt was marked "${status.replace('_', ' ')}"): ${origQuery}`);
+            },
+            onSaveArtifact: (m) => {
+                const p = getProfileSafe();
+                const art = window.ArixV7Core.saveVersionedArtifact(p, {
+                    title: (m?.query || 'Saved Deliverable').slice(0, 80),
+                    type: 'document',
+                    content: m?.responseText || containerEl.innerText || '',
+                    projectId: m?.projectId || window.getActiveProjectObj()?.id || null
+                });
+                saveProfileSafe(p);
+                if (typeof showToast === 'function' && art) showToast(`Saved versioned artifact: "${art.title}"`);
             }
         });
     }
@@ -13847,15 +14015,46 @@ window.downloadWorkspaceZip = async function() {
         mountSettings
     };
     window.ArixV6Bridge = window.ArixV5Bridge;
+    window.ArixV7Bridge = window.ArixV5Bridge;
 
     function bootWhenReady(attempts = 0) {
         if (window.ArixV5Core && window.ArixV5UI) {
+            // Bug #11 & #12: update lastSessionAt / previousSessionAt on session start
+            if (typeof window.ArixV5Core.markSessionStart === 'function') {
+                const p = getProfileSafe();
+                window.ArixV5Core.markSessionStart(p);
+                saveProfileSafe(p);
+            }
+            // Bug #3: recover missed reminders, persist advanced recurring timestamps, and reschedule them
             if (window.ArixV6Core && typeof window.ArixV6Core.recoverMissedReminders === 'function' && typeof activeSentinelTasks !== 'undefined') {
                 const rec = window.ArixV6Core.recoverMissedReminders(activeSentinelTasks, getProfileSafe());
                 const missed = Array.isArray(rec?.missed) ? rec.missed : [];
-                if (missed.length > 0 && typeof showToast === 'function') {
-                    showToast(`${missed.length} missed reminder${missed.length > 1 ? 's' : ''} recovered — open Sentinel to review.`);
+                const rescheduled = Array.isArray(rec?.rescheduled) ? rec.rescheduled : [];
+                if (rescheduled.length > 0) {
+                    activeSentinelTasks = rec.updatedTasks || activeSentinelTasks;
+                    try { localStorage.setItem('Arix_sentinel_tasks', JSON.stringify(activeSentinelTasks)); } catch (_) {}
+                    for (const rt of rescheduled) {
+                        if (typeof scheduleSentinelDelivery === 'function') scheduleSentinelDelivery(rt);
+                    }
                 }
+                if (missed.length > 0 && typeof showToast === 'function') {
+                    showToast(`${missed.length} missed reminder${missed.length > 1 ? 's' : ''} recovered${rescheduled.length ? ` (${rescheduled.length} recurring rescheduled)` : ''}.`);
+                }
+            }
+            // Listen for SW REMINDER_FIRED to persist next recurring timestamp
+            if (navigator.serviceWorker && !window.__arixSwReminderBound) {
+                window.__arixSwReminderBound = true;
+                navigator.serviceWorker.addEventListener('message', (ev) => {
+                    const d = ev.data;
+                    if (d && d.action === 'REMINDER_FIRED' && d.id && Number.isFinite(Number(d.nextTimestamp)) && typeof activeSentinelTasks !== 'undefined') {
+                        const target = activeSentinelTasks.find(t => String(t.id) === String(d.id));
+                        if (target) {
+                            target.timestamp = Number(d.nextTimestamp);
+                            try { localStorage.setItem('Arix_sentinel_tasks', JSON.stringify(activeSentinelTasks)); } catch (_) {}
+                            if (typeof renderSentinelTasks === 'function') renderSentinelTasks();
+                        }
+                    }
+                });
             }
             mountSettings();
             refreshWelcomeWidgets();

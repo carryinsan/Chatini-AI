@@ -941,7 +941,24 @@ if (taskMode === true) {
 
         let memoryString = "";
 
-        if (useGlobalMemory) {
+        const masterAdaptationDisabled = Boolean(
+          (v5Context && v5Context.adaptationEnabled === false) ||
+          (userProfile && userProfile.v5_intelligence && userProfile.v5_intelligence.adaptation_enabled === false) ||
+          (userProfile && userProfile.v6_privacy && userProfile.v6_privacy.adaptive_learning === false)
+        );
+
+        if (masterAdaptationDisabled) {
+          // Bug #2 fix: Master Adaptive Intelligence OFF suppresses ALL legacy & v5/v6/v7 personalization
+          memoryString = `
+<ULTRA_PERSONAL_MEMORY>
+[SYSTEM_ORCHESTRATOR]: Adaptive Personalization is OFF by user setting.
+<MEMORY_DIRECTIVE>
+1. NEUTRAL RESPONSE: Do not apply stored personal preferences, domain personalization, or historical profile traits. Respond strictly and objectively to the immediate query.
+2. PRESENTATION: ${allowVisualUI ? 'Live visual UI is allowed when directly helpful.' : 'Respond in clean, crisp prose/code with zero <arix_canvas> or <arix_ui> blocks.'}
+</MEMORY_DIRECTIVE>
+</ULTRA_PERSONAL_MEMORY>
+`;
+        } else if (useGlobalMemory) {
           const p = (userProfile && typeof userProfile === 'object') ? userProfile : {};
           const profileLines = [];
           if (p.name) profileLines.push(`- Name: ${p.name}`);
@@ -969,29 +986,33 @@ if (taskMode === true) {
             const topTopics = Array.isArray(p.interaction_stats.top_topics) ? p.interaction_stats.top_topics.slice(0, 5) : [];
             if (topTopics.length) profileLines.push(`- Frequent Domains: ${topTopics.join(', ')}`);
           }
-          if (v5Context && typeof v5Context === 'object' && v5Context.adaptationEnabled !== false) {
+          if (v5Context && typeof v5Context === 'object') {
             if (v5Context.activeDomain) profileLines.push(`- Active Task Domain: ${v5Context.activeDomain}`);
             if (v5Context.domainStyle) profileLines.push(`- Domain-Specific Style (${v5Context.activeDomain || 'current'}): ${v5Context.domainStyle}`);
             if (Array.isArray(v5Context.profile360Summary) && v5Context.profile360Summary.length) {
-              profileLines.push(`- Personal Intelligence Profile 360: ${v5Context.profile360Summary.join(' | ').slice(0, 800)}`);
+              profileLines.push(`- Unified Personal Intelligence Profile: ${v5Context.profile360Summary.join(' | ').slice(0, 900)}`);
             } else if (typeof v5Context.profile360Summary === 'string' && v5Context.profile360Summary.trim()) {
-              profileLines.push(`- Personal Intelligence Profile 360: ${v5Context.profile360Summary.slice(0, 800)}`);
+              profileLines.push(`- Unified Personal Intelligence Profile: ${v5Context.profile360Summary.slice(0, 900)}`);
             }
             if (v5Context.projectMemorySummary) {
-              profileLines.push(`- Active Project Long-Term Memory (STRICT PROJECT SCOPE — do not mix with other projects): ${String(v5Context.projectMemorySummary).slice(0, 900)}`);
+              profileLines.push(`- Active Project Long-Term Memory (STRICT PROJECT SCOPE — never mix with unrelated projects): ${String(v5Context.projectMemorySummary).slice(0, 900)}`);
+            }
+            if (v5Context.taskMemorySummary) {
+              profileLines.push(`- Active Task Memory Layer: ${String(v5Context.taskMemorySummary).slice(0, 500)}`);
+            }
+            if (Array.isArray(v5Context.retrievedMemories) && v5Context.retrievedMemories.length) {
+              profileLines.push(`- Semantically Retrieved Relevant Memories: ${v5Context.retrievedMemories.slice(0, 8).map(m => typeof m === 'string' ? m : `[${m.layer}] ${m.text}`).join(' | ').slice(0, 900)}`);
             }
             if (Array.isArray(v5Context.knowledgeLevels) && v5Context.knowledgeLevels.length) {
               profileLines.push(`- Subject Knowledge Calibration: ${v5Context.knowledgeLevels.slice(0, 6).join('; ')}`);
             }
-            if (v5Context.scopeSummary) profileLines.push(`- Active Scoped Context (Personal/Project/Session): ${v5Context.scopeSummary}`);
+            if (v5Context.scopeSummary) profileLines.push(`- Active Scoped Context (Personal/Project/Session/Task): ${v5Context.scopeSummary}`);
             if (Array.isArray(v5Context.graphNodes) && v5Context.graphNodes.length) {
               profileLines.push(`- Relevant Context Graph Entities: ${v5Context.graphNodes.slice(0, 8).join(' | ')}`);
             }
             if (Array.isArray(v5Context.outcomeGuidance) && v5Context.outcomeGuidance.length) {
               profileLines.push(`- Learned From Past Outcomes (Follow What Worked, Avoid What Failed): ${v5Context.outcomeGuidance.slice(0, 6).join(' | ')}`);
             }
-          } else if (v5Context && v5Context.adaptationEnabled === false) {
-            profileLines.push(`- Adaptive Personalization: OFF (User disabled adaptive learning; respond neutrally without domain/outcome personalization).`);
           }
 
           memoryString = `

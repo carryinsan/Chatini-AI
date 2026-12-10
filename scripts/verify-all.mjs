@@ -250,13 +250,13 @@ assert(appHtml.includes('escapeArtifactHtml') && appHtml.includes('validateArtif
 // Defect #21: Crypto share ID & revoke
 assert(appHtml.includes('generateCryptoShareId') && appHtml.includes('revokeSharedArtifact'), 'app.html generates cryptographic share IDs and supports revocation (Defect #21)');
 // Defect #11 & #17: Privacy boundaries & activeProjectId
-assert(appHtml.includes('priv.local_persistence !== false') && appHtml.includes('priv.cloud_sync !== false'), 'app.html enforces independent local_persistence and cloud_sync privacy controls (Defect #11)');
+assert(appHtml.includes('priv.local_persistence === false') && appHtml.includes('priv.cloud_sync !== false'), 'app.html enforces independent local_persistence and cloud_sync privacy controls (Defect #11)');
 assert(appHtml.includes('getActiveProjectObj') && appHtml.includes('activeProjectId: activeProjObj?.id'), 'app.html resolves stable activeProjectId from customProjects (Defect #17)');
 
 // 10. Hardcoded Supabase keys preserved in chat1.js & v6 context consumption
 const chat1 = read('.nexus/api/chat1.js');
 assert(chat1.includes('vvcpfdofihdmzshdglxr.supabase.co'), 'Hardcoded Supabase URL preserved in chat1.js');
-assert(chat1.includes('v5Context') && chat1.includes('v5Context.adaptationEnabled !== false') && chat1.includes('profile360Summary') && chat1.includes('projectMemorySummary'), 'chat1.js respects master adaptationEnabled switch and injects v6 Profile 360 + Project Memory');
+assert(chat1.includes('v5Context') && chat1.includes('v5Context.adaptationEnabled === false') && chat1.includes('profile360Summary') && chat1.includes('projectMemorySummary'), 'chat1.js respects master adaptationEnabled switch and injects v6 Profile 360 + Project Memory');
 
 // 11. Comprehensive Functional Unit Tests for Arix AI Studio Pro v6 Engine (lib/arix-v5-engine.js)
 const v5ModPath = path.join(ROOT, 'lib/arix-v5-engine.js');
@@ -350,6 +350,111 @@ if (fs.existsSync(v5ModPath)) {
 
   // Pillar #10: Personal Workflow Automation
   assert(Array.isArray(profile.v6_workflows?.saved) && profile.v6_workflows.saved.length >= 5, 'Pillar #10: 5 built-in Personal Workflow Automation templates seeded');
+}
+
+
+// 12. V7 Release Metadata, 19 Bug Regressions, 3 Screenshot UI Fixes & 11 V7 Flagship Unit Tests
+const pkgJson = JSON.parse(read('package.json'));
+assert(pkgJson.version === '7.0.0', 'Bug #19: package.json version matches V7 (7.0.0)');
+
+// Bug #1: Consistent privacy enforcement across persistProfile, saveProfileSafe & cloudEnabled
+assert(appHtml.includes("localStorage.removeItem('Arix_user_profile')"), 'Bug #1: Disabling local_persistence deletes stored local profile');
+assert(appHtml.includes('userProfile.v6_privacy.cloud_sync === false'), 'Bug #1: cloudEnabled checks v6_privacy.cloud_sync');
+
+// Bug #2: Master adaptation switch suppresses legacy userProfile in chat1.js
+assert(chat1.includes('masterAdaptationDisabled') && chat1.includes('Adaptive Personalization is OFF by user setting'), 'Bug #2: chat1.js suppresses ALL legacy & adaptive personalization when master switch is OFF');
+
+// Bug #13 & #14: Sentinel deploy button ID, Notification guard & honest copy
+assert(appHtml.includes('id="sentinel-deploy-btn"') && appHtml.includes("document.getElementById('sentinel-deploy-btn')"), 'Bug #13: deploySentinel targets #sentinel-deploy-btn instead of close button');
+assert(appHtml.includes("typeof Notification === 'undefined'"), 'Bug #13: Notification API feature check guards openSentinelModal');
+assert(!appHtml.includes('The OS will alert you natively even if this tab is closed'), 'Bug #14: Contradictory 24x7 tab-closed claim removed from Sentinel modal');
+assert(read('.nexus/api/task.js').includes('persistedServerSide') && read('sw.js').includes('REMINDER_FIRED'), 'Bug #3 & #14 & Priority 5: Persistent server-side reminders + SW recurring rescheduling');
+
+// UI Screenshot Fixes: text bleeding, KaTeX text-combining, white-on-white camouflage
+assert(appHtml.includes('overflow-wrap: anywhere') && appHtml.includes('min-width: 0; max-width: 100%'), 'UI Fix: <arix_canvas> cards enforce containment against text bleeding');
+assert(appHtml.includes('__arixIsLikelyMath'), 'UI Fix: Smart KaTeX prose guard prevents English sentences from collapsing into math italics');
+assert(appHtml.includes('__arixFixContrast') && appHtml.includes('__arixLuminance'), 'UI Fix: Automatic WCAG contrast normalizer eliminates white-on-white camouflage');
+
+// Bug #5, #11, #12, #15 wiring in app.html
+assert(appHtml.includes('window.__arixLastToolUsed') && appHtml.includes('toolUsed: window.__arixLastToolUsed'), 'Bug #5: toolUsed wired from Adaptive Dock into attachMessageBar');
+assert(appHtml.includes('getWorkspaceExport:') && appHtml.includes('markSessionStart'), 'Bugs #11, #12, #15: Full workspace export & session start wired in app.html');
+
+// V7 Engine Unit Tests
+{
+  const { ArixV7Core } = await import('file://' + v5ModPath);
+  assert(typeof ArixV7Core === 'object', 'ArixV7Core exported cleanly');
+  const p7 = ArixV7Core.ensureV5State({});
+
+  // Priority 1 & Bug #17: 10 Unified Personal Intelligence Dimensions
+  assert(Object.keys(ArixV7Core.PROFILE_360_SCHEMA).length === 10, 'Priority 1 & Bug #17: Unified Personal Intelligence Schema has all 10 dimensions');
+
+  // Bug #3: recoverMissedReminders advances recurring timestamp
+  const pastDaily = ArixV7Core.createReminderRecord({ id: 'rec_daily', task: 'Daily check', timestamp: Date.now() - 120000, recurrence: 'daily' });
+  const recOut = ArixV7Core.recoverMissedReminders([pastDaily], p7);
+  assert(recOut.rescheduled.length === 1 && pastDaily.timestamp > Date.now() && Array.isArray(recOut.updatedTasks), 'Bug #3: Recurring reminder timestamp advances to next future occurrence');
+
+  // Bug #4 & Priority 9: Genuine Calibration Quiz Engine (mastery only increases on passing)
+  const kItem = ArixV7Core.upsertKnowledge(p7, { subject: 'Systems Design', level: 'intermediate', provenance: 'user_confirmed' });
+  const initialMastery = kItem.masteryScore;
+  const qs = ArixV7Core.generateCalibrationQuestions('Systems Design', 'intermediate');
+  const failRes = ArixV7Core.evaluateCalibrationQuiz(p7, kItem.id, qs, [2, 0, 0]);
+  assert(failRes.passed === false && kItem.masteryScore <= initialMastery && failRes.weakAreas.length >= 2, 'Bug #4 & Priority 9: Failed calibration quiz lowers/holds mastery and records weak areas');
+  const passRes = ArixV7Core.evaluateCalibrationQuiz(p7, kItem.id, qs, [0, 1, 2]);
+  assert(passRes.passed === true && passRes.accuracy === 100 && kItem.masteryScore > failRes.masteryScore, 'Bug #4 & Priority 9: Passed calibration quiz increases mastery');
+
+  // Bug #5, #6, #7 & Priority 6: Adaptive Dock 3.0 lock preserves exact order + tool success tracking
+  ArixV7Core.recordOutcome(p7, { messageId: 'm_tool', domain: 'programming', status: 'solved', correctness: 'correct', toolUsed: 'code_debug' });
+  assert(p7.v5_intelligence.tool_usage_meta.code_debug?.successes === 1, 'Bug #5: recordOutcome updates toolUsed success count');
+  ArixV7Core.setDockLocked(p7, true, ['summarize_doc', 'study_coach', 'code_debug']);
+  const lockedTools = ArixV7Core.getTopTools(p7, 3, {});
+  assert(lockedTools[0].id === 'summarize_doc' && lockedTools[1].id === 'study_coach', 'Bug #6: Locking dock preserves exact custom/visible order');
+
+  // Bug #10: Independent correctness vs taskCompleted
+  const fbSplit = ArixV7Core.recordOutcome(p7, { messageId: 'm_split', domain: 'programming', status: 'not_solved', taskCompleted: 'not_solved', correctness: 'correct', lengthFit: 'too_short' });
+  assert(fbSplit.correctness === 'correct' && fbSplit.taskCompleted === 'not_solved' && fbSplit.lengthFit === 'too_short', 'Bug #10: Answer quality and task completion tracked independently');
+
+  // Bug #12: Continuity without activeProjectId does NOT leak project-scoped decisions
+  ArixV7Core.addGraphNode(p7, { type: 'decision', title: 'Secret ProjX Decision', linkedProjectId: 'proj_x' });
+  ArixV7Core.addGraphNode(p7, { type: 'decision', title: 'Personal Goal Decision' });
+  const contNoProj = ArixV7Core.buildContinuityBrief(p7, [], [{ id: 'proj_x', name: 'ProjX' }], [], { activeProjectId: null });
+  assert(!contNoProj.recentDecisions.some(d => d.title.includes('Secret ProjX')), 'Bug #12: Continuity without activeProjectId never leaks project-specific decisions');
+
+  // Bug #15: exportPersonalData includes full workspace & legacy profile
+  const fullExp = JSON.parse(ArixV7Core.exportPersonalData(p7, { chats: [{ id: 'c1' }], projects: [{ id: 'p1' }], sentinelTasks: [{ id: 't1' }] }));
+  assert(fullExp.schemaVersion === 'arix-v7.0' && fullExp.workspace.chats.length === 1 && fullExp.workspace.projects.length === 1 && fullExp.workspace.sentinelTasks.length === 1 && fullExp.legacy_profile, 'Bug #15: Export All Personal Data includes legacy profile, chats, projects, and reminders');
+
+  // Bug #18: Deleting all saved workflows stays empty across ensureV5State
+  p7.v6_workflows.saved = [];
+  ArixV7Core.ensureV5State(p7);
+  assert(p7.v6_workflows.saved.length === 0, 'Bug #18: Intentionally empty workflow list is not overwritten by defaults');
+
+  // Priority 2: Intelligent Memory 2.0 (4 layers + uncertain fact confirmation queue + contradiction detector)
+  const queued = ArixV7Core.addMemoryEntry(p7, 'personal', 'User might prefer Go', { provenance: 'inferred', confidence: 0.5 });
+  assert(queued && queued.queuedForConfirmation === true && p7.v7_memory_layers.pendingConfirmations.length === 1, 'Priority 2: Uncertain personal facts queue for user confirmation');
+  ArixV7Core.confirmPendingMemory(p7, queued.item.id, true);
+  assert(p7.v7_memory_layers.personal.some(m => m.text.includes('Go')), 'Priority 2: Confirmed pending memory moves to Personal layer');
+  const retrieved = ArixV7Core.retrieveRelevantMemories(p7, 'Go backend service', {});
+  assert(retrieved.length >= 1, 'Priority 2: Semantic memory retrieval returns relevant entries');
+
+  // Priority 4 & Bugs #8, #9: Multi-Step Workflow Execution Engine with checkpoints & rollback
+  p7.v6_workflows.saved.push({ id: 'wf_test', name: 'Test Flow', steps: ['Step One', 'Step Two'], autonomy: 'approve', runCount: 0 });
+  const wfRun = ArixV7Core.createWorkflowRun(p7, 'wf_test', 'Launch v7');
+  await ArixV7Core.executeNextWorkflowStep(p7, wfRun.id, async (prompt) => `Output for: ${prompt.slice(0, 25)}`);
+  assert(wfRun.steps[0].status === 'completed' && wfRun.currentStepIndex === 1, 'Priority 4: Multi-step workflow executes Step 1 and persists output');
+  await ArixV7Core.executeNextWorkflowStep(p7, wfRun.id, async () => 'Final output');
+  assert(wfRun.status === 'awaiting_approval', 'Priority 4: Workflow pauses at human approval checkpoint before final step');
+  ArixV7Core.approveWorkflowStep(p7, wfRun.id, true);
+  await ArixV7Core.executeNextWorkflowStep(p7, wfRun.id, async () => 'Final approved output');
+  assert(wfRun.status === 'completed' && wfRun.steps[1].output === 'Final approved output', 'Priority 4: Approved step completes multi-step workflow');
+  ArixV7Core.rollbackWorkflowRun(p7, wfRun.id);
+  assert(wfRun.status === 'rolled_back', 'Priority 4 & Bug #9: Workflow rollback marks run and steps rolled_back with audit record');
+
+  // Priority 10: Deliverable-First Versioned Artifacts
+  const art1 = ArixV7Core.saveVersionedArtifact(p7, { title: 'V7 Spec', type: 'document', content: 'Version 1 text', projectId: 'proj_x' });
+  ArixV7Core.saveVersionedArtifact(p7, { id: art1.id, title: 'V7 Spec', content: 'Version 2 text' });
+  assert(art1.versions.length === 2 && art1.content === 'Version 2 text', 'Priority 10: Versioned artifacts track edit history');
+  ArixV7Core.rollbackArtifactVersion(p7, art1.id, 1);
+  assert(art1.content === 'Version 1 text', 'Priority 10: Versioned artifact rollback restores prior content');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

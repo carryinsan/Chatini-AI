@@ -457,6 +457,10 @@ JSON SCHEMA:
         return jsonResponse(
             {
                 success: true,
+            v7_artifacts: Array.isArray(existingProfile?.v7_artifacts) ? existingProfile.v7_artifacts.slice(0, 80) : undefined,
+            v7_workflow_runs: Array.isArray(existingProfile?.v7_workflow_runs) ? existingProfile.v7_workflow_runs.slice(0, 60) : undefined,
+            v7_memory_layers: (existingProfile?.v7_memory_layers && typeof existingProfile.v7_memory_layers === 'object') ? existingProfile.v7_memory_layers : undefined,
+            v7_onboarding: (existingProfile?.v7_onboarding && typeof existingProfile.v7_onboarding === 'object') ? existingProfile.v7_onboarding : undefined,
                 profile: updatedProfile
             },
             200
