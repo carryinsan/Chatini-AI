@@ -1,13 +1,45 @@
 // ============================================================================
-// [ SAAS GATEWAY ] UNIVERSAL RATE LIMITER & AUTHENTICATOR (ULTIMATE V4.1)
+// [ SAAS GATEWAY ] UNIVERSAL RATE LIMITER & AUTHENTICATOR (HARDENED V4.2)
 // Perfectly Synchronized with Admin Subscription Overrides
 // ============================================================================
 
 const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
 const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
 
-// Origins that trigger the Web App (Modal) Quota System instead of requiring API Keys
-const ALLOWED_ORIGINS = ['arix-ai.vercel.app', 'arix-ai.vercel.app', 'localhost', '127.0.0.1'];
+// Strict hostname allowlist for Web App (Modal) Quota System (prevents substring Origin/Referer spoofing)
+const ALLOWED_HOSTNAMES = new Set(['arix-ai.vercel.app', 'arix.ai', 'localhost', '127.0.0.1', '::1']);
+
+function isVerifiedWebAppOrigin(req) {
+    const rawOrigin = String(req.headers.get('origin') || req.headers.get('referer') || '').trim();
+    if (!rawOrigin) return false;
+    try {
+        const parsed = new URL(rawOrigin);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+        const host = parsed.hostname.toLowerCase();
+        if (ALLOWED_HOSTNAMES.has(host) || host.endsWith('.arix.ai')) return true;
+        if (req.url) {
+            try {
+                if (parsed.origin === new URL(req.url).origin) return true;
+            } catch { /* ignore */ }
+        }
+        const extra = String(process.env.ARIX_ALLOWED_ORIGINS || '')
+            .split(',')
+            .map(s => s.trim().toLowerCase())
+            .filter(Boolean);
+        return extra.includes(parsed.origin.toLowerCase()) || extra.includes(host);
+    } catch {
+        return false;
+    }
+}
+
+function getTrustedClientIp(req) {
+    // Prioritize Vercel-verified headers over spoofable x-forwarded-for
+    const raw = req.headers.get('x-real-ip')
+        || req.headers.get('x-vercel-forwarded-for')
+        || req.headers.get('x-forwarded-for')
+        || 'unknown_ip';
+    return String(raw).split(',')[0].trim().slice(0, 64) || 'unknown_ip';
+}
 
 export async function verifyAndLimit(req, requestedModel, requestedFeature) {
     try {
@@ -16,16 +48,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         // 1. SPARK BYPASS (Always 100% Free & Unlimited for Everyone)
         if (requestedModel === 'spark') return { authorized: true, isCreator: false };
 
-        const origin = req.headers.get('origin') || req.headers.get('referer') || '';
-        let isWebAppOrigin = false;
-        
-        for (let i = 0; i < ALLOWED_ORIGINS.length; i++) {
-            if (origin.toLowerCase().includes(ALLOWED_ORIGINS[i].toLowerCase())) {
-                isWebAppOrigin = true;
-                break;
-            }
-        }
-
+        const isWebAppOrigin = isVerifiedWebAppOrigin(req);
         const today = new Date().toISOString().split('T')[0];
         const multiExec = [];
 
@@ -33,23 +56,19 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         // PATH A: WEB APP USERS (Triggers the Pop-up Modal)
         // ====================================================================
         if (isWebAppOrigin) {
-            // CORE FIX: Always track by true Network IP to match the Admin Dashboard.
-            const clientIp = req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'unknown_ip';
-            const userId = clientIp.split(',')[0].trim();
+            const userId = getTrustedClientIp(req);
 
             // 1. Check Admin Dashboard Overrides
             const overrideRaw = await executeUpstashCommand(["HGET", "arix:quota_overrides", userId]);
             let multiplier = 1;
-            
+
             if (overrideRaw) {
                 try {
-                    // Upstash REST sometimes double-encodes JSON in Hashes. This safely unwraps it.
                     let config = typeof overrideRaw === 'string' ? JSON.parse(overrideRaw) : overrideRaw;
-                    if (typeof config === 'string') config = JSON.parse(config); 
+                    if (typeof config === 'string') config = JSON.parse(config);
 
-                    // Check if temporary boost expired
                     if (config.expiresAt && Date.now() > config.expiresAt) {
-                        executeUpstashCommand(["HDEL", "arix:quota_overrides", userId]); // Auto-Cleanup
+                        executeUpstashCommand(["HDEL", "arix:quota_overrides", userId]);
                     } else {
                         if (config.type === 'blocked') return { authorized: false, error: "QUOTA_EXCEEDED | Feature: Account Suspended | Contact: thestarsofstarsptpn@gmail.com" };
                         if (config.type === 'unlimited') {
@@ -59,14 +78,14 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                         if (config.type === 'premium_2x') multiplier = 2;
                         if (config.type === 'premium_10x') multiplier = 10;
                     }
-                } catch(e) { console.error("Override Parse Error", e); }
+                } catch (e) { console.error("Override Parse Error", e); }
             }
 
             // 2. Strict Usage Limits Matrix
             const targetFeature = (requestedFeature && requestedFeature !== 'none') ? requestedFeature : requestedModel;
             const LIMITS = {
-                'oracle': 2 * multiplier,    // Strict 2 (Multiplied by admin dashboard)
-                'flux': 5 * multiplier,      // Strict 5
+                'oracle': 2 * multiplier,
+                'flux': 5 * multiplier,
                 'image': 5 * multiplier,
                 'presentation': 5 * multiplier,
                 'research': 3 * multiplier,
@@ -77,12 +96,12 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
 
             const maxLimit = LIMITS[targetFeature] || (5 * multiplier);
             const redisKey = `arix:usage:${userId}:${today}:${targetFeature}`;
-            
+
             const currentUsage = await executeUpstashCommand(["INCR", redisKey]);
             if (currentUsage === 1) await executeUpstashCommand(["EXPIRE", redisKey, 86400]);
 
             // 3. Trigger Modal if Limit Exceeded
-            if (currentUsage > maxLimit) {
+            if (typeof currentUsage === 'number' && currentUsage > maxLimit) {
                 const displayNames = {
                     'oracle': 'Oracle 2.0 Mode',
                     'flux': 'Flux 1.5 Mode',
@@ -94,9 +113,9 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                     'study': 'Study Deck Generator'
                 };
                 const fName = displayNames[targetFeature] || 'Premium Feature';
-                
-                return { 
-                    authorized: false, 
+
+                return {
+                    authorized: false,
                     isCreator: false,
                     error: `QUOTA_EXCEEDED | Feature: ${fName} | Contact: thestarsofstarsptpn@gmail.com`
                 };
@@ -116,7 +135,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         }
 
         let rawKey = authHeader.replace(/^Bearer\s+/i, '').trim();
-        let apiKey = rawKey.replace(/[^a-zA-Z0-9-]/g, ''); 
+        let apiKey = rawKey.replace(/[^a-zA-Z0-9-]/g, '');
         if (apiKey.startsWith('Arix') && !apiKey.startsWith('Arix-')) apiKey = apiKey.replace('Arix', 'Arix-');
 
         if (!apiKey.startsWith('Arix-') || apiKey.length < 15) {
@@ -125,10 +144,10 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         }
 
         const keyData = await executeUpstashCommand(["GET", `apikey:${apiKey}`]);
-        
+
         if (!keyData) {
             await logError('invalid_key');
-            return { authorized: false, status: 401, error: `Key not found in database. Checked for: [${apiKey}]` };
+            return { authorized: false, status: 401, error: "Invalid or unrecognized Arix API Key." };
         }
 
         let keyConfig;
@@ -172,7 +191,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
             multiExec.push(["INCR", featureTrackerKey], ["EXPIRE", featureTrackerKey, "86400"], ["SADD", "stats:features_used", requestedFeature]);
         }
 
-        const endUserDeviceId = req.headers.get('x-end-user-device-id') || req.headers.get('user-agent') || 'anonymous_end_user';
+        const endUserDeviceId = String(req.headers.get('x-end-user-device-id') || req.headers.get('user-agent') || 'anonymous_end_user').slice(0, 128);
         multiExec.push(["INCR", "stats:total_requests"], ["INCR", "stats:total_success"], ["SADD", `dev_users:${apiKey}`, endUserDeviceId]);
 
         if (multiExec.length > 0) executeUpstashPipeline(multiExec);
@@ -191,12 +210,13 @@ async function executeUpstashCommand(commandArray) {
         const res = await fetch(UPSTASH_URL, {
             method: 'POST',
             headers: { "Authorization": `Bearer ${UPSTASH_TOKEN}`, "Content-Type": "application/json" },
-            body: JSON.stringify(commandArray)
+            body: JSON.stringify(commandArray),
+            signal: AbortSignal.timeout(8000)
         });
         if (!res.ok) return null;
         const data = await res.json();
         return data.result;
-    } catch(e) {
+    } catch {
         return null;
     }
 }
@@ -207,12 +227,12 @@ async function executeUpstashPipeline(pipelineArray) {
         const res = await fetch(`${UPSTASH_URL}/pipeline`, {
             method: 'POST',
             headers: { "Authorization": `Bearer ${UPSTASH_TOKEN}`, "Content-Type": "application/json" },
-            body: JSON.stringify(pipelineArray)
+            body: JSON.stringify(pipelineArray),
+            signal: AbortSignal.timeout(8000)
         });
         if (!res.ok) return null;
-        const data = await res.json();
-        return data; 
-    } catch(e) {
+        return await res.json();
+    } catch {
         return null;
     }
 }
@@ -223,4 +243,4 @@ async function logError(type) {
         ["INCR", "stats:total_errors"],
         ["INCR", `stats:errors:${type}`]
     ]);
-                                                         }
+}

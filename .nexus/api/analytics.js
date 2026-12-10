@@ -1,6 +1,18 @@
 // ZERO-DEPENDENCY NATIVE REDIS CLIENT
 // Bypasses the @upstash/redis package entirely to prevent "MODULE_NOT_FOUND" 
 // and "FUNCTION_INVOCATION_FAILED" crashes in Vercel.
+import crypto from 'node:crypto';
+
+function safeEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const ba = Buffer.from(a, 'utf8');
+    const bb = Buffer.from(b, 'utf8');
+    if (ba.length !== bb.length) { crypto.timingSafeEqual(ba, ba); return false; }
+    return crypto.timingSafeEqual(ba, bb);
+}
+
+const ANALYTICS_ADMIN_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
+
 class NativeRedis {
     constructor(cfg) { this.url = cfg.url; this.token = cfg.token; }
     
@@ -13,7 +25,8 @@ class NativeRedis {
             exec: () => fetch(`${this.url}/pipeline`, { 
                 method: 'POST', 
                 headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' }, 
-                body: JSON.stringify(cmds) 
+                body: JSON.stringify(cmds),
+                signal: AbortSignal.timeout(10000)
             })
         };
     }
@@ -22,7 +35,8 @@ class NativeRedis {
         const res = await fetch(`${this.url}/`, { 
             method: 'POST', 
             headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' }, 
-            body: JSON.stringify(['hgetall', key]) 
+            body: JSON.stringify(['hgetall', key]),
+            signal: AbortSignal.timeout(10000)
         });
         const json = await res.json();
         const arr = json.result || [];
@@ -35,7 +49,8 @@ class NativeRedis {
         const res = await fetch(`${this.url}/`, { 
             method: 'POST', 
             headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' }, 
-            body: JSON.stringify(['lrange', ...args]) 
+            body: JSON.stringify(['lrange', ...args]),
+            signal: AbortSignal.timeout(10000)
         });
         const json = await res.json();
         return json.result || [];
@@ -50,11 +65,7 @@ const redis = new NativeRedis({
 const MAX_EVENTS_WINDOW = 10000;
 
 export default async function handler(req, res) {
-  // CORS configuration for the frontend apps (app.html, apptesting.html, oldapp.html)
-  res.setHeader('Access-Control-Allow-Credentials', true);
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version');
+  // CORS is enforced centrally by Arix Shield gateway
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();
@@ -132,7 +143,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ status: 'Telemetry recorded securely.' });
     } catch (error) {
       console.error('Analytics Error:', error);
-      return res.status(500).json({ error: error.message || String(error) });
+      return res.status(500).json({ error: 'Analytics service error.' });
     }
   }
 
@@ -140,6 +151,10 @@ export default async function handler(req, res) {
   // GET: COMPUTE & RETURN HONEST METRICS (NO DUMMY DATA)
   // ============================================================================
   if (req.method === 'GET') {
+    const providedPass = String(req.headers['x-admin-password'] || '');
+    if (!safeEqual(providedPass, ANALYTICS_ADMIN_PASSWORD)) {
+      return res.status(401).json({ error: 'Unauthorized.' });
+    }
     try {
       // Fetch permanent totals and the sliding window of recent events
       const [totalsObj, eventsLog] = await Promise.all([
@@ -298,7 +313,7 @@ export default async function handler(req, res) {
 
     } catch (error) {
       console.error('Aggregation Error:', error);
-      return res.status(500).json({ error: error.message || String(error) });
+      return res.status(500).json({ error: 'Analytics service error.' });
     }
   }
 

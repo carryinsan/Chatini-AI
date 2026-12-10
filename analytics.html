@@ -461,22 +461,40 @@
     <script>
         lucide.createIcons();
 
-        function handleLogin(e) {
+        async function handleLogin(e) {
             e.preventDefault();
-            const pass = document.getElementById('password-input').value;
-            if (pass === 'Arix-Admin-2026!') {
-                sessionStorage.setItem('arix_admin_auth', 'true');
-                showDashboard();
-            } else {
+            const pass = document.getElementById('password-input').value.trim();
+            if (!pass) return;
+            try {
+                const res = await fetch('/api/analytics', {
+                    headers: { 'x-admin-password': pass }
+                });
+                if (res.ok) {
+                    sessionStorage.setItem('arix_admin_analytics_key', pass);
+                    document.getElementById('login-error').classList.add('hidden');
+                    showDashboard();
+                } else {
+                    document.getElementById('login-error').classList.remove('hidden');
+                    document.getElementById('password-input').value = '';
+                }
+            } catch {
                 document.getElementById('login-error').classList.remove('hidden');
-                document.getElementById('password-input').value = '';
             }
         }
 
-        function checkAuth() {
-            if (sessionStorage.getItem('arix_admin_auth') === 'true') {
-                showDashboard();
-            }
+        async function checkAuth() {
+            const saved = sessionStorage.getItem('arix_admin_analytics_key');
+            if (!saved) return;
+            try {
+                const res = await fetch('/api/analytics', {
+                    headers: { 'x-admin-password': saved }
+                });
+                if (res.ok) {
+                    showDashboard();
+                } else {
+                    sessionStorage.removeItem('arix_admin_analytics_key');
+                }
+            } catch {}
         }
 
         function showDashboard() {
@@ -530,7 +548,7 @@
             refreshIcon.classList.add('animate-spin');
 
             try {
-                const response = await fetch('/api/analytics');
+                const response = await fetch('/api/analytics', { headers: { 'x-admin-password': sessionStorage.getItem('arix_admin_analytics_key') || '' } });
                 const rawText = await response.text();
                 
                 let data;

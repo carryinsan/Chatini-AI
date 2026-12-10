@@ -23,6 +23,10 @@
         {
           "key": "X-DNS-Prefetch-Control",
           "value": "off"
+        },
+        {
+          "key": "X-Permitted-Cross-Domain-Policies",
+          "value": "none"
         }
       ]
     },
@@ -86,6 +90,42 @@
     }
   },
   "rewrites": [
+    {
+      "source": "/.nexus/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/lib/arix-shield/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/lib/privacyEngine.js",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/lib/3d-assets.js",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/package.json",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/vercel.json",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/README.md",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/.env(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/.git(.*)",
+      "destination": "/api/_blocked"
+    },
     {
       "source": "/reality",
       "destination": "/reality.html"

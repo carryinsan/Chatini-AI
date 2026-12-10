@@ -48,9 +48,10 @@ function isPrivateOrReservedHost(rawHostname) {
         if (
             host === '::1' ||
             host === '::' ||
-            host.startsWith('fe80:') ||
+            /^fe[89ab][0-9a-f]:/i.test(host) ||
             host.startsWith('fc') ||
             host.startsWith('fd') ||
+            host.startsWith('ff') ||
             host.startsWith('::ffff:')
         ) {
             return true;
@@ -163,7 +164,7 @@ export default async function handler(req) {
             headers: { 'Content-Type': 'application/json' }
         });
     } catch (error) {
-        return new Response(JSON.stringify({ success: false, error: error.message || 'Scrape failed.' }), {
+        return new Response(JSON.stringify({ success: false, error: 'Scrape request failed.' }), {
             headers: { 'Content-Type': 'application/json' },
             status: 500
         });

@@ -1,5 +1,5 @@
 /**
- * One Vercel Hobby-compatible API entrypoint — hardened by Arix Shield.
+ * One Vercel Hobby-compatible API entrypoint — hardened by Arix Shield V2.
  * All route modules live in .nexus/api and are dispatched through this single gateway.
  */
 import {
@@ -14,6 +14,7 @@ import {
   applySecurityHeaders,
   sanitizeErrorMessage
 } from '../lib/arix-shield/gateway-guard.js';
+import { scrubSecretsFromText } from '../lib/arix-shield/secret-vault.js';
 
 const NODE_ROUTES = new Set(['agent', 'analytics', 'events', 'permissions', 'usertracker', '3d-assets']);
 const EXPRESS_ROUTES = new Set(['business', 'businesspro']);
@@ -71,6 +72,17 @@ const MODULES = {
 export const config = { api: { bodyParser: false } };
 export const maxDuration = 60;
 
+// Headers stripped from route responses so the central gateway controls CORS & framing
+const STRIPPED_RESPONSE_HEADERS = new Set([
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'x-powered-by',
+  'server',
+  'access-control-allow-origin',
+  'access-control-allow-credentials'
+]);
+
 async function readBody(req, maxBytes) {
   if (req._nexusRawBody) {
     if (req._nexusRawBody.length > maxBytes) {
@@ -114,12 +126,32 @@ async function toWebRequest(req, url, maxBytes) {
   return new Request(url, { method, headers, body });
 }
 
+function shouldScrubResponse(response) {
+  const ct = String(response.headers.get('content-type') || '').toLowerCase();
+  // Never buffer SSE streams or binary media
+  if (ct.includes('text/event-stream') || ct.includes('octet-stream') || ct.startsWith('image/') || ct.startsWith('audio/') || ct.startsWith('video/')) {
+    return false;
+  }
+  const len = Number(response.headers.get('content-length') || 0);
+  if (Number.isFinite(len) && len > 2 * 1024 * 1024) return false;
+  return ct.includes('application/json') || ct.includes('text/plain') || response.status >= 400;
+}
+
 async function writeWebResponse(response, res, secCtx) {
   res.statusCode = response.status;
   response.headers.forEach((value, key) => {
     const lk = key.toLowerCase();
-    // Prevent unsafe wildcard+credentials conflicts and preserve Arix Shield headers
-    if (lk === 'transfer-encoding' || lk === 'connection') return;
+    if (STRIPPED_RESPONSE_HEADERS.has(lk)) return;
+    if (lk === 'set-cookie') {
+      const existing = res.getHeader('Set-Cookie');
+      if (existing) {
+        const arr = Array.isArray(existing) ? existing : [String(existing)];
+        res.setHeader('Set-Cookie', [...arr, value]);
+      } else {
+        res.setHeader('Set-Cookie', value);
+      }
+      return;
+    }
     res.setHeader(key, value);
   });
   applySecurityHeaders(res, secCtx);
@@ -128,20 +160,33 @@ async function writeWebResponse(response, res, secCtx) {
     return;
   }
 
+  // Zero-leak secret scrubbing on JSON/text/error responses (keeps SSE/binary streaming untouched)
+  if (shouldScrubResponse(response)) {
+    const rawText = await response.text();
+    const scrubbed = scrubSecretsFromText(rawText);
+    res.removeHeader('content-length');
+    res.end(scrubbed);
+    return;
+  }
+
   // Preserve ReadableStream responses (notably SSE streaming & visual-generation progress).
   const reader = response.body.getReader();
+  const onClose = () => { reader.cancel().catch(() => {}); };
+  res.once('close', onClose);
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      if (res.writableEnded || res.destroyed) break;
       if (!res.write(Buffer.from(value))) {
         await new Promise(resolve => res.once('drain', resolve));
       }
     }
   } finally {
-    reader.releaseLock();
+    res.off('close', onClose);
+    try { reader.releaseLock(); } catch { /* ignore */ }
   }
-  res.end();
+  if (!res.writableEnded) res.end();
 }
 
 async function prepareNodeRequest(req, url, maxBytes) {
@@ -172,7 +217,7 @@ function sendJson(res, status, payload, secCtx, extraHeaders = {}) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   for (const [k, v] of Object.entries(extraHeaders)) res.setHeader(k, v);
   applySecurityHeaders(res, secCtx);
-  res.end(JSON.stringify(payload));
+  res.end(scrubSecretsFromText(JSON.stringify(payload)));
 }
 
 function respondError(res, error, secCtx) {
@@ -197,6 +242,11 @@ export default async function handler(req, res) {
 
     secCtx = { origin, reqUrl: url, isPublicCacheable: route === 'public-config' };
 
+    // Static-file firewall target (blocks direct downloads of server internals & configs)
+    if (route === '_blocked') {
+      return sendJson(res, 404, { ok: false, error: 'Not found.' }, secCtx);
+    }
+
     // Handle CORS preflight safely
     if (method === 'OPTIONS') {
       if (origin && !isTrustedOrigin(origin, url)) {
@@ -205,12 +255,12 @@ export default async function handler(req, res) {
       res.statusCode = 204;
       applySecurityHeaders(res, secCtx);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Device-Id');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Device-Id, X-Chat-Password');
       res.setHeader('Access-Control-Max-Age', '600');
       return res.end();
     }
 
-    // Rate limiting & brute-force lockout
+    // Rate limiting, scanner auto-ban & brute-force lockout
     const rate = checkRateLimit(ip, route);
     secCtx.rateInfo = rate;
     if (!rate.allowed) {
@@ -231,12 +281,12 @@ export default async function handler(req, res) {
     }
 
     // Gateway WAF + path/header/method validation
-    const guard = inspectGatewayRequest({ method, url, headers: req.headers, route, rawBodyText });
+    const guard = inspectGatewayRequest({ method, url, headers: req.headers, route, rawBodyText, ip });
     if (guard.blocked) {
       return sendJson(res, guard.status, { ok: false, error: guard.reason }, secCtx);
     }
 
-    // Reality proxy routes (filtered headers + 25s timeout)
+    // Reality proxy routes (filtered headers + 25s timeout + output secret scrubbing)
     const proxyBase = PROXY_ROUTES.get(pathname);
     if (proxyBase) {
       const headers = toWebHeaders(req.headers);
@@ -244,6 +294,7 @@ export default async function handler(req, res) {
       headers.delete('content-length');
       headers.delete('cookie');
       headers.delete('x-forwarded-host');
+      headers.delete('x-admin-password');
       const init = { method, headers, redirect: 'manual', signal: AbortSignal.timeout(25000) };
       if (method !== 'GET' && method !== 'HEAD') {
         const raw = await readBody(req, 10 * 1024 * 1024);
@@ -271,6 +322,7 @@ export default async function handler(req, res) {
 
     if (EXPRESS_ROUTES.has(route)) {
       applySecurityHeaders(res, secCtx);
+      res.once('finish', () => recordAuthOutcome(ip, route, res.statusCode || 200));
       return mod.default(req, res);
     }
 

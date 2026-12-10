@@ -243,7 +243,6 @@ body {
 </div>
 
 <script>
-const ADMIN_PASSWORD_KEY = "Arix-Admin-2026!";
 let currentAdminAuth = sessionStorage.getItem('arix_admin_token') || "";
 let appState = {
     globalDefaults: {},
@@ -253,12 +252,24 @@ let appState = {
 let activeTargetDeviceId = null;
 let currentTargetUserOverrides = {};
 
-window.onload = function() {
-    if (currentAdminAuth === ADMIN_PASSWORD_KEY) {
-        document.getElementById('login-screen').classList.add('hidden');
-        document.getElementById('admin-dashboard').classList.remove('hidden');
-        fetchAdminState();
-    }
+window.onload = async function() {
+    if (!currentAdminAuth) return;
+    try {
+        const res = await fetch('/api/usertracker?action=admin_login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-admin-password': currentAdminAuth },
+            body: JSON.stringify({ adminPassword: currentAdminAuth })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            document.getElementById('login-screen').classList.add('hidden');
+            document.getElementById('admin-dashboard').classList.remove('hidden');
+            fetchAdminState();
+        } else {
+            sessionStorage.removeItem('arix_admin_token');
+            currentAdminAuth = "";
+        }
+    } catch {}
 };
 
 function showToast(msg, isError = false) {

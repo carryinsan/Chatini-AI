@@ -1,4 +1,3 @@
-
 function safeEqual(a, b) {
     if (typeof a !== 'string' || typeof b !== 'string') return false;
     const enc = new TextEncoder();
@@ -16,7 +15,7 @@ export const config = {
     runtime: 'edge',
 };
 
-// Upstash Redis Credentials
+// Upstash Redis Credentials (env overrides supported)
 const DEFAULT_UPSTASH_URL = "https://immortal-eagle-36171.upstash.io";
 const DEFAULT_UPSTASH_TOKEN = "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw";
 
@@ -31,94 +30,156 @@ async function redisCommand(commandArray) {
     const res = await fetch(url, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(commandArray)
+        body: JSON.stringify(commandArray),
+        signal: AbortSignal.timeout(10000)
     });
     if (!res.ok) throw new Error(`Redis Error: ${res.status}`);
     const data = await res.json();
     return data.result;
 }
 
+function getTrustedIp(req) {
+    const raw = req.headers.get('x-real-ip')
+        || req.headers.get('x-vercel-forwarded-for')
+        || req.headers.get('x-forwarded-for')
+        || 'unknown_ip';
+    return String(raw).split(',')[0].trim().slice(0, 64) || 'unknown_ip';
+}
+
+function sanitizeText(val, maxLen) {
+    return String(val || '').replace(/[<>]/g, '').trim().slice(0, maxLen);
+}
+
+const ALLOWED_OVERRIDE_TYPES = new Set(['reset', 'blocked', 'unlimited', 'premium_2x', 'premium_10x']);
+
 export default async function handler(req) {
     if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
 
     try {
-        const body = await req.json();
-        const { action, password, userId, message, overrideType, expirationHours } = body;
+        const body = await req.json().catch(() => ({}));
+        const { action, password, userId, message, overrideType, expirationHours } = body || {};
         const ADMIN_PASS = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
 
         // ========================================================================
         // PUBLIC ACTION: User requests more limits directly from App Modal
         // ========================================================================
         if (action === 'request_limit') {
-            // CORE FIX: Extract true Network IP to sync perfectly with auth.js
-            const clientIp = req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'unknown_ip';
-            const pureIp = clientIp.split(',')[0].trim();
+            const pureIp = getTrustedIp(req);
+            const cleanMessage = sanitizeText(message, 500);
+            const cleanDevice = sanitizeText(userId || 'Unknown', 100);
+            if (!cleanMessage) {
+                return new Response(JSON.stringify({ success: false, error: "Message is required." }), {
+                    status: 400,
+                    headers: { 'Content-Type': 'application/json' }
+                });
+            }
 
             const requestPayload = {
-                id: 'req_' + Math.random().toString(36).substring(2, 9),
-                userId: pureIp, // Admin dashboard will now show and approve their IP!
-                message: message + ` [Local Device: ${userId || 'Unknown'}]`,
+                id: 'req_' + crypto.randomUUID().slice(0, 12),
+                userId: pureIp,
+                message: `${cleanMessage} [Local Device: ${cleanDevice}]`,
                 timestamp: Date.now(),
                 status: 'pending'
             };
-            // Push to Upstash Redis list
             await redisCommand(["LPUSH", "arix:subscription_requests", JSON.stringify(requestPayload)]);
-            return new Response(JSON.stringify({ success: true, message: "Request sent to admin queue." }), { status: 200 });
+            await redisCommand(["LTRIM", "arix:subscription_requests", "0", "499"]);
+            return new Response(JSON.stringify({ success: true, message: "Request sent to admin queue." }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            });
         }
 
         // ========================================================================
         // ADMIN ACTIONS: Require Master Password
         // ========================================================================
         if (!safeEqual(password, ADMIN_PASS)) {
-            return new Response(JSON.stringify({ success: false, error: "Unauthorized. Invalid Admin Password." }), { status: 401 });
+            return new Response(JSON.stringify({ success: false, error: "Unauthorized. Invalid Admin Password." }), {
+                status: 401,
+                headers: { 'Content-Type': 'application/json' }
+            });
         }
 
         // 1. Fetch Pending Requests
         if (action === 'get_requests') {
-            const rawData = await redisCommand(["LRANGE", "arix:subscription_requests", "0", "-1"]);
-            const requests = rawData ? rawData.map(r => JSON.parse(r)) : [];
-            
-            // Fetch all current active overrides to display in dashboard
+            const rawData = await redisCommand(["LRANGE", "arix:subscription_requests", "0", "499"]);
+            const requests = Array.isArray(rawData)
+                ? rawData.map(r => { try { return JSON.parse(r); } catch { return null; } }).filter(Boolean)
+                : [];
+
             const overridesRaw = await redisCommand(["HGETALL", "arix:quota_overrides"]);
             let activeOverrides = {};
-            if (overridesRaw && overridesRaw.length > 0) {
+            if (Array.isArray(overridesRaw) && overridesRaw.length > 0) {
                 for (let i = 0; i < overridesRaw.length; i += 2) {
-                    activeOverrides[overridesRaw[i]] = JSON.parse(overridesRaw[i+1]);
+                    try {
+                        activeOverrides[overridesRaw[i]] = JSON.parse(overridesRaw[i + 1]);
+                    } catch { /* skip corrupt entry */ }
                 }
             }
 
-            return new Response(JSON.stringify({ success: true, requests, activeOverrides }), { status: 200 });
+            return new Response(JSON.stringify({ success: true, requests, activeOverrides }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            });
         }
 
         // 2. Set User Override (Block, Increase, Decrease)
         if (action === 'set_override') {
-            if (!userId || !overrideType) throw new Error("Missing userId or overrideType");
-            
-            if (overrideType === 'reset') {
-                await redisCommand(["HDEL", "arix:quota_overrides", userId]);
-                return new Response(JSON.stringify({ success: true, message: "User reset to default limits." }), { status: 200 });
+            const safeUserId = sanitizeText(userId, 128);
+            if (!safeUserId || !ALLOWED_OVERRIDE_TYPES.has(overrideType)) {
+                return new Response(JSON.stringify({ success: false, error: "Invalid userId or overrideType." }), {
+                    status: 400,
+                    headers: { 'Content-Type': 'application/json' }
+                });
             }
 
+            if (overrideType === 'reset') {
+                await redisCommand(["HDEL", "arix:quota_overrides", safeUserId]);
+                return new Response(JSON.stringify({ success: true, message: "User reset to default limits." }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                });
+            }
+
+            const hrs = Number(expirationHours);
+            const safeHours = Number.isFinite(hrs) && hrs > 0 && hrs <= 8760 ? hrs : null;
+
             const overridePayload = {
-                type: overrideType, 
+                type: overrideType,
                 timestamp: Date.now(),
-                expiresAt: expirationHours ? Date.now() + (expirationHours * 3600000) : null 
+                expiresAt: safeHours ? Date.now() + (safeHours * 3600000) : null
             };
 
-            await redisCommand(["HSET", "arix:quota_overrides", userId, JSON.stringify(overridePayload)]);
-            return new Response(JSON.stringify({ success: true, message: `User ${userId} set to ${overrideType}.` }), { status: 200 });
+            await redisCommand(["HSET", "arix:quota_overrides", safeUserId, JSON.stringify(overridePayload)]);
+            return new Response(JSON.stringify({ success: true, message: `User ${safeUserId} set to ${overrideType}.` }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            });
         }
 
         // 3. Dismiss/Delete Request
         if (action === 'delete_request') {
-            if (!message) throw new Error("Missing exact request string to delete");
+            if (typeof message !== 'string' || !message) {
+                return new Response(JSON.stringify({ success: false, error: "Missing request payload to delete." }), {
+                    status: 400,
+                    headers: { 'Content-Type': 'application/json' }
+                });
+            }
             await redisCommand(["LREM", "arix:subscription_requests", "0", message]);
-            return new Response(JSON.stringify({ success: true }), { status: 200 });
+            return new Response(JSON.stringify({ success: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            });
         }
 
-        return new Response(JSON.stringify({ success: false, error: "Invalid Action" }), { status: 400 });
+        return new Response(JSON.stringify({ success: false, error: "Invalid Action" }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' }
+        });
 
-    } catch (err) {
-        return new Response(JSON.stringify({ success: false, error: err.message }), { status: 500 });
+    } catch {
+        return new Response(JSON.stringify({ success: false, error: "Subscription service error. Please try again." }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' }
+        });
     }
 }

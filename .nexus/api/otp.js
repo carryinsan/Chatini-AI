@@ -16,21 +16,33 @@ const OTP_BYPASS = Object.freeze({
     password: 'arix-promo-2026@usr2010',
 });
 
-function isOtpBypassCredential(email, password) {
-    return String(email || '').trim().toLowerCase() === OTP_BYPASS.email
-        && typeof password === 'string'
-        && password === OTP_BYPASS.password;
+function constantTimeEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const enc = new TextEncoder();
+    const ba = enc.encode(a);
+    const bb = enc.encode(b);
+    const len = Math.max(ba.length, bb.length);
+    let diff = ba.length ^ bb.length;
+    for (let i = 0; i < len; i++) diff |= (ba[i] || 0) ^ (bb[i] || 0);
+    return diff === 0;
 }
 
-// Hardcoded Environment Variables matching storage.js exactly
-const ENV = {
-    redisUrl: "https://immortal-eagle-36171.upstash.io",
-    redisToken: "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw",
-    brevoApiKey: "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", 
-    authSecret: "ARIX_SECRET_KEY_1234567890123456",
-    supabaseUrl: "https://vvcpfdofihdmzshdglxr.supabase.co",
-    supabaseKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ",
-};
+function isOtpBypassCredential(email, password) {
+    const emailMatch = constantTimeEqual(String(email || '').trim().toLowerCase(), OTP_BYPASS.email);
+    const pwdMatch = constantTimeEqual(typeof password === 'string' ? password : '', OTP_BYPASS.password);
+    return emailMatch && pwdMatch;
+}
+
+// Server-side Environment Variables (env overrides supported, hardcoded fallbacks preserved)
+const _SENV = globalThis.process?.env || {};
+const ENV = Object.freeze({
+    redisUrl: String(_SENV.UPSTASH_REDIS_REST_URL || _SENV.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, ''),
+    redisToken: String(_SENV.UPSTASH_REDIS_REST_TOKEN || _SENV.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw"),
+    brevoApiKey: String(_SENV.BREVO_API_KEY || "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"),
+    authSecret: String(_SENV.ARIX_AUTH_SECRET || "ARIX_SECRET_KEY_1234567890123456"),
+    supabaseUrl: String(_SENV.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co"),
+    supabaseKey: String(_SENV.SUPABASE_SERVICE_ROLE_KEY || _SENV.SUPABASE_SERVICE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ"),
+});
 
 const LIMITS = Object.freeze({
     brevoDaily: 280,
@@ -83,13 +95,24 @@ const jsonHeaders = {
     'Referrer-Policy': 'no-referrer',
 };
 
+function isTrustedOtpOrigin(origin, reqUrl) {
+    if (!origin) return false;
+    try {
+        const parsed = new URL(origin);
+        if (reqUrl && parsed.origin === new URL(reqUrl).origin) return true;
+        const host = parsed.hostname.toLowerCase();
+        return host === 'arix-ai.vercel.app' || host === 'arix.ai' || host.endsWith('.arix.ai') || host === 'localhost' || host === '127.0.0.1';
+    } catch { return false; }
+}
+
 function responseHeaders(req) {
     const headers = new Headers(jsonHeaders);
     const origin = String(req.headers.get('origin') || '').trim();
-    // CORS Bypass: Allow all origins to prevent local testing 500 crashes
-    headers.set('Access-Control-Allow-Origin', origin || '*');
-    headers.set('Access-Control-Allow-Credentials', 'true');
-    headers.set('Vary', 'Origin');
+    if (origin && isTrustedOtpOrigin(origin, req.url)) {
+        headers.set('Access-Control-Allow-Origin', origin);
+        headers.set('Access-Control-Allow-Credentials', 'true');
+        headers.set('Vary', 'Origin');
+    }
     return headers;
 }
 

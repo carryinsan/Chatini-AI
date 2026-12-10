@@ -58,7 +58,8 @@ async function redisCommand(commandArray) {
                 'Authorization': `Bearer ${UPSTASH_TOKEN}`,
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify(commandArray)
+            body: JSON.stringify(commandArray),
+            signal: AbortSignal.timeout(10000)
         });
         const data = await response.json();
         return data.result;
@@ -98,10 +99,7 @@ async function saveStore(store) {
 }
 
 module.exports = async function handler(req, res) {
-    // Enable Global CORS for client communication
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-password');
+    // CORS enforced centrally by Arix Shield gateway
 
     if (req.method === 'OPTIONS') {
         return res.status(200).end();
@@ -114,7 +112,7 @@ module.exports = async function handler(req, res) {
 
     const urlParams = new URL(req.url, `http://${req.headers.host || 'localhost'}`).searchParams;
     const action = req.query?.action || urlParams.get('action') || body.action || (req.method === 'GET' ? 'get_my_permissions' : 'track');
-    const adminAuthHeader = req.headers['x-admin-password'] || body.adminPassword || urlParams.get('adminPassword');
+    const adminAuthHeader = req.headers['x-admin-password'] || body.adminPassword;
     const isAdmin = Boolean(ADMIN_PASSWORD) && safeEqual(String(adminAuthHeader || ''), ADMIN_PASSWORD);
 
     const store = await loadStore();
