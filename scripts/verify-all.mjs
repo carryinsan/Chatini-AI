@@ -355,7 +355,7 @@ if (fs.existsSync(v5ModPath)) {
 
 // 12. V7 Release Metadata, 19 Bug Regressions, 3 Screenshot UI Fixes & 11 V7 Flagship Unit Tests
 const pkgJson = JSON.parse(read('package.json'));
-assert(pkgJson.version === '7.0.0', 'Bug #19: package.json version matches V7 (7.0.0)');
+assert(pkgJson.version === '8.0.0', 'Bug #19: package.json version matches V7 (7.0.0)');
 
 // Bug #1: Consistent privacy enforcement across persistProfile, saveProfileSafe & cloudEnabled
 assert(appHtml.includes("localStorage.removeItem('Arix_user_profile')"), 'Bug #1: Disabling local_persistence deletes stored local profile');
@@ -455,6 +455,77 @@ assert(appHtml.includes('getWorkspaceExport:') && appHtml.includes('markSessionS
   assert(art1.versions.length === 2 && art1.content === 'Version 2 text', 'Priority 10: Versioned artifacts track edit history');
   ArixV7Core.rollbackArtifactVersion(p7, art1.id, 1);
   assert(art1.content === 'Version 1 text', 'Priority 10: Versioned artifact rollback restores prior content');
+}
+
+
+// ============================================================================
+// V8 UPGRADE VERIFICATION SUITE
+// - Presentation Studio v4 (1-60 slides, 12 16:9 archetypes, Live Image Search ONLY)
+// - CORS-Safe SSRF-Protected Image Proxy (.nexus/api/image-search.js)
+// - Dual-Path Failsafe 16:9 PPTX Exporter (lib/arix-ppt-studio.js + .nexus/api/pptx-export.js)
+// - Hybrid Text-First + Bespoke Adaptive UI (.nexus/api/chat1.js)
+// - Two-Speed Personal Information Memory Vault (lib/arix-v5-engine.js + .nexus/api/memory.js)
+// ============================================================================
+{
+  const gatewaySrc = fs.readFileSync('api/[...path].js', 'utf8');
+  assert(gatewaySrc.includes("'image-search'"), 'V8: API gateway registers image-search route');
+  assert(gatewaySrc.includes("'pptx-export'"), 'V8: API gateway registers pptx-export route');
+  assert(gatewaySrc.includes("'pptx-export'") && gatewaySrc.includes('NODE_ROUTES'), 'V8: pptx-export is registered as Node route');
+
+  const imgSearchMod = await import('../.nexus/api/image-search.js');
+  assert(imgSearchMod.isSafeImageUrl('https://upload.wikimedia.org/wikipedia/commons/test.jpg') === true, 'V8: image-search allows safe HTTPS image URLs');
+  assert(imgSearchMod.isSafeImageUrl('http://127.0.0.1/secret.png') === false, 'V8: image-search blocks localhost SSRF');
+  assert(imgSearchMod.isSafeImageUrl('http://169.254.169.254/latest/meta-data/') === false, 'V8: image-search blocks cloud metadata SSRF');
+  assert(imgSearchMod.isWatermarkedOrLowQualityUrl('https://www.shutterstock.com/image-photo/test.jpg') === true, 'V8: image-search rejects watermarked stock domains');
+  assert(imgSearchMod.isWatermarkedOrLowQualityUrl('https://images.unsplash.com/photo-123.jpg') === false, 'V8: image-search accepts clean editorial domains');
+
+  const presMod = await import('../.nexus/api/presentation.js');
+  assert(presMod.LAYOUTS_V4.length === 12, 'V8: Presentation Studio v4 defines 12 broadcast 16:9 layouts');
+  assert(presMod.detectSlideCount({ topic: 'Build a 42 slides keynote on AI' }) === 42, 'V8: Presentation Studio supports custom 42-slide length');
+  assert(presMod.detectSlideCount({ topic: '1 slide executive brief' }) === 1, 'V8: Presentation Studio supports 1-slide deck');
+  assert(presMod.detectSlideCount({ topic: 'Big deck', slideCount: 60 }) === 60, 'V8: Presentation Studio supports up to 60 slides');
+  const presSrc = fs.readFileSync('.nexus/api/presentation.js', 'utf8');
+  assert(presSrc.includes('searchLiveImages') && presSrc.includes('live_image_search_only_no_ai_generation'), 'V8: Presentation Studio uses Live Image Search ONLY (zero AI generation)');
+  assert(!presSrc.includes('makeVisual('), 'V8: Procedural SVG fake art removed from Presentation Studio');
+  assert(presSrc.includes("action === 'edit_slide'"), 'V8: Per-slide AI co-editor action supported');
+
+  const pptxMod = await import('../.nexus/api/pptx-export.js');
+  const pptxBuf = pptxMod.buildFailsafePptxBuffer({
+    metadata: { title: 'V8 Verification Deck' },
+    slides: [
+      { slideNumber: 1, layout: 'title_slide', title: 'Cover 16:9', subtitle: 'Failsafe' },
+      { slideNumber: 2, layout: 'kpi_spotlight', title: 'KPIs', metrics: [{ label: 'Speed', value: '10x', delta: '+90%' }] }
+    ]
+  });
+  assert(Buffer.isBuffer(pptxBuf) && pptxBuf.length > 2000 && pptxBuf[0] === 0x50 && pptxBuf[1] === 0x4b, 'V8: Server failsafe PPTX builds valid OOXML ZIP buffer');
+
+  const studioSrc = fs.readFileSync('lib/arix-ppt-studio.js', 'utf8');
+  assert(studioSrc.includes('mountPresentationStudio') && studioSrc.includes('exportFailsafePPTX'), 'V8: Live Slide Studio exports mount & failsafe PPTX');
+  assert(studioSrc.includes('/api/pptx-export') && studioSrc.includes('/api/image-search'), 'V8: Live Slide Studio wires live image swapper & server failsafe fallback');
+  assert(studioSrc.includes("LAYOUT_16x9"), 'V8: Live Slide Studio enforces 16:9 widescreen PPTX master');
+
+  const appSrcV8 = fs.readFileSync('app.html', 'utf8');
+  assert(appSrcV8.includes('./lib/arix-ppt-studio.js'), 'V8: app.html loads lib/arix-ppt-studio.js');
+  assert(appSrcV8.includes('ArixPPTStudio.mountPresentationStudio') && appSrcV8.includes('ArixPPTStudio.exportFailsafePPTX'), 'V8: app.html mounts Live Slide Studio & failsafe PPTX');
+  assert(appSrcV8.includes('extractInstantPersonalFacts') && appSrcV8.includes('showMemoryCapturedToast'), 'V8: app.html wires instant personal memory capture with Undo toast');
+
+  const chat1SrcV8 = fs.readFileSync('.nexus/api/chat1.js', 'utf8');
+  assert(chat1SrcV8.includes('HYBRID RULE') && chat1SrcV8.includes('hybridVisualMode') && chat1SrcV8.includes('isPureTextIntent'), 'V8: chat1.js enforces Hybrid Text-First + selective bespoke UI');
+  assert(chat1SrcV8.includes('v8_personal_vault'), 'V8: chat1.js injects Personal Information Vault when adaptation is ON');
+
+  const memSrcV8 = fs.readFileSync('.nexus/api/memory.js', 'utf8');
+  assert(memSrcV8.includes('v8_personal_vault') && memSrcV8.includes('v7_memory_layers'), 'V8: memory.js preserves v7_* and v8_personal_vault inside updatedProfile');
+
+  const { ArixV8Core } = await import('../lib/arix-v5-engine.js');
+  const vp = ArixV8Core.ensureV5State({});
+  const cap1 = ArixV8Core.extractInstantPersonalFacts(vp, "My name is Riya and I live in Pune. I'm preparing for UPSC 2027 and remember that I prefer structured tables.");
+  assert(cap1.profile.v8_personal_vault.identity.name === 'Riya', 'V8: Instant personal memory captures name accurately');
+  assert(cap1.profile.v8_personal_vault.identity.location === 'Pune', 'V8: Instant personal memory captures location accurately');
+  assert(cap1.profile.v8_personal_vault.deadlines.length >= 1, 'V8: Instant personal memory captures exam/deadline');
+  const cap2 = ArixV8Core.extractInstantPersonalFacts(cap1.profile, 'I live in Mumbai now.');
+  assert(cap2.profile.v8_personal_vault.identity.location === 'Mumbai' && cap2.profile.v8_personal_vault.history.length >= 1, 'V8: Personal memory updates contradictions cleanly with history');
+  ArixV8Core.removePersonalVaultItem(cap2.profile, 'identity', 'location');
+  assert(cap2.profile.v8_personal_vault.identity.location === '', 'V8: Undo/remove personal memory item clears field cleanly');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

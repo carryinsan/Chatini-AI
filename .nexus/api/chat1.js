@@ -936,8 +936,12 @@ if (taskMode === true) {
         // Zero-cost deterministic intent gate: skip visual kit on trivial 1-liners to keep API bills low
         const trimmedUserQ = String(rawUserQuery || '').trim();
         const isTrivialChat = trimmedUserQ.length < 18 && /^(hi+|hey+|hello+|yo|sup|ok+|okay|thanks|thank you|thx|cool|nice|yes|no|yep|nope|bye|gn|gm|good morning|good night|lol|haha)[!.?\s]*$/i.test(trimmedUserQ);
-        const userAskedPlainText = /\b(plain text only|no visuals|no widgets|just text|text only|without visuals|no custom ui)\b/i.test(trimmedUserQ);
-        const allowVisualUI = adaptiveUiEnabled && !isTrivialChat && !userAskedPlainText;
+        const userAskedPlainText = /\b(plain text only|no visuals|no widgets|just text|text only|without visuals|no custom ui|no code)\b/i.test(trimmedUserQ);
+        const isPureTextIntent = isTrivialChat || userAskedPlainText ||
+          /^(write|draft|rewrite|proofread|translate|summarize this email|reply to|compose an? email|tell me a joke|write a poem|write a story)\b/i.test(trimmedUserQ);
+        const hasHybridVisualSignal = /\b(compare|comparison|vs\b|versus|calculator|calculate|simulate|simulator|emi|roi|budget|compound|roadmap|timeline|schedule|study plan|architecture|diagram|flow|workflow|dashboard|chart|graph|plot|visualize|visual|interactive|breakdown|matrix|quiz|drill|benchmark|pros and cons|trade-?offs|how does .* work|step-by-step)\b/i.test(trimmedUserQ);
+        const allowVisualUI = adaptiveUiEnabled && !isPureTextIntent;
+        const hybridVisualMode = !allowVisualUI ? 'pure_text' : (hasHybridVisualSignal ? 'hybrid_recommended' : 'hybrid_selective');
 
         let memoryString = "";
 
@@ -982,6 +986,19 @@ if (taskMode === true) {
           if (Array.isArray(p.pinned_memories) && p.pinned_memories.length) {
             profileLines.push(`- Pinned User Rules (HIGHEST PRIORITY): ${p.pinned_memories.join(' | ')}`);
           }
+          if (p.v8_personal_vault && typeof p.v8_personal_vault === 'object') {
+            const pv = p.v8_personal_vault;
+            const vaultParts = [];
+            if (pv.identity?.preferredName || pv.identity?.name) vaultParts.push(`Preferred Name: ${pv.identity.preferredName || pv.identity.name}`);
+            if (pv.identity?.location) vaultParts.push(`Location: ${pv.identity.location}`);
+            if (pv.identity?.role) vaultParts.push(`Role/Study: ${pv.identity.role}`);
+            if (Array.isArray(pv.deadlines) && pv.deadlines.length) vaultParts.push(`Key Dates/Deadlines: ${pv.deadlines.slice(0, 6).map(d => d.text || d).join('; ')}`);
+            if (Array.isArray(pv.people) && pv.people.length) vaultParts.push(`People Mentioned: ${pv.people.slice(0, 6).map(x => x.text || x).join('; ')}`);
+            if (Array.isArray(pv.goals) && pv.goals.length) vaultParts.push(`Personal Goals: ${pv.goals.slice(0, 6).map(x => x.text || x).join('; ')}`);
+            if (Array.isArray(pv.constraints) && pv.constraints.length) vaultParts.push(`Constraints/Rules: ${pv.constraints.slice(0, 6).map(x => x.text || x).join('; ')}`);
+            if (Array.isArray(pv.personalFacts) && pv.personalFacts.length) vaultParts.push(`Personal Facts: ${pv.personalFacts.slice(0, 10).map(x => x.text || x).join('; ')}`);
+            if (vaultParts.length) profileLines.push(`- Personal Information Vault (Verified User Details): ${vaultParts.join(' | ').slice(0, 1200)}`);
+          }
           if (p.interaction_stats && typeof p.interaction_stats === 'object') {
             const topTopics = Array.isArray(p.interaction_stats.top_topics) ? p.interaction_stats.top_topics.slice(0, 5) : [];
             if (topTopics.length) profileLines.push(`- Frequent Domains: ${topTopics.join(', ')}`);
@@ -1022,7 +1039,7 @@ ${profileLines.length ? `<USER_PROFILE_SUMMARY>\n${profileLines.join('\n')}\n</U
 <MEMORY_DIRECTIVE>
 1. QUERY SUPREMACY: Immediate user intent overrides historical memory if they conflict.
 2. ULTRA-PERSONAL COLLABORATION: Naturally adapt depth, vocabulary, examples, tech stack, pacing, and tone to match this user like a trusted personal partner. Strictly honor Pinned User Rules and Avoid/Dislikes. Never say "According to your memory/profile" unless asked.
-3. ADAPTIVE PRESENTATION: ${allowVisualUI ? 'Adaptive Live UI is ON — render bespoke live visual UI when it makes the answer markedly clearer, richer, or more interactive than plain text.' : 'Respond in clean, crisp prose/code with zero <arix_canvas> or <arix_ui> blocks.'}
+3. ADAPTIVE PRESENTATION: ${allowVisualUI ? 'Hybrid Text-First Mode is ON — primarily give a complete text response, and embed a custom query-bespoke <arix_canvas> ONLY where visual/interactive depth directly elevates the answer (never pre-made generic card layouts).' : 'Respond in clean, crisp prose/code with zero <arix_canvas> or <arix_ui> blocks.'}
 </MEMORY_DIRECTIVE>
 </ULTRA_PERSONAL_MEMORY>
 `;
@@ -1031,16 +1048,16 @@ ${profileLines.length ? `<USER_PROFILE_SUMMARY>\n${profileLines.join('\n')}\n</U
         const visualDirectiveBlock = !allowVisualUI
           ? `**6.5. RESPONSE FORMAT: CLEAN TEXT**
 - Give a complete, crisp prose/code answer tailored to the user. Do NOT emit \`<arix_canvas>\` or \`<arix_ui>\` blocks.`
-          : `**6.5. ADAPTIVE LIVE CUSTOM UI (<arix_canvas> & <arix_ui>) — TOKEN-EFFICIENT & IMMERSIVE**
-- **Completeness First**: Always deliver a complete, personalized answer. Never truncate or output lazy stubs.
-- **When to render Live UI**: Whenever visual structure, interactivity, or diagrams make the answer dramatically clearer (calculators, simulators, dashboards, comparisons, visual explainers, roadmaps, architecture diagrams, budgets, study drills, schedules), embed a compact, self-contained \`<arix_canvas title="Short Title">...</arix_canvas>\` (strictly after \`<think_e>\`). User sees ONLY the live rendered UI — NEVER the code behind it.
-- **Token-Smart Design Kit v4 (Pre-loaded in every \`<arix_canvas>\` — reuse these classes instead of writing bloated CSS to keep output fast & lean!)**:
-  - Layout: \`.ax-stack\`, \`.ax-grid-2\`, \`.ax-grid-3\`, \`.ax-grid-4\`, \`.ax-row\`
-  - Surfaces: \`.ax-hero\` (\`.ax-eyebrow\`, \`.ax-title\`, \`.ax-sub\`), \`.ax-card\`, \`.ax-card-soft\`, \`.ax-glass\`, \`.ax-callout\`
-  - Data/Controls: \`.ax-kpi\` (\`.ax-kpi-label\`, \`.ax-kpi-val\`, \`.ax-kpi-delta\`), \`.ax-badge\` / \`.ax-badge-ok\` / \`.ax-badge-warn\` / \`.ax-badge-info\`, \`.ax-bar\` > \`.ax-bar-fill\`, \`.ax-step\`, \`.ax-table\`, \`.ax-tabs\` + \`.ax-tab-btn\`, \`.ax-btn\` / \`.ax-btn-primary\`, \`.ax-input\`, \`.ax-range\`
-  - Clean HTML + tiny vanilla \`<script>\` if interactive (Chart.js auto-loads if you call \`new Chart\`, and KaTeX auto-renders \`$...$\` / \`$$...$$\` math formulas natively inside \`<arix_canvas>\`). NEVER wrap \`<arix_canvas>\` in markdown code fences.
-- **Ultra-Lean JSON Widgets (\`<arix_ui>{...valid JSON...}</arix_ui>\`, no fences)**: Use for fast structured cards (\`kpi_dashboard\`, \`comparison_cards\`, \`callout_grid\`, \`pipeline\`, \`benchmark\`, \`matrix\`, \`simulator\`, \`quiz\`, \`timeline\`, \`checklist\`, \`flashcards\`).
-- Skip visuals when pure prose or direct code is clearly better.`;
+          : `**6.5. HYBRID TEXT-FIRST + BESPOKE ADAPTIVE UI (<arix_canvas>) — QUERY-CUSTOMIZED, NEVER PRE-MADE**
+- **HYBRID RULE (CRITICAL)**: ALWAYS give a complete, high-craft **text response first** (clear explanation, direct answer, key reasoning). Your written response MUST stand on its own. NEVER replace your written answer with only a UI block.
+- **SELECTIVE TRIGGER (Mode: ${hybridVisualMode})**:
+  - Only embed an inline \`<arix_canvas title="Short Title">...</arix_canvas>\` (strictly after \`<think_e>\`) **where a visual or interactive component genuinely makes this specific answer clearer than text alone** (e.g., interactive calculators/sliders, live comparisons, custom SVG system/biology/architecture diagrams, interactive timelines, decision matrices, study drills, financial projections).
+  - If the query is best answered in pure prose or direct code, emit **text only** — do NOT force a widget.
+- **BESPOKE TO THE QUERY (NO PRE-MADE GENERIC LAYOUTS)**:
+  - Do **NOT** use generic boilerplate card grids, repetitive KPI dashboards, or pre-made \`<arix_ui>\` JSON templates.
+  - Design a **purpose-built, custom HTML + scoped \`<style>\` + vanilla \`<script>\` / inline SVG** tailored specifically to the exact mental model and controls of THIS query (Chart.js auto-loads if you call \`new Chart\`). NEVER wrap \`<arix_canvas>\` in markdown code fences.
+  - **Visual Hygiene**: Always pair high-contrast text and backgrounds (never white text on light surfaces), keep layouts responsive with zero text overflow, and NEVER wrap normal English sentences in \`$...$\` math delimiters (use \`$...$\` strictly for mathematical formulas).
+  - After the embedded \`<arix_canvas>\`, add a brief 1–2 sentence prose takeaway when helpful.`;
 
 let systemPrompt = `**ROLE: ARIXAI ORCHESTRATION ENGINE**
 You are ArixAI made by TeamArix and a maximum-capability orchestration engine. Your prime directive is to execute user intent with objective accuracy, deterministic state-tracking, and computation scaled to task complexity.

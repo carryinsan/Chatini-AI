@@ -153,7 +153,7 @@ Extract ONLY durable, genuinely useful personalization signals:
 - interests (recurring topics, hobbies, domains)
 - preferences (durable formatting, tone, language, workflow, or response style preferences)
 - dislikes (things the user explicitly dislikes or wants ArixAI to avoid — e.g., "no fluff", "no emojis", "avoid verbose intros")
-- facts (other helpful durable personal facts)
+- facts (explicit personal details: name, birthday/exam dates, family/collaborators mentioned, school/company, devices, location, constraints, and durable personal facts)
 
 STRICTLY DO NOT STORE:
 - one-off temporary requests or random trivia questions
@@ -451,16 +451,27 @@ JSON SCHEMA:
                 : undefined,
             v6_workflow_audit: Array.isArray(existingProfile?.v6_workflow_audit)
                 ? existingProfile.v6_workflow_audit.slice(0, 80)
+                : undefined,
+            v7_artifacts: Array.isArray(existingProfile?.v7_artifacts)
+                ? existingProfile.v7_artifacts.slice(0, 80)
+                : undefined,
+            v7_workflow_runs: Array.isArray(existingProfile?.v7_workflow_runs)
+                ? existingProfile.v7_workflow_runs.slice(0, 60)
+                : undefined,
+            v7_memory_layers: (existingProfile?.v7_memory_layers && typeof existingProfile.v7_memory_layers === 'object')
+                ? existingProfile.v7_memory_layers
+                : undefined,
+            v7_onboarding: (existingProfile?.v7_onboarding && typeof existingProfile.v7_onboarding === 'object')
+                ? existingProfile.v7_onboarding
+                : undefined,
+            v8_personal_vault: (existingProfile?.v8_personal_vault && typeof existingProfile.v8_personal_vault === 'object')
+                ? existingProfile.v8_personal_vault
                 : undefined
         };
 
         return jsonResponse(
             {
                 success: true,
-            v7_artifacts: Array.isArray(existingProfile?.v7_artifacts) ? existingProfile.v7_artifacts.slice(0, 80) : undefined,
-            v7_workflow_runs: Array.isArray(existingProfile?.v7_workflow_runs) ? existingProfile.v7_workflow_runs.slice(0, 60) : undefined,
-            v7_memory_layers: (existingProfile?.v7_memory_layers && typeof existingProfile.v7_memory_layers === 'object') ? existingProfile.v7_memory_layers : undefined,
-            v7_onboarding: (existingProfile?.v7_onboarding && typeof existingProfile.v7_onboarding === 'object') ? existingProfile.v7_onboarding : undefined,
                 profile: updatedProfile
             },
             200

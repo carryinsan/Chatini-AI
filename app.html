@@ -1052,6 +1052,7 @@ main > header {
 </style>
 
     <script type="module" src="./lib/arix-v5-engine.js"></script>
+    <script type="module" src="./lib/arix-ppt-studio.js"></script>
 </head>
 <body class="bg-gray-50 text-gray-800 font-sans h-[100dvh] w-full flex flex-col overflow-hidden selection:bg-theme-200 relative">
 
@@ -4297,6 +4298,9 @@ async function generatePdf() {
 }
 
 async function downloadPPTX(artifactId) {
+    if (window.ArixPPTStudio && typeof window.ArixPPTStudio.exportFailsafePPTX === 'function') {
+        return window.ArixPPTStudio.exportFailsafePPTX(artifactId);
+    }
     showToast("Building .PPTX File...");
     try {
         const raw = window.ARTIFACT_STORE[artifactId];
@@ -4356,7 +4360,12 @@ function openCanvas(artifactId, title, type = 'document') {
         try {
             const parsed = JSON.parse(rawData);
             const v = validateArtifactSchema('presentation', parsed);
-            els.canvasContent.innerHTML = v.ok ? renderPresentationPreview(parsed) : renderArtifactErrorCard('presentation', v.reason, artifactId);
+            if (v.ok && window.ArixPPTStudio && typeof window.ArixPPTStudio.mountPresentationStudio === 'function') {
+                els.canvasContent.innerHTML = '';
+                window.ArixPPTStudio.mountPresentationStudio(els.canvasContent, artifactId, parsed);
+            } else {
+                els.canvasContent.innerHTML = v.ok ? renderPresentationPreview(parsed) : renderArtifactErrorCard('presentation', v.reason, artifactId);
+            }
         } catch(e) {
             els.canvasContent.innerHTML = renderArtifactErrorCard('presentation', 'Slides JSON could not be parsed cleanly.', artifactId);
         }
@@ -7007,6 +7016,21 @@ async function handleSend() {
         if (window.ArixMemoryVault && typeof window.ArixMemoryVault.captureInstantCues === 'function') {
             window.ArixMemoryVault.captureInstantCues(text);
         }
+        if (window.ArixV8Core && typeof window.ArixV8Core.extractInstantPersonalFacts === 'function') {
+            try {
+                const liveProf = (typeof getUserProfile === 'function') ? getUserProfile() : (window.userProfile || {});
+                const extRes = window.ArixV8Core.extractInstantPersonalFacts(liveProf, text);
+                if (extRes && Array.isArray(extRes.captured) && extRes.captured.length) {
+                    if (typeof saveProfileSafe === 'function') saveProfileSafe(extRes.profile);
+                    else if (typeof persistProfile === 'function') persistProfile(extRes.profile);
+                    if (typeof showMemoryCapturedToast === 'function') {
+                        showMemoryCapturedToast(extRes.captured[0], extRes.profile);
+                    } else if (typeof showToast === 'function') {
+                        showToast('Remembered: ' + extRes.captured[0].text);
+                    }
+                }
+            } catch (memErr) { console.warn('[ArixV8Memory] instant capture skipped:', memErr); }
+        }
         if (msgCountForMemory === 2 || msgCountForMemory % 3 === 0) {
             updateMemoryAsync();
         }
@@ -7120,7 +7144,12 @@ async function handleSend() {
             const res = await fetch('/api/presentation', { 
                 method: 'POST', 
                 headers: { 'Content-Type': 'application/json' }, 
-                body: JSON.stringify({ topic: text, context: extContext }) 
+                body: JSON.stringify({
+                    topic: text,
+                    context: extContext,
+                    slideCount: window.__arixPptSlideCount || undefined,
+                    themeId: window.__arixPptThemeId || undefined
+                }) 
             });
             
             const reader = res.body.getReader(); 
@@ -14087,6 +14116,38 @@ window.downloadWorkspaceZip = async function() {
         bootWhenReady(0);
     }
 })();
+</script>
+<script>
+function showMemoryCapturedToast(item, profileRef) {
+    if (!item || !item.text) return;
+    try {
+        const old = document.getElementById('arix-v8-mem-toast');
+        if (old) old.remove();
+        const bar = document.createElement('div');
+        bar.id = 'arix-v8-mem-toast';
+        bar.style.cssText = 'position:fixed;bottom:84px;right:20px;z-index:9998;display:flex;align-items:center;gap:10px;background:#0f172a;color:#f8fafc;border:1px solid rgba(56,189,248,0.4);padding:8px 14px;border-radius:12px;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,0.35);max-width:380px;';
+        const txt = document.createElement('span');
+        txt.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        txt.textContent = 'Remembered: ' + item.text;
+        const undo = document.createElement('button');
+        undo.type = 'button';
+        undo.textContent = 'Undo';
+        undo.style.cssText = 'background:#1e293b;color:#38bdf8;border:1px solid rgba(56,189,248,0.4);border-radius:6px;padding:3px 8px;font-size:11px;font-weight:700;cursor:pointer;flex-shrink:0;';
+        undo.onclick = function() {
+            if (window.ArixV8Core && typeof window.ArixV8Core.removePersonalVaultItem === 'function') {
+                const updated = window.ArixV8Core.removePersonalVaultItem(profileRef || (typeof getUserProfile === 'function' ? getUserProfile() : {}), item.bucket, item.field || item.id);
+                if (typeof saveProfileSafe === 'function') saveProfileSafe(updated);
+                else if (typeof persistProfile === 'function') persistProfile(updated);
+            }
+            bar.remove();
+            if (typeof showToast === 'function') showToast('Removed from personal memory');
+        };
+        bar.appendChild(txt);
+        bar.appendChild(undo);
+        document.body.appendChild(bar);
+        setTimeout(() => { if (bar.parentNode) bar.remove(); }, 6000);
+    } catch {}
+}
 </script>
 </body>
 </html>

@@ -17,7 +17,7 @@ import {
 } from '../lib/arix-shield/gateway-guard.js';
 import { scrubSecretsFromText } from '../lib/arix-shield/secret-vault.js';
 
-const NODE_ROUTES = new Set(['agent', 'analytics', 'events', 'permissions', 'usertracker', '3d-assets']);
+const NODE_ROUTES = new Set(['agent', 'analytics', 'events', 'permissions', 'usertracker', '3d-assets', 'pptx-export']);
 const EXPRESS_ROUTES = new Set(['business', 'businesspro']);
 const PROXY_ROUTES = new Map([
   ['/api/reality', 'https://nvkjdsbvjmdsbvjmsd-iota.vercel.app/api/reality'],
@@ -45,6 +45,8 @@ const MODULES = {
   'otp': () => import('../.nexus/api/otp.js'),
   'paid': () => import('../.nexus/api/paid.js'),
   'podcast': () => import('../.nexus/api/podcast.js'),
+  'image-search': () => import('../.nexus/api/image-search.js'),
+  'pptx-export': () => import('../.nexus/api/pptx-export.js'),
   'presentation': () => import('../.nexus/api/presentation.js'),
   'project': () => import('../.nexus/api/project.js'),
   'research': () => import('../.nexus/api/research.js'),
