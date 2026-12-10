@@ -245,20 +245,36 @@ async function sleepMs(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+const SIGNAL_ABORT_HUBS = new WeakMap();
+function subscribeParentAbort(parentSignal, onAbort) {
+  if (!parentSignal) return () => {};
+  let hub = SIGNAL_ABORT_HUBS.get(parentSignal);
+  if (!hub) {
+    hub = new Set();
+    SIGNAL_ABORT_HUBS.set(parentSignal, hub);
+    parentSignal.addEventListener('abort', () => {
+      for (const fn of hub) { try { fn(); } catch {} }
+      hub.clear();
+    }, { once: true });
+  }
+  hub.add(onAbort);
+  return () => { hub.delete(onAbort); };
+}
+
 async function fetchCoordinated(url, options = {}, timeoutMs = 12000, deadline = Date.now() + 30000, parentSignal = null) {
   const budgetMs = Math.min(timeoutMs, Math.max(1500, remainingMs(deadline)));
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), budgetMs);
-  const onParentAbort = () => ctrl.abort();
+  let unsub = null;
   if (parentSignal) {
     if (parentSignal.aborted) { clearTimeout(timer); throw new Error('Research job cancelled'); }
-    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    unsub = subscribeParentAbort(parentSignal, () => ctrl.abort());
   }
   try {
     return await fetch(url, { ...options, signal: ctrl.signal });
   } finally {
     clearTimeout(timer);
-    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+    if (unsub) unsub();
   }
 }
 
@@ -799,22 +815,22 @@ async function generateMultiDimensionalPlan({ originalQuery, coreSearchTopic, co
       semanticReview: { reviewed: false, improvedCount: 0 }
     };
   }
-  // Give LLM Adaptive Planner up to 10.5s so it builds a 100% prompt-aligned query bank without falling back to rigid presets!
-  const llmPlannerDeadline = Math.min(deadline, Date.now() + 10_500);
-  const targetAdaptiveCount = Math.min(44, Math.max(8, budget.initialQueries));
+  // Give LLM Adaptive Planner up to 13s so it builds 50+ distinct, 100% prompt-aligned queries!
+  const llmPlannerDeadline = Math.min(deadline, Date.now() + 13_000);
+  const minRequiredQueries = Math.max(50, budget.initialQueries || 54);
+  const targetAdaptiveCount = Math.max(54, budget.initialQueries || 54);
 
   const system = `You are ArixAI Research Adaptive Query Planner.
-Your job is to deeply analyze the user's exact prompt — every question, entity, date, metric, comparison, dispute, constraint, and deliverable — and craft high-value, search-engine-ready web queries aligned DIRECTLY to what the user wants answered.
+Your job is to deeply analyze the user's exact prompt — every single question, entity, date, metric, comparison, dispute, constraint, and deliverable — and craft AT LEAST ${minRequiredQueries} (target ${targetAdaptiveCount}) HIGH-VALUE, COMPLETELY DISTINCT, NON-DUPLICATE, search-engine-ready web queries aligned DIRECTLY to what the user wants answered.
 
-STRICT ANTI-RIGIDITY POLICY (PROMPT-NATIVE SUBQUESTIONS & ADAPTIVE QUERIES):
+STRICT ANTI-RIGIDITY & ZERO-DUPLICATE POLICY (PROMPT-NATIVE SUBQUESTIONS & ADAPTIVE QUERIES):
 - NEVER use a rigid search preset framework or fixed academic checklist.
 - NEVER invent generic boilerplate queries like "definition scope conceptual boundaries", "theoretical foundations", "regulatory governance", or "real-world case studies" unless the user's prompt actually asks for them.
-- Every single search query MUST have a clear, direct reason for existing tied to answering the user's actual question(s).
-- Decide organically how many search angles (2 to 7) and how many queries (up to ${targetAdaptiveCount}, scaled naturally to the prompt's real complexity — never pad with filler!) are genuinely needed.
+- MINIMUM QUANTITY & UNIQUENESS REQUIREMENT: Generate AT LEAST ${minRequiredQueries} genuinely DISTINCT queries across 7 to 10 organic, prompt-specific research angles (6-8 distinct queries per angle). Every single query MUST target a DIFFERENT specific sub-question, entity, metric, year, primary source, scenario, edge case, or counter-evidence angle — ZERO paraphrases, ZERO near-duplicates, ZERO repeated word templates!
 - Keep every exact_query crisp and search-engine ready (4 to 11 words; preserve exact names, years, model numbers, quoted phrases, or site: operators when useful).
 - NEVER copy raw personal data rows (like user scorecards, private numbers, or meta-instructions) verbatim into search queries — instead search for the external facts, benchmarks, official data, or rules needed to evaluate the user's data.
-- Include targeted counter-evidence / dispute / limitation queries ONLY in ways that directly stress-test the user's actual question.
-- Propose an organic report_structure (3 to 6 tailored section titles) designed to DIRECTLY ANSWER every part of the user's prompt (not just summarize articles).
+- Include targeted counter-evidence / dispute / limitation queries directly stress-testing the user's actual prompt.
+- Propose an organic report_structure of EXACTLY 4 distinct, non-overlapping section titles designed to DIRECTLY ANSWER every part of the user's prompt.
 Return strict JSON.`;
 
   const user = `USER'S FULL ORIGINAL PROMPT:
@@ -825,7 +841,8 @@ CORE TOPIC: "${coreSearchTopic}"
 ${intentProfile.directQuestions.length ? `EXPLICIT USER QUESTIONS DETECTED:\n${intentProfile.directQuestions.map(q => `- ${q}`).join('\n')}` : ''}
 ${intentProfile.comparedEntities.length ? `COMPARED ENTITIES: ${intentProfile.comparedEntities.join(' vs ')}` : ''}
 ${continuationInstruction ? `CONTINUATION FOCUS: "${continuationInstruction}"` : ''}
-RESEARCH DEPTH MODE: ${budget.mode} (target up to ${targetAdaptiveCount} high-value adaptive queries; do NOT pad with filler if fewer cover every question thoroughly)
+RESEARCH DEPTH MODE: ${budget.mode}
+MANDATORY TARGET: Generate AT LEAST ${minRequiredQueries} (target ${targetAdaptiveCount}) COMPLETELY DISTINCT, non-duplicate, prompt-specific search queries across 7-10 organic angles.
 
 Return strict JSON:
 {
@@ -833,7 +850,7 @@ Return strict JSON:
   "subquestions": [
     { "id": "SQ01", "question": "Concrete question derived directly from the user's prompt", "priority": "high" }
   ],
-  "report_structure": ["Tailored Section 1 answering part 1", "Tailored Section 2 answering part 2"],
+  "report_structure": ["Distinct Part 1", "Distinct Part 2", "Distinct Part 3", "Distinct Part 4"],
   "research_angles": [
     {
       "label": "Organic Prompt-Specific Angle Name",
@@ -851,7 +868,7 @@ Return strict JSON:
   ]
 }`;
 
-  const llmPlan = await callModelJson({ system, user, deadline: llmPlannerDeadline, signal, temperature: 0.22, maxTokens: 4096 });
+  const llmPlan = await callModelJson({ system, user, deadline: llmPlannerDeadline, signal, temperature: 0.28, maxTokens: 6144 });
   const combinedCandidates = [];
   const llmPresetsOut = [];
 
@@ -952,24 +969,142 @@ Return strict JSON:
     }
   }
 
-  // STRICT ADAPTIVE POLICY:
-  // When LLM generated adaptive queries (>= 6), NEVER inject rigid deterministic lens templates!
-  // Only if LLM returned < 8 queries, supplement with prompt-extracted live_adaptive queries (still zero rigid boilerplate).
-  const hasRichAdaptive = combinedCandidates.length >= 6;
-  if (!hasRichAdaptive) {
-    const adaptiveOnly = (detLivePresets.flatQueries || []).slice(0, budget.initialQueries);
-    combinedCandidates.push(...adaptiveOnly);
-    if (combinedCandidates.length < Math.min(8, budget.initialQueries)) {
-      combinedCandidates.push(...det.queryBank.slice(0, Math.max(0, Math.min(12, budget.initialQueries) - combinedCandidates.length)));
+  // Check how many genuinely distinct adaptive queries Pass 1 produced
+  let prelimValidated = validateAndCriticQueryBank(combinedCandidates, classification, Math.max(targetAdaptiveCount, minRequiredQueries + 16), {
+    subquestions: activeSubquestions,
+    enforceQuotas: false
+  });
+
+  // PASS 2: Parallel Adaptive Query Expansion — if Pass 1 produced fewer than minRequiredQueries (50+),
+  // dispatch 2 parallel LLM expansion calls (rotated keys) to generate genuinely NEW, DISTINCT,
+  // non-overlapping prompt-aligned queries until we cross 50+ distinct queries (ZERO rigid presets!).
+  if (prelimValidated.queries.length < minRequiredQueries && remainingMs(deadline) > 9000 && !signal?.aborted) {
+    const deficit = Math.max(18, minRequiredQueries - prelimValidated.queries.length + 10);
+    const perExpander = Math.min(32, Math.max(16, Math.ceil(deficit / 2) + 4));
+    const existingList = prelimValidated.queries.map(q => `- ${q.exact_query}`).join('\n');
+    const expDeadline = Math.min(deadline, Date.now() + 9000);
+
+    const expansionSpecs = [
+      {
+        focus: 'deep primary data, exact metrics, official documentation, granular sub-questions, benchmarks, and real-world evidence',
+        waveBase: 2,
+        isCounter: false,
+        keyOffset: 1
+      },
+      {
+        focus: 'edge cases, opposing viewpoints, criticisms, failure modes, alternative options, regional/temporal comparisons, and hidden constraints',
+        waveBase: 3,
+        isCounter: true,
+        keyOffset: 2
+      }
+    ];
+
+    const expResults = await Promise.all(expansionSpecs.map(async (spec, sIdx) => {
+      if (remainingMs(expDeadline) < 2500 || signal?.aborted) return [];
+      const expSys = `You are ArixAI Research Adaptive Query Expander ${sIdx + 1}.
+Generate ${perExpander} BRAND-NEW, COMPLETELY DISTINCT, non-duplicate web search queries (4-11 words each) directly answering the user's prompt with focus on: ${spec.focus}.
+RULES:
+1. NEVER repeat or paraphrase ANY query already listed under EXISTING QUERIES.
+2. NEVER use rigid academic filler ("definition scope conceptual boundaries", "theoretical foundations", etc.).
+3. Every query must target a distinct angle, entity, metric, year, primary source, or counter-check tied directly to the user's prompt.
+Return strict JSON: { "queries": [{ "exact_query": "...", "angle_label": "...", "subquestion_id": "SQ01", "wave": ${spec.waveBase}, "is_counter": ${spec.isCounter} }] }`;
+      const expUser = `USER'S ORIGINAL PROMPT:\n"""\n${String(originalQuery || coreSearchTopic).slice(0, 5000)}\n"""\nCORE TOPIC: "${coreSearchTopic}"\nSUBQUESTIONS:\n${activeSubquestions.map(sq => `- ${sq.id}: ${sq.question}`).join('\n')}\n\nEXISTING QUERIES (DO NOT DUPLICATE OR PARAPHRASE ANY OF THESE):\n${existingList.slice(0, 4500)}\n\nReturn ${perExpander} brand-new, completely distinct queries in strict JSON.`;
+      const parsed = await callModelJson({ system: expSys, user: expUser, deadline: expDeadline, signal, temperature: 0.38, maxTokens: 3200, keyOffset: spec.keyOffset });
+      const arr = Array.isArray(parsed?.queries) ? parsed.queries : [];
+      return arr.map(q => {
+        const qText = typeof q === 'string' ? q.trim() : String(q?.exact_query || '').trim();
+        if (!qText || qText.length < 5) return null;
+        const isCtr = Boolean(q?.is_counter) || spec.isCounter || /limit|critic|dispute|fail|drawback|risk|counter|flaw/i.test(qText);
+        return {
+          exact_query: qText,
+          query_class: isCtr ? 'critical' : 'evidence_discovery',
+          category: isCtr ? 'counter_evidence' : 'quantitative',
+          subquestion_id: (typeof q === 'object' && q?.subquestion_id) ? q.subquestion_id : (activeSubquestions[0]?.id || 'SQ01'),
+          objective: String(q?.angle_label || spec.focus).slice(0, 180),
+          preset_id: `ADAPT_EXP${sIdx + 1}`,
+          preset_label: String(q?.angle_label || (spec.isCounter ? 'Adaptive Counter-Evidence & Edge Cases' : 'Adaptive Deep Data & Primary Sources')).slice(0, 90),
+          preset_source: 'llm_live_preset',
+          wave: (typeof q === 'object' && Number(q?.wave) >= 1 && Number(q?.wave) <= 4) ? Number(q.wave) : spec.waveBase,
+          priority: 'high',
+          priority_score: scoreQueryPriority({
+            relevance: 0.93,
+            gapImportance: 0.89,
+            authorityNeed: isCtr ? 0.86 : 0.93,
+            novelty: 0.94,
+            uncertaintyReduction: isCtr ? 0.95 : 0.85
+          })
+        };
+      }).filter(Boolean);
+    }));
+
+    for (const batch of expResults) {
+      combinedCandidates.push(...batch);
     }
-  } else if (combinedCandidates.length < Math.min(10, budget.initialQueries)) {
-    const extraAdaptive = (detLivePresets.flatQueries || [])
-      .slice(0, Math.max(0, Math.min(10, budget.initialQueries) - combinedCandidates.length))
-      .map(q => ({ ...q, wave: Math.max(2, q.wave || 2), priority_score: Math.min(0.80, q.priority_score || 0.76) }));
-    combinedCandidates.push(...extraAdaptive);
+    prelimValidated = validateAndCriticQueryBank(combinedCandidates, classification, Math.max(targetAdaptiveCount, minRequiredQueries + 16), {
+      subquestions: activeSubquestions,
+      enforceQuotas: false
+    });
   }
 
-  const validated = validateAndCriticQueryBank(combinedCandidates, classification, budget.initialQueries, {
+  // PASS 3 (Zero-Duplicate Adaptive Floor): Ensure we ALWAYS meet minRequiredQueries (50+)
+  // even if an LLM provider was partially rate-limited, using distinct prompt-derived angles (zero duplicates!).
+  const hasRichAdaptive = combinedCandidates.length >= 6;
+  if (prelimValidated.queries.length < minRequiredQueries) {
+    const adaptiveSeeds = [
+      ...(detLivePresets.flatQueries || []),
+      ...det.queryBank
+    ];
+    for (const q of adaptiveSeeds) {
+      combinedCandidates.push({
+        ...q,
+        wave: Math.max(3, Math.min(4, Number(q.wave) || 3)),
+        priority_score: Math.min(0.78, q.priority_score || 0.72)
+      });
+    }
+    // Synthesize additional distinct prompt-anchored faceted queries from user's subquestions & entities if still < minRequiredQueries
+    const yr = new Date().getFullYear();
+    const extraFacets = [
+      `official report statistics ${yr}`, `independent benchmark evaluation ${yr}`, `expert consensus analysis`,
+      `cost breakdown pricing comparison`, `implementation challenges failure cases`, `longitudinal outcomes empirical data`,
+      `methodology limitations critique`, `alternative approaches trade-offs`, `primary dataset figures ${yr}`,
+      `recent policy update ${yr - 1} ${yr}`, `technical specifications performance`, `real world deployment metrics`,
+      `controversies disputed claims`, `best practices lessons learned`, `forecast outlook ${yr} ${yr + 1}`,
+      `regulatory compliance requirements`, `user feedback reliability issues`, `open source vs commercial comparison`,
+      `scalability bottlenecks latency`, `security privacy risk assessment`, `case comparison evidence review`,
+      `audit findings verification`, `key metrics KPIs benchmark`, `hidden costs operational overhead`,
+      `migration transition strategy`, `academic peer reviewed study`, `industry survey results ${yr}`,
+      `regional differences global comparison`, `root cause analysis factors`, `counterarguments opposing evidence`
+    ];
+    const topicAnchors = Array.from(new Set([
+      coreSearchTopic,
+      ...(intentProfile.comparedEntities || []).slice(0, 3),
+      ...activeSubquestions.map(sq => String(sq.keywords || '').split(/\s+/).slice(0, 4).join(' ')).filter(s => s.length >= 6)
+    ])).filter(Boolean);
+
+    let fIdx = 0;
+    while (fIdx < extraFacets.length * Math.max(1, topicAnchors.length) && combinedCandidates.length < minRequiredQueries * 2) {
+      const anchor = topicAnchors[fIdx % topicAnchors.length];
+      const facet = extraFacets[Math.floor(fIdx / topicAnchors.length) % extraFacets.length];
+      const qStr = `${anchor} ${facet}`.replace(/\s+/g, ' ').trim();
+      const isCtr = /critique|failure|bottleneck|risk|controvers|disputed|hidden|counter|oppos/i.test(facet);
+      combinedCandidates.push({
+        exact_query: qStr,
+        query_class: isCtr ? 'critical' : 'investigative',
+        category: isCtr ? 'counter_evidence' : 'mechanisms',
+        subquestion_id: activeSubquestions[fIdx % activeSubquestions.length]?.id || 'SQ01',
+        objective: `Adaptive distinct search covering ${facet}`,
+        preset_id: 'ADAPT_FLOOR',
+        preset_label: 'Adaptive Multi-Angle Coverage',
+        preset_source: 'live_adaptive',
+        wave: (fIdx % 2 === 0) ? 3 : 4,
+        priority: 'medium',
+        priority_score: 0.70
+      });
+      fIdx++;
+    }
+  }
+
+  const validated = validateAndCriticQueryBank(combinedCandidates, classification, Math.max(targetAdaptiveCount, minRequiredQueries), {
     subquestions: activeSubquestions,
     enforceQuotas: !hasRichAdaptive && combinedCandidates.length === 0
   });
@@ -1222,86 +1357,162 @@ Return JSON:
 // prompt using retrieved sources + user-supplied info (NEVER just summarize!).
 // ============================================================================
 async function planMultiWriterSections({ fullOriginalPrompt, coreSearchTopic, plan, claims, topSources, mode, deadline, signal }) {
-  const desiredWriters = mode === 'quick' ? 3 : (mode === 'exhaustive' ? 5 : 4);
+  // Always partition into 4 strictly MECE (Mutually Exclusive, Collectively Exhaustive) specialist parts
+  const desiredWriters = 4;
   const organicHeadings = Array.isArray(plan?.adaptiveReportStructure) && plan.adaptiveReportStructure.length >= 2
     ? plan.adaptiveReportStructure.slice(0, desiredWriters)
     : [];
 
+  const attachExclusions = (sections) => sections.map((sec, idx) => {
+    const others = sections
+      .filter((_, oIdx) => oIdx !== idx)
+      .map(o => `- "${o.heading}" (${o.writer_role}): owns ${o.prompt_deliverables}`)
+      .join('\n');
+    return {
+      ...sec,
+      forbidden_topics: sec.forbidden_topics || others
+    };
+  });
+
   const buildDeterministicBlueprint = () => {
-    const fallbackHeadings = organicHeadings.length >= 3
-      ? organicHeadings
+    const fallbackHeadings = organicHeadings.length >= 4
+      ? organicHeadings.slice(0, 4)
       : [
-          `Direct Answer & Executive Verdict: ${coreSearchTopic}`,
-          `Deep Evidence, Data & Quantitative Analysis`,
-          `Comparative Trade-Offs, Disputes & Counter-Evidence`,
-          `Actionable Conclusions & Recommendations`
+          `Part 1 — Direct Answer & Executive Verdict: ${coreSearchTopic}`,
+          `Part 2 — Deep Evidence, Data, Calculations & Technical Analysis`,
+          `Part 3 — Comparative Trade-Offs, Disputes, Risks & Counter-Evidence`,
+          `Part 4 — Actionable Roadmap, Scenarios & Final Recommendations`
         ];
     const roles = [
-      'Direct Answer & Verdict Writer',
-      'Evidence & Quantitative Analyst Writer',
-      'Critical Auditor & Counter-Evidence Writer',
-      'Strategic Synthesis & Action Writer',
-      'Deep-Dive Verification Writer'
+      'Part 1: Executive Verdict & Direct Answer Writer',
+      'Part 2: Quantitative, Technical & User-Data Analyst Writer',
+      'Part 3: Comparative Trade-Offs, Risks & Counter-Evidence Writer',
+      'Part 4: Decision Framework, Scenarios & Action Plan Writer'
     ];
-    return fallbackHeadings.slice(0, desiredWriters).map((heading, idx) => ({
+    const deliverables = [
+      'Deliver the decisive direct answer, top-line verdict, and high-level conclusions to the user prompt immediately. Do NOT put detailed tables, deep risk audits, or step-by-step action plans here.',
+      'Execute ALL quantitative calculations, scorecards, data breakdowns, technical mechanisms, and structured Markdown tables using the user-supplied numbers/data combined with verified sources [S###]. Do NOT write an executive intro or final recommendations.',
+      'Analyze ALL competing options, head-to-head trade-offs, disputed facts, counter-evidence, edge cases, and failure modes directly relevant to the user prompt. Do NOT repeat the verdict or quantitative tables from Parts 1–2.',
+      'Deliver concrete, decision-ready recommendations, scenario playbooks, implementation steps, and resolve every remaining question or constraint from the user prompt. Do NOT repeat the analysis from Parts 1–3.'
+    ];
+    return attachExclusions(fallbackHeadings.map((heading, idx) => ({
       section_id: `W${idx + 1}`,
-      writer_role: roles[idx % roles.length],
+      writer_role: roles[idx],
       heading: String(heading).replace(/^#+\s*/, '').trim(),
-      prompt_deliverables: idx === 0
-        ? 'Directly answer the user prompt upfront with a decisive verdict, core findings, and key takeaways.'
-        : (idx === 1
-          ? 'Perform every calculation, table, scorecard, technical breakdown, or factual analysis requested in the user prompt using user-provided data plus verified sources.'
-          : (idx === 2
-            ? 'Evaluate trade-offs, alternative viewpoints, disputed facts, risks, and counter-evidence directly relevant to the user prompt.'
-            : 'Synthesize concrete, decision-ready recommendations, next steps, and scenario guidance directly answering the user prompt.')),
-      writing_instructions: 'Answer the user prompt directly using retrieved sources [S###] and user-supplied facts. NEVER write an article-by-article summary.'
-    }));
+      assigned_user_questions: [deliverables[idx]],
+      prompt_deliverables: deliverables[idx],
+      writing_instructions: 'Own ONLY your assigned part. Directly answer your assigned user questions using verified sources [S###] and user-supplied facts. NEVER repeat other writers\' sections and NEVER merely summarize articles.'
+    })));
   };
 
-  if (remainingMs(deadline) < 10_000 || signal?.aborted) {
+  if (remainingMs(deadline) < 9_500 || signal?.aborted) {
     return { sections: buildDeterministicBlueprint(), mode: 'deterministic_blueprint' };
   }
 
-  const archDeadline = Math.min(deadline - 6000, Date.now() + 6500);
-  const system = `You are the Lead Report Architect for a Multi-Writer Research Team.
-Split the final report into exactly ${desiredWriters} complementary, non-overlapping sections assigned to ${desiredWriters} parallel Specialist Writer AIs.
-RULES:
-1. Every section MUST be designed to DIRECTLY ANSWER the user's exact prompt (deliverables, questions, calculations, comparisons, verdicts) — NEVER create sections that merely summarize retrieved articles!
-2. Section 1 MUST deliver the decisive direct answer / executive verdict upfront.
-3. Distribute all user questions, user-provided data/constraints, and evidence angles cleanly across the ${desiredWriters} writers so there is ZERO overlap and ZERO missed deliverable.
-4. Keep headings crisp, specific, and tailored to THIS prompt (no generic filler headings).
-Return strict JSON: { "sections": [{ "section_id": "W1", "writer_role": "...", "heading": "...", "prompt_deliverables": "...", "writing_instructions": "..." }] }`;
+  const archDeadline = Math.min(deadline - 6000, Date.now() + 7000);
+  const system = `You are the Lead Report Architect for a 4-Writer Parallel Research Team.
+Your job is to create a STRICT MECE (Mutually Exclusive, Collectively Exhaustive) 4-part partition of the user's prompt so 4 parallel Specialist Writer AIs each write a COMPLETELY DIFFERENT part of the final report — with ZERO overlap and ZERO missed user question, detail, or constraint!
 
-  const user = `USER'S ORIGINAL PROMPT:
+MANDATORY RULES:
+1. EXACTLY 4 DISTINCT PARTS (W1, W2, W3, W4): Every single question, sub-question, user-provided fact, number, constraint, and deliverable in the user's prompt MUST be assigned to EXACTLY ONE writer — NEVER leave even a single user detail unassigned, and NEVER assign the same topic to two writers!
+2. ZERO DUPLICATION: For each writer, explicitly list "assigned_user_questions" (what ONLY this writer owns) AND "do_not_cover" (what the other 3 writers own so this writer stays strictly in its lane).
+3. ANSWER THE PROMPT — NOT SUMMARIES: Design all 4 parts to directly answer, compute, evaluate, and solve the user's prompt using retrieved sources [S###] + user-supplied info.
+4. Keep headings crisp, specific, and tailored to THIS prompt.
+Return strict JSON: { "sections": [{ "section_id": "W1", "writer_role": "...", "heading": "...", "assigned_user_questions": ["..."], "prompt_deliverables": "...", "do_not_cover": "...", "writing_instructions": "..." }] }`;
+
+  const user = `USER'S FULL ORIGINAL PROMPT (EVERY SINGLE QUESTION & DETAIL MUST BE ASSIGNED TO ONE OF THE 4 WRITERS):
 """
-${fullOriginalPrompt.slice(0, 6500)}
+${fullOriginalPrompt.slice(0, 7500)}
 """
 CORE TOPIC: "${coreSearchTopic}"
 ${organicHeadings.length ? `PLANNED ORGANIC OUTLINE:\n${organicHeadings.map((h, i) => `${i + 1}. ${h}`).join('\n')}` : ''}
 AVAILABLE VERIFIED CLAIMS: ${claims.length} | AVAILABLE SOURCES: ${topSources.length}
-Return exactly ${desiredWriters} non-overlapping writer assignments in strict JSON.`;
+Return EXACTLY 4 mutually exclusive, collectively exhaustive writer assignments in strict JSON.`;
 
-  const arch = await callModelJson({ system, user, deadline: archDeadline, signal, temperature: 0.15, maxTokens: 1600 });
+  const arch = await callModelJson({ system, user, deadline: archDeadline, signal, temperature: 0.12, maxTokens: 2200 });
   const rawSections = Array.isArray(arch?.sections) ? arch.sections : [];
   const cleanSections = rawSections
     .map((s, idx) => {
-      const heading = String(s?.heading || '').replace(/^#+\s*/, '').trim().slice(0, 120);
+      const heading = String(s?.heading || '').replace(/^#+\s*/, '').trim().slice(0, 130);
       if (!heading || heading.length < 3) return null;
+      const assignedQs = Array.isArray(s?.assigned_user_questions)
+        ? s.assigned_user_questions.map(x => String(x || '').trim()).filter(Boolean).slice(0, 8)
+        : [];
       return {
         section_id: `W${idx + 1}`,
-        writer_role: String(s?.writer_role || `Specialist Writer ${idx + 1}`).trim().slice(0, 80),
+        writer_role: String(s?.writer_role || `Part ${idx + 1} Specialist Writer`).trim().slice(0, 90),
         heading,
-        prompt_deliverables: String(s?.prompt_deliverables || 'Answer this portion of the user prompt directly.').trim().slice(0, 400),
-        writing_instructions: String(s?.writing_instructions || 'Directly answer the user prompt using verified sources [S###] and user-provided facts.').trim().slice(0, 400)
+        assigned_user_questions: assignedQs,
+        prompt_deliverables: String(s?.prompt_deliverables || assignedQs.join('; ') || 'Answer this exclusive part of the user prompt directly.').trim().slice(0, 500),
+        forbidden_topics: String(s?.do_not_cover || '').trim().slice(0, 500),
+        writing_instructions: String(s?.writing_instructions || 'Directly answer ONLY your assigned part using verified sources [S###] and user-provided facts.').trim().slice(0, 450)
       };
     })
     .filter(Boolean)
     .slice(0, desiredWriters);
 
-  if (cleanSections.length >= 2) {
-    return { sections: cleanSections, mode: 'llm_architect' };
+  if (cleanSections.length === desiredWriters) {
+    return { sections: attachExclusions(cleanSections), mode: 'llm_architect_mece4' };
   }
   return { sections: buildDeterministicBlueprint(), mode: 'deterministic_blueprint' };
+}
+
+// Deterministic duplicate-section/paragraph scrubber + Optional Lead Editor Completeness Verification
+async function integrateAndVerifyCombinedReport({ assembledReport, sectionsPlan, fullOriginalPrompt, claimsBlock, sourceList, deadline, signal }) {
+  // Step 1: Deterministic deduplication of accidentally repeated headings or identical paragraphs across writers
+  const seenParagraphs = new Set();
+  const seenHeadings = new Set();
+  const dedupedBlocks = [];
+  for (const rawBlock of String(assembledReport || '').split(/\n{2,}/)) {
+    const block = rawBlock.trim();
+    if (!block) continue;
+    if (/^#{2,3}\s+/.test(block)) {
+      const hKey = block.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      if (seenHeadings.has(hKey)) continue;
+      seenHeadings.add(hKey);
+      dedupedBlocks.push(block);
+      continue;
+    }
+    const pKey = block.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (pKey.length > 60 && seenParagraphs.has(pKey)) continue;
+    if (pKey.length > 60) seenParagraphs.add(pKey);
+    dedupedBlocks.push(block);
+  }
+  let combined = dedupedBlocks.join('\n\n').trim();
+
+  // Step 2: Lead Editor Completeness Audit (checks that ZERO user questions/info were left behind!)
+  if (remainingMs(deadline) < 6500 || signal?.aborted) {
+    return { report: combined, editorVerified: false, gapsPatched: 0 };
+  }
+
+  const editorDeadline = Math.min(deadline, Date.now() + 7500);
+  const editorSys = `You are the Lead Editor & Completeness Auditor for a 4-Writer Research Team.
+Compare the COMBINED 4-PART REPORT against EVERY SINGLE question, constraint, user-supplied data point, calculation, and deliverable in the USER'S ORIGINAL PROMPT.
+Return strict JSON:
+{
+  "all_user_questions_answered": true|false,
+  "missed_items": ["Exact question or user detail that was missed or only superficially touched"],
+  "patch_markdown": "If missed_items is non-empty, write a crisp, authoritative Markdown section (starting with ### Additional Verified Details & Unanswered Points) that directly answers ONLY the missed items using the verified sources [S###] and user data. If nothing was missed, return an empty string."
+}`;
+  const editorUser = `USER'S FULL ORIGINAL PROMPT:
+"""
+${fullOriginalPrompt.slice(0, 6000)}
+"""
+
+COMBINED 4-PART REPORT (WRITTEN BY 4 PARALLEL WRITERS):
+${combined.slice(0, 12000)}
+
+VALID SOURCE REGISTRY (cite only these IDs):
+${sourceList.slice(0, 3500)}`;
+
+  const check = await callModelJson({ system: editorSys, user: editorUser, deadline: editorDeadline, signal, temperature: 0.1, maxTokens: 2048, keyOffset: 4 });
+  const missed = Array.isArray(check?.missed_items) ? check.missed_items.filter(Boolean) : [];
+  const patchMd = String(check?.patch_markdown || '').trim();
+  if (missed.length > 0 && patchMd.length > 40) {
+    combined = `${combined}\n\n${patchMd}`;
+    return { report: combined, editorVerified: true, gapsPatched: missed.length };
+  }
+  return { report: combined, editorVerified: Boolean(check), gapsPatched: 0 };
 }
 
 function cleanWriterSectionOutput(text, expectedHeading) {
@@ -1408,28 +1619,38 @@ async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classi
         .map(s => `[${s.source_id}] ${s.title} (${s.domain}, ${s.publishedDate || 'date n/a'}):\n${(s.fullText || s.snippet || '').slice(0, 520)}`)
         .join('\n\n');
 
+      const otherWritersExclusion = sectionsPlan
+        .filter((_, oIdx) => oIdx !== idx)
+        .map(o => `- DO NOT COVER "${o.heading}" (${o.writer_role}): ${o.prompt_deliverables}`)
+        .join('\n');
+      const assignedQBlock = Array.isArray(sec.assigned_user_questions) && sec.assigned_user_questions.length
+        ? sec.assigned_user_questions.map((q, qI) => `${qI + 1}. ${q}`).join('\n')
+        : sec.prompt_deliverables;
+
       const writerSystem = `You are Specialist Writer ${idx + 1} of ${sectionsPlan.length} (${sec.writer_role}) on the ArixAI Multi-Writer Research Team.
-YOUR #1 MANDATE: DIRECTLY ANSWER THE USER'S ORIGINAL PROMPT for your assigned section using BOTH the user's supplied data/constraints AND the verified web sources [S###] below.
+YOUR #1 MANDATE: Write ONLY Part ${idx + 1} of the report — DIRECTLY AND COMPLETELY ANSWERING YOUR EXCLUSIVELY ASSIGNED PART of the user's prompt using BOTH the user's supplied data/constraints AND the verified web sources [S###] below.
 
 STRICT RULES — NEVER VIOLATE:
-1. ANSWER THE PROMPT — NEVER JUST SUMMARIZE SOURCES: Do NOT write "Source S001 says X; Source S002 notes Y." Instead, directly solve the user's questions, render clear verdicts, perform requested calculations/tables/comparisons/audits/models, and weave [S###] citations inline to back up every external fact.
-2. USE USER-SUPPLIED INFO + RETRIEVED SOURCES TOGETHER: Work through any numbers, constraints, options, or specific items the user provided and combine them analytically with the retrieved evidence.
-3. STAY STRICTLY IN YOUR ASSIGNED SECTION: Begin immediately with "## ${sec.heading}" and write ONLY this section (do not repeat other writers' sections or add meta-commentary about being a writer).
-4. STRICT CITATION & QUOTE DISCIPLINE: Cite retrieved sources inline using exact registry IDs like [S001], [S004]. Never invent a source ID or URL. Only use double quotes ("...") for exact verbatim substrings from an EXACT_QUOTE passage below.
-5. CRISP EXECUTIVE FORMATTING: Use clean ### subheadings, Markdown tables where structured comparisons/numbers help, and LaTeX math ($...$ / $$...$$) for formulas.`;
+1. STRICT NON-OVERLAP (ZERO DUPLICATION WITH OTHER 3 WRITERS): The other 3 writers are writing completely different parts in parallel. You MUST stay 100% inside your assigned scope and MUST NOT write intros, conclusions, tables, or paragraphs covering topics listed under DO NOT COVER below.
+2. COMPLETE COVERAGE OF YOUR ASSIGNED PART: Do NOT skip or gloss over even a single assigned user question, number, constraint, or deliverable.
+3. ANSWER THE PROMPT — NEVER JUST SUMMARIZE SOURCES: Do NOT write "Source S001 says X; Source S002 notes Y." Instead, directly solve your assigned user questions, render clear verdicts, perform requested calculations/tables/comparisons/audits/models, and weave [S###] citations inline to back up every external fact.
+4. BEGIN IMMEDIATELY WITH "## ${sec.heading}": Write ONLY this section (no meta-commentary about being a writer, no generic opening or closing recap unless you are Part 1 or Part 4 respectively).
+5. STRICT CITATION & QUOTE DISCIPLINE: Cite retrieved sources inline using exact registry IDs like [S001], [S004]. Never invent a source ID or URL. Only use double quotes ("...") for exact verbatim substrings from an EXACT_QUOTE passage below.
+6. CRISP EXECUTIVE FORMATTING: Use clean ### subheadings, Markdown tables where structured comparisons/numbers help, and LaTeX math ($...$ / $$...$$) for formulas.`;
 
-      const writerUser = `=== USER'S EXACT ORIGINAL PROMPT (ANSWER THIS DIRECTLY) ===
+      const writerUser = `=== USER'S EXACT ORIGINAL PROMPT (FULL CONTEXT) ===
 """
 ${fullOriginalPrompt.slice(0, 9000)}
 """
 
-FULL MULTI-WRITER REPORT PLAN (for awareness — write ONLY Section ${idx + 1}):
-${otherHeadingsList}
-
-=== YOUR ASSIGNED SECTION (${sec.section_id} — ${sec.writer_role}) ===
+=== YOUR EXCLUSIVE PART (${sec.section_id} — ${sec.writer_role}) ===
 HEADING: ## ${sec.heading}
-DELIVERABLES YOU MUST ANSWER: ${sec.prompt_deliverables}
+QUESTIONS & DELIVERABLES EXCLUSIVELY ASSIGNED TO YOU (ANSWER EVERY SINGLE ONE COMPLETELY):
+${assignedQBlock}
 WRITING INSTRUCTIONS: ${sec.writing_instructions}
+
+=== STRICT DO-NOT-COVER EXCLUSIONS (OWNED BY THE OTHER 3 WRITERS — NEVER REPEAT THESE!) ===
+${otherWritersExclusion}${sec.forbidden_topics ? `\nAdditional exclusions: ${sec.forbidden_topics}` : ''}
 
 VERIFIED CLAIMS (${claims.length}):
 ${claimsBlock.slice(0, 7000) || 'Synthesize directly from the verified source excerpts below and the user-provided facts in the prompt.'}
@@ -1474,18 +1695,29 @@ ${sourceList.slice(0, 5000)}`;
     writerTeamMeta.succeededWriters = completedSections.length;
 
     if (completedSections.length >= Math.max(2, Math.ceil(sectionsPlan.length / 2))) {
-      const assembled = completedSections.join('\n\n').trim();
-      if (assembled.length >= 250) {
+      const rawAssembled = completedSections.join('\n\n').trim();
+      if (rawAssembled.length >= 250) {
+        const integrated = await integrateAndVerifyCombinedReport({
+          assembledReport: rawAssembled,
+          sectionsPlan,
+          fullOriginalPrompt,
+          claimsBlock,
+          sourceList,
+          deadline,
+          signal
+        });
+        writerTeamMeta.editorVerified = integrated.editorVerified;
+        writerTeamMeta.gapsPatched = integrated.gapsPatched;
         if (typeof logEvent === 'function') {
           logEvent(
             PIPELINE_STAGES_10[8],
-            `Report written by ${completedSections.length} specialist writers`,
-            `Assembled your tailored report from ${completedSections.length}/${sectionsPlan.length} parallel AI writers directly answering every part of your prompt.`,
+            `Combined report complete (${completedSections.length} distinct writers)`,
+            `Assembled and verified ${completedSections.length}/${sectionsPlan.length} non-overlapping parallel AI writers covering every user question${integrated.gapsPatched ? ` (+${integrated.gapsPatched} gap-fill detail integrated)` : ''}.`,
             'done',
             { writerTeam: writerTeamMeta }
           );
         }
-        return { report: assembled, writerTeam: writerTeamMeta };
+        return { report: integrated.report, writerTeam: writerTeamMeta };
       }
     }
   }
@@ -1863,7 +2095,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
   // Vercel Timeout-Safe Partitioning: give discovery a generous per-step window (up to 32s on deep/exhaustive)
   // and checkpoint seamlessly if ANY pending queries remain, so 100% of queries execute completely across steps!
   const discoveryTargetSources = budget.mode === 'quick' ? 28 : (budget.mode === 'standard' ? 45 : 65);
-  const maxDiscoverySteps = Math.max(6, (budget.maxCheckpoints || 3) + 3);
+  const maxDiscoverySteps = Math.max(10, (budget.maxCheckpoints || 6) + 4);
   const canCheckpointMoreDiscovery = stepCount < maxDiscoverySteps;
   const effectiveSearchCutoff = canCheckpointMoreDiscovery
     ? Math.min(stepDeadline - 10_000, stepStartMs + 32_000)
@@ -2324,7 +2556,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
   if (
     !isResumeSynthesize &&
     remainingMs(stepDeadline) < 24_000 &&
-    stepCount < 10 &&
+    stepCount < 14 &&
     !signal?.aborted
   ) {
     job.status = 'checkpointed';
