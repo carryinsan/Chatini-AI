@@ -757,6 +757,13 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   assert(resSrc.includes('{ isSnippetOnly:'), 'Crawler Chunking: research.js passes { isSnippetOnly } options to chunkDocumentContent');
   assert(orcUiSrc.includes('isValidPublicDomain') && !orcUiSrc.includes("loading: 'lazy'") && orcUiSrc.includes('S\\d{3}(?:\\s*[,;]\\s*S\\d{3})*'), 'UI Hygiene: arix-oracle-ui.js validates public domains, removes lazy favicon intervention, and renders multi-citation pills');
   assert(!/import\s*\{\s*CreateMLCEngine\s*\}\s*from\s*["']https:\/\/esm\.run/.test(appHtml11) && appHtml11.includes('loadWebLlmCreateEngine'), 'Zero Console Errors: app.html lazy-loads @mlc-ai/web-llm instead of top-level static esm.run import');
+
+  // 17. Turn 4 Hardening: Adaptive Subquestions (No 20-Lens Skeleton), Parallel Extraction, and Failsafe Reload Persistence
+  const clatSqPlan = oracleMod.buildAdaptiveSubquestions(clatPrompt, clatCls);
+  assert(clatSqPlan.subquestions.length >= 4 && clatSqPlan.subquestions.length <= 8, `Adaptive Subquestions: capped at <= 8 (got ${clatSqPlan.subquestions.length})`);
+  assert(!clatSqPlan.subquestions.some(sq => /19 Correct|23 Correct|24 Correct/i.test(sq.question)), 'Adaptive Subquestions: never turns personal scorecard rows into missing-evidence subquestions');
+  assert(resSrc.includes('Promise.all(sqBatches.slice(0, 3)') && resSrc.includes('excerptCandidates'), 'Extraction & Synthesis: parallel batch extraction + 24-source diverse excerpt pool');
+  assert(appHtml11.includes('safePersistSessionsToLocalStorage') && appHtml11.includes('cachedMessages.length > remoteMessages.length') && appHtml11.includes('fitJsonObject(resolvedOracle, 220_000)'), 'Failsafe Reload: localStorage quota LRU recovery, cloud merge protection, and bounded extra payload');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

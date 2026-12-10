@@ -998,8 +998,8 @@ async function extractStructuredClaimsBatched({ query, coreSearchTopic, subquest
   let passagesRejected = 0;
   const validSqIds = new Set(subquestions.map(sq => sq.id));
 
-  for (const batch of sqBatches.slice(0, 3)) {
-    if (remainingMs(deadline) < 2000 || signal?.aborted) break;
+  const runBatch = async (batch) => {
+    if (remainingMs(deadline) < 1800 || signal?.aborted) return null;
 
     const evidenceContext = batch.chunks.map(ch => {
       const src = registry.getById(ch.source_id);
@@ -1050,8 +1050,14 @@ Return JSON:
   "discovered_entities": ["Exact paper title, official body, dataset, or entity worth follow-up search"]
 }`;
 
-    const parsed = await callModelJson({ system, user, deadline, signal, temperature: 0.1, maxTokens: 5000 });
-    if (!parsed) continue;
+    const parsed = await callModelJson({ system, user, deadline, signal, temperature: 0.1, maxTokens: 4500 });
+    return parsed ? { batch, parsed } : null;
+  };
+
+  const batchResults = await Promise.all(sqBatches.slice(0, 3).map(b => runBatch(b)));
+  for (const resItem of batchResults) {
+    if (!resItem) continue;
+    const { batch, parsed } = resItem;
 
     for (const ent of (Array.isArray(parsed.discovered_entities) ? parsed.discovered_entities : [])) {
       if (typeof ent === 'string' && ent.trim().length > 3) discoveredEntities.add(ent.trim().slice(0, 120));
@@ -1097,6 +1103,7 @@ Return JSON:
 
       const verifiedSup = verifyList(c.evidence, 'supports');
       const verifiedCon = verifyList(c.contradicting_evidence, 'contradicts');
+      if (!verifiedSup.length && !verifiedCon.length) continue;
 
       verifiedBatchClaims.push({
         claim: claimText,
@@ -1115,8 +1122,8 @@ Return JSON:
     }
 
     const merged = mergeStructuredClaims(accumulatedClaims, verifiedBatchClaims, registry);
-    accumulatedClaims = Array.isArray(merged) ? merged : (merged.claims || accumulatedClaims);
-    totalNewPassagesAdded += Number(merged?.newPassagesAdded || 0);
+    accumulatedClaims = merged.claims;
+    totalNewPassagesAdded += merged.newPassagesAdded;
   }
 
   return {
@@ -1157,11 +1164,18 @@ async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classi
     ? plan.adaptiveReportStructure.map((h, i) => `${i + 1}. ${h}`).join('\n')
     : '';
 
-  // Always include compact excerpts of top full/partial sources so synthesis can directly answer nuanced user questions
-  const topExcerpts = topSources
-    .filter(s => s.extractionStatus === 'full' || s.extractionStatus === 'partial' || s.snippet)
-    .slice(0, 10)
-    .map(s => `[${s.source_id}] ${s.title} (${s.domain}, ${s.publishedDate || 'date n/a'}):\n${(s.fullText || s.snippet || '').slice(0, 850)}`)
+  // Include compact excerpts from up to 24 diverse full/partial + query-relevant sources across the full pool
+  const excerptCandidates = sources
+    .filter(s => s.extractionStatus === 'full' || s.extractionStatus === 'partial' || (s.snippet && s.snippet.length >= 70))
+    .sort((a, b) => {
+      const rankStatus = (s) => (s.extractionStatus === 'full' ? 3 : s.extractionStatus === 'partial' ? 2 : 1);
+      const diff = rankStatus(b) - rankStatus(a);
+      if (diff !== 0) return diff;
+      return Number(b.compositeScore || 0) - Number(a.compositeScore || 0);
+    })
+    .slice(0, 24);
+  const topExcerpts = excerptCandidates
+    .map(s => `[${s.source_id}] ${s.title} (${s.domain}, ${s.publishedDate || 'date n/a'}):\n${(s.fullText || s.snippet || '').slice(0, 550)}`)
     .join('\n\n');
 
   const system = `You are ArixAI Research Synthesis Engine.
@@ -1198,7 +1212,7 @@ ${covBlock}
 VERIFIED CLAIMS (${claims.length}):
 ${claimsBlock || 'No structured claims extracted; synthesize directly from the verified source excerpts and user-provided data.'}
 
-${topExcerpts ? `VERIFIED SOURCE EXCERPTS (TOP ${Math.min(10, topSources.length)} SOURCES):\n${topExcerpts}\n` : ''}
+${topExcerpts ? `VERIFIED SOURCE EXCERPTS (TOP ${excerptCandidates.length} SOURCES):\n${topExcerpts}\n` : ''}
 UNRESOLVED RESEARCH GAPS:
 ${gaps.map(g => `- ${g.description}`).join('\n') || 'None recorded.'}
 

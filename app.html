@@ -4764,6 +4764,43 @@ function toggleSidebar() {
     } 
 }
 
+function safePersistSessionsToLocalStorage(chatsList, priorityChatId = '') {
+    try {
+        localStorage.setItem('arix_sessions', JSON.stringify(chatsList));
+        return true;
+    } catch (e) {
+        // QuotaExceededError failsafe: prune older dossier cache & deduplicate older chat payloads while keeping priorityChatId intact
+        try {
+            const rawDossiers = JSON.parse(localStorage.getItem('arix_oracle_dossiers_v11') || '[]');
+            if (Array.isArray(rawDossiers) && rawDossiers.length > 3) {
+                localStorage.setItem('arix_oracle_dossiers_v11', JSON.stringify(rawDossiers.slice(0, 3)));
+            }
+        } catch (_) {}
+        try {
+            const compactChats = chatsList.map((c, idx) => {
+                const isPriority = String(c?.id) === String(priorityChatId) || idx === 0;
+                if (isPriority) return c;
+                return {
+                    ...c,
+                    messages: (Array.isArray(c?.messages) ? c.messages : []).map(m => ({
+                        ...m,
+                        oraclePayload: undefined,
+                        sources: Array.isArray(m?.sources) ? m.sources.slice(0, 20) : m?.sources
+                    }))
+                };
+            });
+            localStorage.setItem('arix_sessions', JSON.stringify(compactChats));
+            return true;
+        } catch (_) {
+            try {
+                const activeOnly = chatsList.filter(c => String(c?.id) === String(priorityChatId)).slice(0, 1);
+                if (activeOnly.length) localStorage.setItem('arix_sessions', JSON.stringify(activeOnly));
+            } catch (_) {}
+            return false;
+        }
+    }
+}
+
 function saveCurrentChat() {
     if (messages.length === 0) return; 
     const chatIndex = chats.findIndex(c => c.id === currentChatId);
@@ -4777,13 +4814,15 @@ function saveCurrentChat() {
             : ((window.MSG_SOURCES && Array.isArray(window.MSG_SOURCES[m.id]) && window.MSG_SOURCES[m.id].length) 
                 ? window.MSG_SOURCES[m.id] 
                 : undefined);
+        const hasEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_ORACLE_DOSSIER_V1:');
         return {
             id: m.id, 
             role: m.role, 
             content: m.content,
             modelId: m.modelId, 
             sources: boundSources,
-            oraclePayload: m.oraclePayload || undefined,
+            // Avoid duplicating full dossier in localStorage when content envelope already embeds it
+            oraclePayload: hasEnvelope ? undefined : (m.oraclePayload || undefined),
             attachmentsMeta: m.attachments ? m.attachments.map(a => ({name: a.name, type: a.type})) : (m.attachmentsMeta || []) 
         };
     });
@@ -4801,7 +4840,7 @@ function saveCurrentChat() {
     
     if (chatIndex > -1) chats[chatIndex] = chatData; 
     else chats.unshift(chatData);
-    try { localStorage.setItem('arix_sessions', JSON.stringify(chats)); } catch (e) {}
+    safePersistSessionsToLocalStorage(chats, currentChatId);
     renderHistoryList(); // Refresh the UI immediately after saving
 }
 
@@ -6962,11 +7001,22 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
         const savedOraclePayload = resolveOraclePayloadForMessage(content, rawMsgObj);
         if (savedOraclePayload && savedOraclePayload.dossier) {
             div.className = 'w-full max-w-4xl mx-auto px-2 mb-6 animate-fade-in-up';
+            els.container.appendChild(div);
             const fallbackTopic = savedOraclePayload.dossier.originalQuery || savedOraclePayload.dossier.query || '';
             if (window.ArixOracleUI && typeof window.ArixOracleUI.renderSavedOracleWorkspace === 'function') {
-                window.ArixOracleUI.renderSavedOracleWorkspace(div, savedOraclePayload, {
-                    onContinue: buildOracleContinueHandler(fallbackTopic)
-                });
+                try {
+                    window.ArixOracleUI.renderSavedOracleWorkspace(div, savedOraclePayload, {
+                        onContinue: buildOracleContinueHandler(fallbackTopic)
+                    });
+                } catch (renderErr) {
+                    console.warn('[ArixAI] Saved research workspace fallback:', renderErr);
+                    const fallbackText = stripOracleEnvelopeLocal(savedOraclePayload.report || savedOraclePayload.dossier?.report || content || '');
+                    const fb = document.createElement('div');
+                    fb.className = 'msg-content bg-white border border-gray-200 rounded-2xl p-6 text-gray-800 shadow-sm prose max-w-none';
+                    fb.innerHTML = (typeof parseRichText === 'function') ? parseRichText(fallbackText, false, msgId) : escapeMessageHtml(fallbackText);
+                    div.textContent = '';
+                    div.appendChild(fb);
+                }
             } else {
                 const loadingCard = document.createElement('div');
                 loadingCard.className = 'bg-white border border-gray-200 rounded-2xl p-5 text-sm text-gray-500 shadow-sm';
@@ -6974,7 +7024,6 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
                 div.appendChild(loadingCard);
                 window.__arixPendingOracleHydrations.push({ container: div, payload: savedOraclePayload, fallbackTopic });
             }
-            els.container.appendChild(div);
             els.canvas.scrollTop = els.canvas.scrollHeight;
             return { container: div, id: msgId };
         }
@@ -8242,7 +8291,7 @@ if (
                                         window.__arixLastOracleDossier = data.dossier || null;
                                         if (oracleTerm) {
                                             oracleTerm.complete(data.dossier, oracleFinalReportText);
-                                            oracleRenderedComplete = Boolean(oracleFinalReportText);
+                                            oracleRenderedComplete = Boolean(oracleFinalReportText || compiledResearchContext);
                                         }
                                         els.canvas.scrollTop = els.canvas.scrollHeight;
                                         stepFinished = true;
@@ -12479,15 +12528,18 @@ window.downloadWorkspaceZip = async function() {
         for (const key of ['name', 'fileName', 'tool', 'mode', 'sources']) {
             if (msg && msg[key] != null) extra[key] = msg[key];
         }
-        if (msg && msg.oraclePayload && typeof msg.oraclePayload === 'object') {
-            extra.oraclePayload = fitJsonObject(msg.oraclePayload, 340_000);
+        const resolvedOracle = (msg && msg.oraclePayload && typeof msg.oraclePayload === 'object')
+            ? msg.oraclePayload
+            : decodeOracleEnvelopeLocal(msg?.content);
+        if (resolvedOracle && typeof resolvedOracle === 'object') {
+            extra.oraclePayload = fitJsonObject(resolvedOracle, 220_000);
         }
-        // Always preserve authoritative source references in extra metadata
+        // Always preserve authoritative source references in extra metadata (bounded for storage limits)
         const activeSrc = (msg && Array.isArray(msg.sources) && msg.sources.length) 
             ? msg.sources 
             : (window.MSG_SOURCES && window.MSG_SOURCES[msg?.id] ? window.MSG_SOURCES[msg.id] : null);
         if (activeSrc && activeSrc.length) {
-            extra.sources = activeSrc;
+            extra.sources = activeSrc.slice(0, 80);
         }
         return {
             id: String(`${idPrefix}${msg?.id || randomId('msg')}`).slice(0, 160),
@@ -13040,7 +13092,7 @@ window.downloadWorkspaceZip = async function() {
                 if (pages === 1) {
                     if (epoch !== bridge.loadEpoch) return;
                     const firstPageMessages = all.map(cloudMessageToLocal);
-                    if (firstPageMessages.length > 0) {
+                    if (firstPageMessages.length > 0 && firstPageMessages.length >= cachedMessages.length) {
                         messages = firstPageMessages;
                         chat.messages = messages;
                         chat._cloudLoaded = true;
@@ -13052,9 +13104,29 @@ window.downloadWorkspaceZip = async function() {
             if (epoch !== bridge.loadEpoch) return;
             const remoteMessages = all.map(cloudMessageToLocal);
             if (remoteMessages.length > 0) {
-                messages = remoteMessages;
-                chat.messages = remoteMessages;
-                chat._cloudLoaded = true;
+                if (cachedMessages.length > remoteMessages.length) {
+                    const remoteById = new Map(remoteMessages.map(m => [String(m.id), m]));
+                    const mergedMessages = [];
+                    const seenIds = new Set();
+                    for (const rm of remoteMessages) {
+                        mergedMessages.push(rm);
+                        seenIds.add(String(rm.id));
+                    }
+                    for (const lm of cachedMessages) {
+                        if (!seenIds.has(String(lm.id))) {
+                            mergedMessages.push(lm);
+                            seenIds.add(String(lm.id));
+                        }
+                    }
+                    messages = mergedMessages;
+                    chat.messages = mergedMessages;
+                    chat._cloudLoaded = true;
+                    try { await syncCurrentChat(chat.id); } catch (_) {}
+                } else {
+                    messages = remoteMessages;
+                    chat.messages = remoteMessages;
+                    chat._cloudLoaded = true;
+                }
             } else if (cachedMessages.length > 0) {
                 // Recovery path: the chat row exists but its message rows do not.
                 // Keep the local copy and attempt to restore those messages to storage.
