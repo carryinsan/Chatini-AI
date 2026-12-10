@@ -6972,9 +6972,18 @@ function flushPendingOracleHydrations() {
     for (const item of queue) {
         if (!item || !item.container || !item.container.isConnected) continue;
         item.container.textContent = '';
-        window.ArixOracleUI.renderSavedOracleWorkspace(item.container, item.payload, {
-            onContinue: buildOracleContinueHandler(item.fallbackTopic)
-        });
+        try {
+            window.ArixOracleUI.renderSavedOracleWorkspace(item.container, item.payload, {
+                onContinue: buildOracleContinueHandler(item.fallbackTopic)
+            });
+        } catch (err) {
+            console.warn('[ArixAI] Pending research hydration fallback:', err);
+            const fallbackText = stripOracleEnvelopeLocal(item.payload?.report || item.payload?.dossier?.report || '');
+            const fb = document.createElement('div');
+            fb.className = 'msg-content bg-white border border-gray-200 rounded-2xl p-6 text-gray-800 shadow-sm prose max-w-none';
+            fb.innerHTML = (typeof parseRichText === 'function') ? parseRichText(fallbackText, false, 'res_fb') : escapeMessageHtml(fallbackText);
+            item.container.appendChild(fb);
+        }
     }
 }
 
@@ -8209,6 +8218,12 @@ if (
         window.__arixOraclePendingAction = '';
         window.__arixOraclePendingInstruction = '';
 
+        if (!window.ArixOracleUI) {
+            await new Promise((resolve) => {
+                const timer = setTimeout(resolve, 2500);
+                window.addEventListener('arix-oracle-ui-ready', () => { clearTimeout(timer); resolve(); }, { once: true });
+            });
+        }
         const oracleTerm = (window.ArixOracleUI && typeof window.ArixOracleUI.createOracleLiveTerminal === 'function')
             ? window.ArixOracleUI.createOracleLiveTerminal(oracleMount, {
                 query: originalTopic,
@@ -8356,6 +8371,8 @@ if (
         if (oracleAborted) {
             return;
         }
+        // Never fall through from Research mode into normal chat (/api/chat1)
+        return;
     }
     
     if (!isDeepResearchOn) {

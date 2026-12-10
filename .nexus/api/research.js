@@ -1122,8 +1122,8 @@ Return JSON:
     }
 
     const merged = mergeStructuredClaims(accumulatedClaims, verifiedBatchClaims, registry);
-    accumulatedClaims = merged.claims;
-    totalNewPassagesAdded += merged.newPassagesAdded;
+    accumulatedClaims = Array.isArray(merged) ? merged : (Array.isArray(merged?.claims) ? merged.claims : accumulatedClaims);
+    totalNewPassagesAdded += Number(merged?.newPassagesAdded || 0);
   }
 
   return {
