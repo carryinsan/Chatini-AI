@@ -1546,15 +1546,16 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     3: 'Finding official reports and primary studies',
     4: 'Checking limitations and counterarguments'
   };
-  // Strict phase partitioning: cap Discovery at <= 11s (leaving >= 15s for Stage 5 Reading + Stage 6 Verification!)
+  // Adaptive phase partitioning: give Discovery up to 18.5s with high concurrency (up to 12) so 30-50+ queries finish cleanly without deadline_exceeded!
   const discoveryTargetSources = budget.mode === 'quick' ? 28 : (budget.mode === 'standard' ? 45 : 65);
   const effectiveSearchCutoff = Math.min(
-    Math.max(workCutoff - 13_000, stepStartMs + 16_000),
-    Date.now() + 11_000
+    Math.max(workCutoff - 10_000, stepStartMs + 22_000),
+    Date.now() + 18_500
   );
+  const searchConcurrency = Math.min(12, Math.max(8, (budget.concurrency || 6) + 4));
 
   for (let wave = 1; wave <= initialWaves; wave++) {
-    if (remainingMs(effectiveSearchCutoff) < 2000 || signal?.aborted) break;
+    if (remainingMs(effectiveSearchCutoff) < 3500 || signal?.aborted) break;
     if (wave >= 2 && registry.getAll().length >= discoveryTargetSources) break;
     const waveQueries = allQueries
       .filter(q => q.wave === wave && q.status === 'pending')
@@ -1568,14 +1569,31 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
 
     logEvent(PIPELINE_STAGES_10[3], waveNames[wave] || `Search wave ${wave}`, `${waveNames[wave]} (${waveQueries.length} searches)...`, 'running', { wave });
 
+    const waveMaxPages = (wave === 1 && waveQueries.length <= 14) ? budget.maxPaginationPages : 1;
     await parallelMap(waveQueries, async (qObj) => {
-      if (remainingMs(effectiveSearchCutoff) < 2000 || signal?.aborted) return; // stays 'pending' for next checkpoint step if needed
+      // Pre-launch guard: never launch a query with < 3.5s left just to fail with deadline_exceeded
+      if (remainingMs(effectiveSearchCutoff) < 3500 || signal?.aborted) {
+        qObj.status = 'skipped_budget';
+        qObj.execution_status = 'skipped_budget';
+        qObj.failure_reason = null;
+        return;
+      }
       qObj.status = 'running';
       qObj.execution_status = 'running';
-      const res = await searchArixDiscovery(qObj.exact_query, budget.resultsPerQuery, effectiveSearchCutoff, signal, {
-        maxPages: budget.maxPaginationPages,
+      // Grace finish deadline: once launched, give each in-flight search at least 5.5s to complete cleanly
+      const queryDeadline = Math.max(effectiveSearchCutoff, Math.min(stepDeadline - 12_000, Date.now() + 5_500));
+      let res = await searchArixDiscovery(qObj.exact_query, budget.resultsPerQuery, queryDeadline, signal, {
+        maxPages: waveMaxPages,
         coreSearchTopic
       });
+      // Single fast retry if a transient deadline/timeout occurred and healthy budget remains
+      if (!res.ok && (res.error === 'deadline_exceeded' || res.error === 'timeout') && remainingMs(stepDeadline) > 16_000 && !signal?.aborted) {
+        const retryDeadline = Math.min(stepDeadline - 12_000, Date.now() + 5_000);
+        res = await searchArixDiscovery(qObj.exact_query, Math.min(15, budget.resultsPerQuery), retryDeadline, signal, {
+          maxPages: 1,
+          coreSearchTopic
+        });
+      }
       qObj.execution_time_ms = res.durationMs || 0;
       qObj.results_returned = res.rawCount || 0;
       qObj.pages_fetched = res.pagesFetched || 1;
@@ -1585,9 +1603,15 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       totalFilteredJunk += qObj.filtered_junk;
 
       if (!res.ok) {
-        qObj.status = 'failed';
-        qObj.execution_status = 'failed';
-        qObj.failure_reason = res.error || 'search_failed';
+        if (res.error === 'deadline_exceeded') {
+          qObj.status = 'skipped_budget';
+          qObj.execution_status = 'skipped_budget';
+          qObj.failure_reason = null;
+        } else {
+          qObj.status = 'failed';
+          qObj.execution_status = 'failed';
+          qObj.failure_reason = res.error || 'search_failed';
+        }
         qObj.yield_score = 0;
         return;
       }
@@ -1614,7 +1638,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       qObj.status = res.status;
       qObj.execution_status = res.status;
       qObj.yield_score = computeQueryYield(qObj);
-    }, budget.concurrency, signal);
+    }, searchConcurrency, signal);
 
     const uniqueNow = registry.getAll().length;
     logEvent(PIPELINE_STAGES_10[3], `Found ${uniqueNow} unique sources`, `Discovered ${uniqueNow} clean, unique sources so far (${registry.rawResultCount} results checked).`, 'done', {
@@ -1856,14 +1880,16 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     let totalHits = 0;
 
     await parallelMap(validatedFollowUps, async (qObj) => {
-      if (remainingMs(workCutoff) < 2500 || signal?.aborted) {
+      if (remainingMs(workCutoff) < 3500 || signal?.aborted) {
         qObj.status = 'skipped_budget';
         qObj.execution_status = 'skipped_budget';
+        qObj.failure_reason = null;
         return;
       }
       qObj.status = 'running';
       qObj.execution_status = 'running';
-      const res = await searchArixDiscovery(qObj.exact_query, Math.min(18, budget.resultsPerQuery), workCutoff, signal, {
+      const followDeadline = Math.max(workCutoff, Math.min(stepDeadline - 12_000, Date.now() + 5_500));
+      const res = await searchArixDiscovery(qObj.exact_query, Math.min(18, budget.resultsPerQuery), followDeadline, signal, {
         maxPages: 1,
         coreSearchTopic
       });
@@ -1876,9 +1902,15 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       totalFilteredJunk += qObj.filtered_junk;
 
       if (!res.ok) {
-        qObj.status = 'failed';
-        qObj.execution_status = 'failed';
-        qObj.failure_reason = res.error || 'search_failed';
+        if (res.error === 'deadline_exceeded') {
+          qObj.status = 'skipped_budget';
+          qObj.execution_status = 'skipped_budget';
+          qObj.failure_reason = null;
+        } else {
+          qObj.status = 'failed';
+          qObj.execution_status = 'failed';
+          qObj.failure_reason = res.error || 'search_failed';
+        }
         qObj.yield_score = 0;
         return;
       }
@@ -1903,7 +1935,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       qObj.status = res.status;
       qObj.execution_status = res.status;
       qObj.yield_score = computeQueryYield(qObj);
-    }, Math.min(5, budget.concurrency), signal);
+    }, Math.min(8, Math.max(6, budget.concurrency || 6)), signal);
 
     const newUnique = registry.getAll().length - beforeTotal;
     rounds[rounds.length - 1].duplicateRatio = totalHits > 0 ? Number((1 - newUnique / totalHits).toFixed(2)) : 1;
