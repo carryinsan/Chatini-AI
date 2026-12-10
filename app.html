@@ -2290,7 +2290,7 @@ let msgCountForMemory = 0;
 async function updateMemoryAsync(force = false) {
     if (!force && messages.length < 2) return;
     if (userProfile?.v6_privacy?.conversational_memory === false) return;
-    const recentHistory = messages.slice(-12).map(m => `${m.role} : ${String(m.content || '').slice(0, 1400)}`).join('\n');
+    const recentHistory = messages.slice(-12).map(m => `${m.role} : ${(typeof stripOracleEnvelopeLocal === 'function' ? stripOracleEnvelopeLocal(m.content) : String(m.content || '')).slice(0, 1400)}`).join('\n');
     try {
         const localPinsBefore = Array.isArray(userProfile?.pinned_memories) ? [...userProfile.pinned_memories] : [];
         const localVisualPref = window.ArixVisualPrefs ? window.ArixVisualPrefs.get() : (userProfile?.visual_preference || 'auto');
@@ -3295,7 +3295,7 @@ function toggleDeepResearch() {
         els.researchBtn.classList.replace('border-transparent', 'border-blue-200');
         els.researchBtn.classList.add('bg-blue-50');
         els.researchIcon.classList.add('animate-pulse');
-        showToast("Auto-Pilot Engaged");
+        showToast("Research Mode Enabled");
     }
 }
 
@@ -4783,6 +4783,7 @@ function saveCurrentChat() {
             content: m.content,
             modelId: m.modelId, 
             sources: boundSources,
+            oraclePayload: m.oraclePayload || undefined,
             attachmentsMeta: m.attachments ? m.attachments.map(a => ({name: a.name, type: a.type})) : (m.attachmentsMeta || []) 
         };
     });
@@ -5059,7 +5060,7 @@ function parseRichText(content, isStreaming = false, msgId = null) {
     }
 
     let extractedHtml = ""; 
-    let markdownContent = content;
+    let markdownContent = typeof stripOracleEnvelopeLocal === 'function' ? stripOracleEnvelopeLocal(content) : content;
 
     // 1. Normalize all tag variants into standard markers & absorb pre-thought bleed
     // 1. Normalize opening tags to <think_s>
@@ -6845,11 +6846,106 @@ ${'<' + '/script>'}
     return `<div class="prose prose-sm md:prose-base max-w-none text-gray-800 leading-relaxed group${isBusinessWelcome ? ' arix-business-welcome' : ''}">${renderedProse}</div>${extractedHtml}${actionBarHtml}`;
 }
 
+// ====== FAILSAFE RESEARCH PERSISTENCE & HYDRATION HELPERS (ZERO SQL CHANGES) ======
+const __ARIX_ORACLE_ENVELOPE_RE = /\n*<!--ARIX_ORACLE_DOSSIER_V1:([A-Za-z0-9+/=]+)-->\s*$/;
+window.__arixPendingOracleHydrations = window.__arixPendingOracleHydrations || [];
+
+function stripOracleEnvelopeLocal(value) {
+    return String(value ?? '').replace(__ARIX_ORACLE_ENVELOPE_RE, '').trimEnd();
+}
+
+function decodeOracleEnvelopeLocal(value) {
+    const str = String(value ?? '');
+    const m = str.match(__ARIX_ORACLE_ENVELOPE_RE);
+    if (!m || !m[1]) return null;
+    try {
+        if (window.ArixOracleUI && typeof window.ArixOracleUI.decodeOracleContentEnvelope === 'function') {
+            return window.ArixOracleUI.decodeOracleContentEnvelope(str);
+        }
+        const bin = atob(m[1]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const parsed = JSON.parse(new TextDecoder().decode(bytes));
+        return (parsed && parsed.kind === 'arix_oracle_research' && parsed.dossier) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function resolveOraclePayloadForMessage(content, rawMsgObj = null) {
+    // Layer 1: Direct object payload (localStorage / in-memory)
+    if (rawMsgObj && rawMsgObj.oraclePayload && rawMsgObj.oraclePayload.dossier) {
+        return rawMsgObj.oraclePayload;
+    }
+    // Layer 2: Cloud sync extra JSONB payload (Supabase storage.js)
+    if (rawMsgObj && rawMsgObj.extra && rawMsgObj.extra.oraclePayload && rawMsgObj.extra.oraclePayload.dossier) {
+        return rawMsgObj.extra.oraclePayload;
+    }
+    // Layer 3: Failsafe embedded content envelope (survives SQL queries, shares, exports, clones)
+    const fromEnvelope = decodeOracleEnvelopeLocal(content);
+    if (fromEnvelope && fromEnvelope.dossier) {
+        return fromEnvelope;
+    }
+    // Layer 4: Legacy recovery from localStorage dossier store via JOB ID in previously saved plain-text research messages
+    const jobMatch = String(content ?? '').match(/\[ARIXAI (?:ORACLE [^\]]*|VERIFIED RESEARCH DOSSIER) — JOB ([A-Za-z0-9._:-]+)\]/i);
+    if (jobMatch && jobMatch[1]) {
+        try {
+            const jobId = jobMatch[1];
+            let saved = null;
+            if (window.ArixOracleUI && typeof window.ArixOracleUI.getSavedOracleDossier === 'function') {
+                saved = window.ArixOracleUI.getSavedOracleDossier(jobId);
+            } else {
+                const rawList = JSON.parse(localStorage.getItem('arix_oracle_dossiers_v11') || '[]');
+                if (Array.isArray(rawList)) saved = rawList.find(d => d && String(d.jobId) === String(jobId)) || null;
+            }
+            if (saved) {
+                return {
+                    kind: 'arix_oracle_research',
+                    schemaVersion: 1,
+                    dossier: saved,
+                    report: saved.report || stripOracleEnvelopeLocal(content),
+                    activityLogs: []
+                };
+            }
+        } catch {}
+    }
+    return null;
+}
+
+function buildOracleContinueHandler(fallbackTopic = '') {
+    return (dossier, actKey, actLabel) => {
+        window.__arixOraclePendingDossier = dossier;
+        window.__arixOraclePendingAction = actKey;
+        window.__arixOraclePendingInstruction = actLabel;
+        if (!isDeepResearchOn && typeof toggleDeepResearch === 'function') {
+            toggleDeepResearch();
+        }
+        if (els.input) {
+            els.input.value = dossier?.originalQuery || dossier?.query || fallbackTopic || '';
+            if (typeof handleSend === 'function') handleSend();
+        }
+    };
+}
+
+function flushPendingOracleHydrations() {
+    if (!window.ArixOracleUI || typeof window.ArixOracleUI.renderSavedOracleWorkspace !== 'function') return;
+    const queue = window.__arixPendingOracleHydrations.splice(0);
+    for (const item of queue) {
+        if (!item || !item.container || !item.container.isConnected) continue;
+        item.container.textContent = '';
+        window.ArixOracleUI.renderSavedOracleWorkspace(item.container, item.payload, {
+            onContinue: buildOracleContinueHandler(item.fallbackTopic)
+        });
+    }
+}
+
+window.addEventListener('arix-oracle-ui-ready', flushPendingOracleHydrations);
+
 // ====== APPEND MESSAGES (TARGET UI CHAT BUBBLES) ======
 function escapeMessageHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 }
-function appendMessage(role, content, modelId, specificId = null, attachmentsMeta = [], senderName = null) {
+function appendMessage(role, content, modelId, specificId = null, attachmentsMeta = [], senderName = null, rawMsgObj = null) {
     const isUser = role === 'user';
     const msgId = specificId || Date.now().toString() + Math.random().toString(36).substr(2,5);
     const existing = specificId ? document.getElementById('msg-wrapper-' + String(msgId)) : null;
@@ -6860,6 +6956,29 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
     const isBusinessWelcome = isArixBusinessWelcomeMessage(msgId, content);
     
     div.id = 'msg-wrapper-' + msgId;
+
+    // Failsafe Rich Research UI Hydration on reload, revisit, cloud load, or shared branch
+    if (!isUser) {
+        const savedOraclePayload = resolveOraclePayloadForMessage(content, rawMsgObj);
+        if (savedOraclePayload && savedOraclePayload.dossier) {
+            div.className = 'w-full max-w-4xl mx-auto px-2 mb-6 animate-fade-in-up';
+            const fallbackTopic = savedOraclePayload.dossier.originalQuery || savedOraclePayload.dossier.query || '';
+            if (window.ArixOracleUI && typeof window.ArixOracleUI.renderSavedOracleWorkspace === 'function') {
+                window.ArixOracleUI.renderSavedOracleWorkspace(div, savedOraclePayload, {
+                    onContinue: buildOracleContinueHandler(fallbackTopic)
+                });
+            } else {
+                const loadingCard = document.createElement('div');
+                loadingCard.className = 'bg-white border border-gray-200 rounded-2xl p-5 text-sm text-gray-500 shadow-sm';
+                loadingCard.textContent = 'Restoring saved research workspace...';
+                div.appendChild(loadingCard);
+                window.__arixPendingOracleHydrations.push({ container: div, payload: savedOraclePayload, fallbackTopic });
+            }
+            els.container.appendChild(div);
+            els.canvas.scrollTop = els.canvas.scrollHeight;
+            return { container: div, id: msgId };
+        }
+    }
     
     if (isUser) {
         div.className = `flex items-end gap-3 mb-8 w-full animate-fade-in-up`;
@@ -6942,7 +7061,7 @@ function appendResearchTerminal(initText = 'Initializing Agent...', type = 'rese
 function renderMessagesToUI() { 
     els.container.innerHTML = ""; 
     window.ARTIFACT_STORE = {};
-    messages.forEach(msg => appendMessage(msg.role, msg.content, msg.modelId, msg.id, msg.attachmentsMeta || [])); 
+    messages.forEach(msg => appendMessage(msg.role, msg.content, msg.modelId, msg.id, msg.attachmentsMeta || [], null, msg)); 
 }
 
 // ====== CORE NETWORK PROCESSING LOOP (handleSend) ======
@@ -8017,7 +8136,7 @@ if (
     let compiledResearchContext = "";
     let contextMessages = messages.map(m => ({ 
         role: m.role, 
-        content: m.content, 
+        content: stripOracleEnvelopeLocal(m.content), 
         attachments: m.id === currentMessage.id ? m.attachments : undefined 
     }));
     
@@ -8025,9 +8144,11 @@ if (
     
     if (isDeepResearchOn) {
         els.indicator.classList.add('hidden');
+        const oracleMsgId = 'res_' + Date.now();
         const oracleMount = document.createElement('div');
-        oracleMount.className = 'w-full max-w-4xl mx-auto px-2';
-        if (els.chatFeed) els.chatFeed.appendChild(oracleMount);
+        oracleMount.id = 'msg-wrapper-' + oracleMsgId;
+        oracleMount.className = 'w-full max-w-4xl mx-auto px-2 mb-6 animate-fade-in-up';
+        if (els.container) els.container.appendChild(oracleMount);
         else els.canvas.appendChild(oracleMount);
 
         const oracleMode = window.__arixOracleMode || 'auto';
@@ -8057,78 +8178,133 @@ if (
             : null;
 
         let oracleRenderedComplete = false;
+        let oracleFinalReportText = '';
+        let oracleAborted = false;
+        activeAbortController = new AbortController();
         try {
-            const res = await fetch('/api/research', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    originalQuery: originalTopic,
-                    query: originalTopic,
-                    mode: oracleMode,
-                    previousDossier: prevDossier || undefined,
-                    continuationAction: contAction || undefined,
-                    continuationInstruction: contInstruction || undefined
-                })
-            });
-            const hdrJobId = res.headers.get('X-Oracle-Job-Id');
-            if (hdrJobId && oracleTerm) oracleTerm.setJobId(hdrJobId);
+            let nextUrl = '/api/research';
+            let nextBody = {
+                originalQuery: originalTopic,
+                query: originalTopic,
+                mode: oracleMode,
+                previousDossier: prevDossier || undefined,
+                continuationAction: contAction || undefined,
+                continuationInstruction: contInstruction || undefined
+            };
+            const MAX_DURABLE_STEPS = 6;
+            for (let stepIdx = 0; stepIdx < MAX_DURABLE_STEPS; stepIdx++) {
+                if (activeAbortController.signal.aborted) {
+                    oracleAborted = true;
+                    break;
+                }
+                const res = await fetch(nextUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: activeAbortController.signal,
+                    body: JSON.stringify(nextBody)
+                });
+                const hdrJobId = res.headers.get('X-Oracle-Job-Id');
+                if (hdrJobId && oracleTerm) oracleTerm.setJobId(hdrJobId);
+                if (!res.ok || !res.body) {
+                    throw new Error('ArixAI Research service returned HTTP ' + res.status);
+                }
 
-            const reader = res.body.getReader();
-            const decoder = new TextDecoder();
-            let buffer = "";
+                const reader = res.body.getReader();
+                activeStreamReader = reader;
+                const decoder = new TextDecoder();
+                let buffer = "";
+                let stepCheckpointedUrl = null;
+                let stepFinished = false;
 
-            while (true) {
-                const { done, value } = await reader.read();
-                if (value) {
-                    buffer += decoder.decode(value, { stream: true });
-                    let lines = buffer.split('\n');
-                    buffer = lines.pop();
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            const dataStr = line.slice(6).trim();
-                            if (!dataStr) continue;
-                            try {
-                                const data = JSON.parse(dataStr);
-                                if (data.jobId && oracleTerm) oracleTerm.setJobId(data.jobId);
-                                if (data.log) {
-                                    if (oracleTerm) oracleTerm.appendLog(data.log, data.status || 'info', data.phaseLabel || '');
-                                    els.canvas.scrollTop = els.canvas.scrollHeight;
-                                }
-                                if (data.done) {
-                                    compiledResearchContext = data.context || data.report || '';
-                                    window.__arixLastOracleDossier = data.dossier || null;
-                                    if (oracleTerm) {
-                                        oracleTerm.complete(data.dossier, data.report || '');
-                                        oracleRenderedComplete = Boolean(data.report);
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (value) {
+                        buffer += decoder.decode(value, { stream: true });
+                        let lines = buffer.split('\n');
+                        buffer = lines.pop();
+                        for (const line of lines) {
+                            if (line.startsWith('data: ')) {
+                                const dataStr = line.slice(6).trim();
+                                if (!dataStr) continue;
+                                try {
+                                    const data = JSON.parse(dataStr);
+                                    if (data.jobId && oracleTerm) oracleTerm.setJobId(data.jobId);
+                                    if (data.log) {
+                                        if (oracleTerm) oracleTerm.appendLog(data.log, data.status || 'info', data.phaseLabel || '');
+                                        els.canvas.scrollTop = els.canvas.scrollHeight;
                                     }
-                                    els.canvas.scrollTop = els.canvas.scrollHeight;
-                                    break;
-                                }
-                                if (data.error) {
-                                    if (oracleTerm) oracleTerm.appendLog('Error: ' + data.error, 'error', 'Research encountered an issue');
-                                    sendTelemetry(currentAction, activeModelId, 'error', data.error);
-                                    break;
-                                }
-                            } catch (e) {}
+                                    if (data.checkpointed && data.nextStepUrl) {
+                                        stepCheckpointedUrl = data.nextStepUrl;
+                                    }
+                                    if (data.done) {
+                                        compiledResearchContext = data.context || data.report || '';
+                                        oracleFinalReportText = data.report || '';
+                                        window.__arixLastOracleDossier = data.dossier || null;
+                                        if (oracleTerm) {
+                                            oracleTerm.complete(data.dossier, oracleFinalReportText);
+                                            oracleRenderedComplete = Boolean(oracleFinalReportText);
+                                        }
+                                        els.canvas.scrollTop = els.canvas.scrollHeight;
+                                        stepFinished = true;
+                                        break;
+                                    }
+                                    if (data.error) {
+                                        if (oracleTerm) oracleTerm.appendLog('Error: ' + data.error, 'error', 'Research encountered an issue');
+                                        sendTelemetry(currentAction, activeModelId, 'error', data.error);
+                                        stepFinished = true;
+                                        break;
+                                    }
+                                } catch (e) {}
+                            }
                         }
                     }
+                    if (done || stepFinished) break;
                 }
-                if (done) break;
+                if (stepFinished || !stepCheckpointedUrl) break;
+                nextUrl = stepCheckpointedUrl;
+                nextBody = { mode: oracleMode };
             }
         } catch (err) {
-            if (oracleTerm) oracleTerm.appendLog('Could not connect to Oracle 10.0 research service.', 'error', 'Connection error');
-            sendTelemetry(currentAction, activeModelId, 'error', err.message);
+            if (err && err.name === 'AbortError') {
+                oracleAborted = true;
+                if (oracleTerm) oracleTerm.appendLog('Research stopped by user.', 'info', 'Research stopped');
+            } else {
+                if (oracleTerm) oracleTerm.appendLog('Could not connect to ArixAI Research service.', 'error', 'Connection error');
+                sendTelemetry(currentAction, activeModelId, 'error', err?.message || 'connection_error');
+            }
+        } finally {
+            activeAbortController = null;
+            activeStreamReader = null;
+            isProcessing = false;
+            if (els.indicator) els.indicator.classList.add('hidden');
+            if (typeof updateUIState === 'function') updateUIState();
         }
-        if (oracleRenderedComplete && compiledResearchContext) {
-            // Save verified Oracle 10.0 report directly to conversation history without overwriting via an unverified second LLM pass
+        if (oracleRenderedComplete && (compiledResearchContext || oracleFinalReportText)) {
+            // Persist full interactive research workspace (localStorage + Supabase extra + failsafe content envelope; zero SQL changes)
             try {
+                const liveDossier = window.__arixLastOracleDossier || null;
+                const liveLogs = (oracleTerm && typeof oracleTerm.getLogs === 'function') ? oracleTerm.getLogs() : [];
+                const compactPayload = (liveDossier && window.ArixOracleUI && typeof window.ArixOracleUI.buildCompactOraclePayload === 'function')
+                    ? window.ArixOracleUI.buildCompactOraclePayload(liveDossier, oracleFinalReportText || compiledResearchContext, liveLogs)
+                    : null;
+                const plainContext = compiledResearchContext || oracleFinalReportText;
+                const persistedContent = (compactPayload && window.ArixOracleUI && typeof window.ArixOracleUI.encodeOracleContentEnvelope === 'function')
+                    ? window.ArixOracleUI.encodeOracleContentEnvelope(plainContext, compactPayload)
+                    : plainContext;
                 if (typeof messages !== 'undefined' && Array.isArray(messages)) {
-                    messages.push({ id: 'orc10_' + Date.now(), role: 'assistant', content: compiledResearchContext });
+                    messages.push({
+                        id: oracleMsgId,
+                        role: 'assistant',
+                        modelId: 'oracle',
+                        content: persistedContent,
+                        oraclePayload: compactPayload || undefined
+                    });
                 }
                 if (typeof saveCurrentChat === 'function') saveCurrentChat();
             } catch (_) {}
-            isGenerating = false;
-            if (els.sendBtn) els.sendBtn.disabled = false;
+            return;
+        }
+        if (oracleAborted) {
             return;
         }
     }
@@ -12295,6 +12471,9 @@ window.downloadWorkspaceZip = async function() {
         for (const key of ['name', 'fileName', 'tool', 'mode', 'sources']) {
             if (msg && msg[key] != null) extra[key] = msg[key];
         }
+        if (msg && msg.oraclePayload && typeof msg.oraclePayload === 'object') {
+            extra.oraclePayload = fitJsonObject(msg.oraclePayload, 340_000);
+        }
         // Always preserve authoritative source references in extra metadata
         const activeSrc = (msg && Array.isArray(msg.sources) && msg.sources.length) 
             ? msg.sources 
@@ -12346,7 +12525,7 @@ window.downloadWorkspaceZip = async function() {
         const parser = typeof DOMParser !== 'undefined' ? new DOMParser() : null;
         if (!parser) return [];
         for (const msg of messagesForChat || []) {
-            const content = String(msg?.content || '');
+            const content = stripOracleEnvelopeLocal(msg?.content || '');
             if (!content) continue;
             const doc = parser.parseFromString(content, 'text/html');
             for (const el of doc.querySelectorAll('img[src],video[src],source[src],a[href]')) {
@@ -12936,6 +13115,7 @@ window.downloadWorkspaceZip = async function() {
             createdAt: m.createdAt,
             updatedAt: m.updatedAt,
             sources: rawSources,
+            oraclePayload: (m?.extra && m.extra.oraclePayload && m.extra.oraclePayload.dossier) ? m.extra.oraclePayload : undefined,
             attachmentsMeta: Array.isArray(m.attachments) ? m.attachments.map((a) => ({
                 name: a?.name || '', type: a?.type || '', id: a?.id || '', url: a?.url || null, size: a?.size ?? null
             })) : []

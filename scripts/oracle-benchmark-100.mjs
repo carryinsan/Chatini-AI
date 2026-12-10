@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 // ============================================================================
-// ARIXAI ORACLE 10.0 — 100-QUESTION RESEARCH QUALITY BENCHMARK SUITE
+// ARIXAI ORACLE 11.0 — 100-QUESTION RESEARCH QUALITY BENCHMARK SUITE
 // 10 Categories x 10 Diverse Research Questions = 100 Benchmark Questions.
-// Evaluates Query Intelligence 3.0 coverage, diversity, priority scheduling,
+// Evaluates Query Intelligence 4.0 coverage, diversity, priority scheduling,
 // dynamic timeframe accuracy, and acceptance targets across all 100 topics.
 // ============================================================================
 
 import {
   ORACLE_VERSION,
   classifyResearchTopic,
+  buildAdaptiveSubquestions,
   buildDeterministicQueryBank,
-  getResearchBudget
+  getResearchBudget,
+  isRelevantCleanResult,
+  extractCoreSearchTopic
 } from '../lib/oracle-engine.js';
 
 export const BENCHMARK_QUESTIONS_100 = [
@@ -143,6 +146,8 @@ export function runBenchmarkSuite() {
     passedDimensionCoverage: 0,
     passedExhaustiveQuota: 0,
     passedCounterEvidenceProtection: 0,
+    passedAdaptiveSubquestions: 0,
+    passedClassQuotas: 0,
     avgQueriesDeep: 0,
     avgQueriesExhaustive: 0
   };
@@ -156,8 +161,11 @@ export function runBenchmarkSuite() {
     const deepBudget = getResearchBudget('deep', item.query);
     const exhBudget = getResearchBudget('exhaustive', item.query);
 
-    const deepBank = buildDeterministicQueryBank(item.query, cls, deepBudget.initialQueries);
-    const exhBank = buildDeterministicQueryBank(item.query, cls, exhBudget.initialQueries);
+    const deepSq = buildAdaptiveSubquestions(item.query, cls, deepBudget);
+    const exhSq = buildAdaptiveSubquestions(item.query, cls, exhBudget);
+
+    const deepBank = buildDeterministicQueryBank(item.query, cls, deepBudget.initialQueries, { subquestions: deepSq.subquestions, lensToSqMap: deepSq.lensToSqMap });
+    const exhBank = buildDeterministicQueryBank(item.query, cls, exhBudget.initialQueries, { subquestions: exhSq.subquestions, lensToSqMap: exhSq.lensToSqMap });
 
     deepSum += deepBank.queries.length;
     exhSum += exhBank.queries.length;
@@ -165,11 +173,18 @@ export function runBenchmarkSuite() {
     if (deepBank.missingDimensions.length === 0 && exhBank.missingDimensions.length === 0) {
       summary.passedDimensionCoverage++;
     }
-    if (exhBank.queries.length >= 36) {
+    if (exhBank.queries.length >= 48) {
       summary.passedExhaustiveQuota++;
     }
-    if (deepBank.queries.some(q => q.category === 'counter_evidence') && deepBank.queries.some(q => q.category === 'critical')) {
+    if (deepBank.queries.some(q => q.category === 'counter_evidence') && deepBank.queries.some(q => q.query_class === 'critical')) {
       summary.passedCounterEvidenceProtection++;
+    }
+    if (deepSq.subquestions.length >= 8 && exhSq.subquestions.length <= 20) {
+      summary.passedAdaptiveSubquestions++;
+    }
+    const dist = exhBank.classDistribution || {};
+    if (Object.values(dist).filter(v => v > 0).length >= 5) {
+      summary.passedClassQuotas++;
     }
   }
 
@@ -178,10 +193,52 @@ export function runBenchmarkSuite() {
   return summary;
 }
 
+/**
+ * Live Arix Search Benchmark Mode (--live [--sample=N])
+ * Runs real HTTP queries against Arix Search ONLY (web-crawler-pink.vercel.app/api/crawler)
+ * to measure live clean-result yield, junk filtering, and unique-source discovery.
+ */
+export async function runLiveArixBenchmark(sampleCount = 5) {
+  const endpoint = 'https://web-crawler-pink.vercel.app/api/crawler';
+  const picked = BENCHMARK_QUESTIONS_100.slice(0, Math.max(1, Math.min(100, sampleCount)));
+  const rows = [];
+  for (const item of picked) {
+    const core = extractCoreSearchTopic(item.query);
+    const url = `${endpoint}?q=${encodeURIComponent(core)}&limit=10`;
+    const t0 = Date.now();
+    try {
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      const data = res.ok ? await res.json() : [];
+      const list = Array.isArray(data) ? data : (data?.results || data?.items || data?.data || []);
+      const clean = list.filter(r => isRelevantCleanResult(r, core));
+      rows.push({
+        id: item.id,
+        category: item.category,
+        coreTopic: core,
+        httpOk: res.ok,
+        rawHits: list.length,
+        cleanHits: clean.length,
+        filteredJunk: Math.max(0, list.length - clean.length),
+        latencyMs: Date.now() - t0
+      });
+    } catch (e) {
+      rows.push({ id: item.id, category: item.category, coreTopic: core, httpOk: false, error: e?.message || 'network_error', latencyMs: Date.now() - t0 });
+    }
+  }
+  return { version: ORACLE_VERSION, mode: 'live_arix_search', evaluated: rows.length, rows };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const res = runBenchmarkSuite();
-  console.log(JSON.stringify(res, null, 2));
-  if (res.totalQuestions !== 100 || res.passedDimensionCoverage !== 100 || res.passedCounterEvidenceProtection !== 100) {
-    process.exit(1);
+  const args = process.argv.slice(2);
+  if (args.includes('--live')) {
+    const sampleArg = args.find(a => a.startsWith('--sample='));
+    const sampleN = sampleArg ? Number(sampleArg.split('=')[1]) || 5 : 5;
+    runLiveArixBenchmark(sampleN).then(r => console.log(JSON.stringify(r, null, 2)));
+  } else {
+    const res = runBenchmarkSuite();
+    console.log(JSON.stringify(res, null, 2));
+    if (res.totalQuestions !== 100 || res.passedDimensionCoverage !== 100 || res.passedCounterEvidenceProtection !== 100 || res.passedAdaptiveSubquestions !== 100) {
+      process.exit(1);
+    }
   }
 }

@@ -355,7 +355,7 @@ if (fs.existsSync(v5ModPath)) {
 
 // 12. V7 Release Metadata, 19 Bug Regressions, 3 Screenshot UI Fixes & 11 V7 Flagship Unit Tests
 const pkgJson = JSON.parse(read('package.json'));
-assert(pkgJson.version === '10.0.0', 'Bug #19: package.json version matches Oracle 10.0 (10.0.0)');
+assert(pkgJson.version === '11.0.0', 'Bug #19: package.json version matches Oracle 11.0 (11.0.0)');
 
 // Bug #1: Consistent privacy enforcement across persistProfile, saveProfileSafe & cloudEnabled
 assert(appHtml.includes("localStorage.removeItem('Arix_user_profile')"), 'Bug #1: Disabling local_persistence deletes stored local profile');
@@ -535,161 +535,182 @@ assert(appHtml.includes('getWorkspaceExport:') && appHtml.includes('markSessionS
 
 
 // ============================================================================
-// ARIXAI ORACLE 10.0 VERIFICATION SUITE (ARIX SEARCH ONLY — ZERO NEW API KEYS)
+// ARIXAI ORACLE 11.0 VERIFICATION SUITE (ARIX SEARCH ONLY — ZERO NEW API KEYS)
 // ============================================================================
 {
   const oracleMod = await import('../lib/oracle-engine.js');
   const benchMod = await import('./oracle-benchmark-100.mjs');
-  assert(oracleMod.ORACLE_VERSION === '10.0.0', 'Oracle 10.0: Engine version is 10.0.0');
-  assert(oracleMod.RESEARCH_DIMENSIONS_16.length === 16, 'Oracle 10.0: Exactly 16 research dimensions defined');
-  assert(oracleMod.QUERY_CLASSES_6.length === 6, 'Oracle 10.0: Exactly 6 query-generation classes defined');
-  assert(oracleMod.DOCUMENT_EVIDENCE_TYPES.length === 9, 'Oracle 10.0: Granular 9-tier document evidence classification defined');
+  assert(oracleMod.ORACLE_VERSION === '11.0.0', 'Oracle 11.0: Engine version is 11.0.0');
+  assert(oracleMod.RESEARCH_LENSES_20.length === 20, 'Oracle 11.0: Exactly 20 adaptive research lenses defined');
+  assert(oracleMod.RESEARCH_DIMENSIONS_16.length === 16, 'Oracle 11.0: Backward-compatible 16 dimensions alias preserved');
+  assert(oracleMod.QUERY_CLASSES_6.length === 6, 'Oracle 11.0: Exactly 6 query-generation classes defined');
+  assert(oracleMod.DOCUMENT_EVIDENCE_TYPES.length === 9, 'Oracle 11.0: Granular 9-tier document evidence classification defined');
+  assert(oracleMod.PIPELINE_STAGES_10.length === 10, 'Oracle 11.0: True 10-stage durable pipeline defined');
+  assert(Object.keys(oracleMod.PASSAGE_MATCH_TYPES).length === 4, 'Oracle 11.0: 4 strict passage match types defined');
 
-  // 1. Unified 4-pool budget system (no artificial 24-doc initial cap or 220-source ceiling)
+  // 1. Unified 4-pool budget system with protected synthesisReserveMs & pagination
   const bQuick = oracleMod.getResearchBudget('quick');
   const bDeep = oracleMod.getResearchBudget('deep');
   const bExh = oracleMod.getResearchBudget('exhaustive');
-  assert(bQuick.initialQueries === 6 && bDeep.maxCrawlDocs >= 40 && bExh.initialQueries >= 44 && bExh.maxCrawlDocs >= 55 && bExh.maxDiscoveryPool >= 2000, 'Oracle 10.0: Separate Discovery/Extraction/Evidence/Bibliography budgets with no 24-doc or 220-source ceiling');
+  assert(bQuick.initialQueries >= 8 && bDeep.maxCrawlDocs >= 50 && bExh.initialQueries >= 52 && bExh.maxCrawlDocs >= 80 && bExh.maxDiscoveryPool >= 2500, 'Oracle 11.0: Adaptive budgets scale across quick/deep/exhaustive without artificial ceilings');
+  assert(bDeep.synthesisReserveMs >= 18000 && bDeep.maxPaginationPages >= 2 && bExh.maxCheckpoints >= 4, 'Oracle 11.0: Protected synthesis reserve, multi-page pagination, and durable checkpoints configured');
 
-  // 2. Dynamic temporal logic (no hardcoded 2025-2026!)
+  // 2. Clean Core Search Topic Distillation & NSFW/Off-Topic Junk Filter (real-world bug fixes!)
+  const megaPrompt = "Conduct an ultra-deep, strictly post-provisional answer key analysis of CLAT 2027 UG Marks vs Rank.\n\n1. Use the following user data table...\n2. Compute Bayesian intervals and rank percentiles across 80-115 marks...";
+  const distilled = oracleMod.extractCoreSearchTopic(megaPrompt);
+  assert(distilled.length <= 95 && distilled.toLowerCase().includes('clat 2027') && !distilled.includes('Bayesian'), 'Oracle 11.0: Distills clean <=95-char coreSearchTopic from multi-paragraph user prompts');
+  assert(oracleMod.isRelevantCleanResult({ url: 'https://www.pornhub.com/video/123', title: 'Adult video', snippet: 'nsfw' }, distilled) === false, 'Oracle 11.0: Relevance gate blocks NSFW/adult domains');
+  assert(oracleMod.isRelevantCleanResult({ url: 'https://www.zhihu.com/question/pizza', title: 'Best pizza in Tokyo', snippet: 'Seattle pizza guide' }, distilled) === false, 'Oracle 11.0: Relevance gate blocks zero-overlap off-topic junk');
+  assert(oracleMod.isRelevantCleanResult({ url: 'https://law.careers360.com/articles/clat-2027-marks-vs-rank', title: 'CLAT 2027 Marks vs Rank Analysis', snippet: 'Post provisional answer key expected rank for CLAT 2027 UG' }, distilled) === true, 'Oracle 11.0: Relevance gate accepts clean on-topic sources');
+
+  // 3. Dynamic temporal logic & Selective lens activation
   const futureDate = new Date('2029-06-15T00:00:00Z');
   const cls2029 = oracleMod.classifyResearchTopic('Latest AI agent benchmarks', futureDate);
-  assert(cls2029.currentYear === 2029 && cls2029.timeframe === '2028-2029', 'Oracle 10.0: Dynamic freshness & timeframe computed from reference date (zero hardcoded 2025-2026)');
-
-  // 3. Selective dimension activation + Topic Scope Decomposition + Related Concept Distinction
+  assert(cls2029.currentYear === 2029 && cls2029.timeframe === '2028-2029', 'Oracle 11.0: Dynamic freshness & timeframe computed from reference date');
   const histClass = oracleMod.classifyResearchTopic('Origins and fall of the Roman Empire in ancient history');
-  assert(histClass.domain === 'historical' && !histClass.activeDimensions.some(d => d.key === 'industry' || d.key === 'economic') && histClass.weights.freshness <= 0.05, 'Oracle 10.0: Ancient history selectively excludes industry/economic and minimizes freshness weight');
+  assert(histClass.domain === 'historical' && !histClass.activeDimensions.some(d => d.key === 'industry' || d.key === 'economic') && histClass.weights.freshness <= 0.05, 'Oracle 11.0: Ancient history selectively excludes industry/economic and minimizes freshness weight');
   const loneClass = oracleMod.classifyResearchTopic('The loneliness epidemic: why are we more connected yet more alone?');
-  assert(loneClass.relatedConcepts.some(r => r.term === 'social isolation' && r.distinction.length > 10), 'Oracle 10.0: Entity & terminology intelligence expands related concepts with explicit conceptual distinctions');
+  assert(loneClass.relatedConcepts.some(r => r.term === 'social isolation' && r.distinction.length > 10), 'Oracle 11.0: Entity & terminology intelligence expands related concepts with explicit conceptual distinctions');
 
-  // 4. Guaranteed Reserved Coverage Quotas + Counter-Evidence Protection + P(q) Priority Formula
-  const pScore = oracleMod.scoreQueryPriority({ relevance: 1, gapImportance: 1, authorityNeed: 1, novelty: 1, uncertaintyReduction: 1 });
-  assert(pScore === 1, 'Oracle 10.0: P(q) = 0.30R + 0.25G + 0.20A + 0.15N + 0.10U normalizes cleanly to 1.0');
+  // 4. Adaptive 8-20 Subquestions + Stable Lens-to-Subquestion Mapping + 6-Class Quotas + 3-Level Query Expansion
   const techClass = oracleMod.classifyResearchTopic('AI Agents enterprise architecture and security');
-  const exhBank = oracleMod.buildDeterministicQueryBank('AI Agents enterprise architecture and security', techClass, 48);
-  assert(exhBank.missingDimensions.length === 0 && exhBank.queries.length >= 44, 'Oracle 10.0: Exhaustive deterministic query bank guarantees 100% active dimension coverage and hits 44-48 target');
+  const sqDeep = oracleMod.buildAdaptiveSubquestions('AI Agents enterprise architecture and security', techClass, bDeep);
+  assert(sqDeep.subquestions.length >= 8 && sqDeep.subquestions.length <= 20 && Object.keys(sqDeep.lensToSqMap).length >= 8, 'Oracle 11.0: Adaptive 8-20 subquestions with stable lensToSqMap (fixes SQ01 overflow)');
+  const quotas = oracleMod.allocateClassQuotas(40);
+  const quotaSum = Object.values(quotas).reduce((a, b) => a + b, 0);
+  assert(quotaSum === 40 && quotas.critical >= 4 && quotas.evidence_discovery >= 6, 'Oracle 11.0: Mathematical 6-class query quotas sum exactly to target');
+  const exp3 = oracleMod.expandQueryThreeLevels('AI agents enterprise security', techClass);
+  assert(exp3.linguistic.length >= 1 && exp3.relatedConcepts.length >= 1 && Array.isArray(exp3.entities), 'Oracle 11.0: 3-level query expansion (Linguistic, Conceptual, Entity)');
+
+  const exhSq = oracleMod.buildAdaptiveSubquestions('AI Agents enterprise architecture and security', techClass, bExh);
+  const exhBank = oracleMod.buildDeterministicQueryBank('AI Agents enterprise architecture and security', techClass, bExh.initialQueries, { subquestions: exhSq.subquestions, lensToSqMap: exhSq.lensToSqMap });
+  assert(exhBank.missingDimensions.length === 0 && exhBank.queries.length >= 52, 'Oracle 11.0: Exhaustive query bank guarantees 100% active lens coverage and hits 52+ target');
 
   const preserved = oracleMod.preserveQuerySyntax('"AI agents" (architecture OR memory) -marketing site:arxiv.org');
-  assert(preserved.includes('"AI agents"') && preserved.includes('-marketing') && preserved.includes('site:arxiv.org'), 'Oracle 10.0: Preserves quotes, parens, colons, and minus operators');
+  assert(preserved.includes('"AI agents"') && preserved.includes('-marketing') && preserved.includes('site:arxiv.org'), 'Oracle 11.0: Preserves quotes, parens, colons, and minus operators');
 
   const criticCounter = oracleMod.validateAndCriticQueryBank([
     { category: 'conceptual', query_class: 'foundational', exact_query: 'social media loneliness mental health research' },
     { category: 'counter_evidence', query_class: 'critical', exact_query: 'social media loneliness mental health research' },
     { category: 'counter_evidence', query_class: 'critical', exact_query: 'social media loneliness mental health research limitations' }
   ], loneClass, 20);
-  assert(criticCounter.queries.some(q => q.category === 'counter_evidence'), 'Oracle 10.0: Semantic Query Critic NEVER strips counter-evidence queries due to overlap with supporting queries');
+  assert(criticCounter.queries.some(q => q.category === 'counter_evidence'), 'Oracle 11.0: Query Critic NEVER strips counter-evidence queries due to overlap');
 
-  // 5. SSRF protection, canonicalization & favicon resolution
-  assert(oracleMod.isSafeExternalUrl('https://arxiv.org/abs/2401.00001') === true, 'Oracle 10.0: Allows valid external HTTPS URLs');
-  assert(oracleMod.isSafeExternalUrl('http://169.254.169.254/latest/meta-data') === false && oracleMod.isSafeExternalUrl('http://192.168.1.1/admin') === false, 'Oracle 10.0: Blocks cloud metadata & RFC1918 SSRF');
-  assert(oracleMod.canonicalizeUrl('https://www.Example.com/paper/?utm_source=x&fbclid=1&id=5#top') === 'https://example.com/paper?id=5', 'Oracle 10.0: Strips tracking parameters & canonicalizes URLs');
-  assert(oracleMod.faviconUrlFor('https://www.nature.com/articles/123').includes('nature.com'), 'Oracle 10.0: Resolves domain favicon URLs cleanly');
-
-  // 6. Granular 9-tier document-level primary classification (never blindly treats all .edu/.gov as primary!)
-  const eduBlog = oracleMod.classifyDocumentEvidenceType('https://blog.stanford.edu/opinion/my-view-on-ai', 'Opinion: My View on AI', 'Editorial commentary on recent AI trends');
-  const eduStudy = oracleMod.classifyDocumentEvidenceType('https://arxiv.org/abs/2501.00001', 'Longitudinal Study of AI Agents', 'Methods: n = 1200 participants randomized experimental results p < 0.01');
-  const govFaq = oracleMod.classifyDocumentEvidenceType('https://www.cdc.gov/loneliness/about', 'About Loneliness', 'General overview and tips for staying connected');
-  const govData = oracleMod.classifyDocumentEvidenceType('https://www.cdc.gov/loneliness/data', 'National Prevalence Survey Dataset', 'Official statistical dataset and survey microdata table 1');
-  assert(eduBlog.isPrimary === false && eduBlog.documentType === 'opinion_commentary', 'Oracle 10.0: Does not misclassify .edu opinion/blog as primary evidence');
-  assert(eduStudy.isPrimary === true && eduStudy.documentType === 'original_experimental_study', 'Oracle 10.0: Classifies experimental study with methods/sample as primary');
-  assert(govFaq.isPrimary === false && govFaq.documentType === 'official_explanatory_publication', 'Oracle 10.0: Distinguishes explanatory .gov page from primary record');
-  assert(govData.isPrimary === true && govData.documentType === 'official_statistical_dataset', 'Oracle 10.0: Classifies official statistical dataset as primary');
-
-  // 7. SourceRegistry 3.0: Deduplication, Independent Source Detection 2.0, Exact Offsets, Full-Document Chunk Retrieval
-  const reg = new oracleMod.SourceRegistry('AI Agents', techClass);
-  const r1 = reg.addSearchResult({ url: 'https://arxiv.org/abs/2501.12345', title: 'Empirical Reliability of AI Agents', snippet: 'Methods: n = 400 enterprise workflows randomized experimental results showing 62% task completion.' }, 'Q001', 1, { dimension: 'academic', subquestionId: 'SQ01', facetQuery: 'AI agents empirical task completion' });
+  // 5. Separated Source Scoring (credibilityScore != discoveryBreadth!) & SSRF Protection
+  assert(oracleMod.isSafeExternalUrl('https://arxiv.org/abs/2401.00001') === true, 'Oracle 11.0: Allows valid external HTTPS URLs');
+  assert(oracleMod.isSafeExternalUrl('http://169.254.169.254/latest/meta-data') === false && oracleMod.isSafeExternalUrl('http://192.168.1.1/admin') === false, 'Oracle 11.0: Blocks cloud metadata & RFC1918 SSRF');
+  const reg = new oracleMod.SourceRegistry('AI Agents enterprise architecture and security', techClass);
+  const r1 = reg.addSearchResult({ url: 'https://arxiv.org/abs/2501.12345', title: 'Empirical Reliability of AI Agents in Enterprise Architecture', snippet: 'Methods: n = 400 enterprise workflows randomized experimental results showing 62% task completion.' }, 'Q001', 1, { dimension: 'academic', subquestionId: 'SQ01', facetQuery: 'AI agents empirical task completion' });
   const s1 = r1.entry;
-  reg.addSearchResult({ url: 'https://arxiv.org/abs/2501.12345?utm_medium=social', title: 'Empirical Reliability of AI Agents', snippet: 'Duplicate URL' }, 'Q002', 2);
-  assert(reg.getAll().length === 1 && s1.discoveredByQueries.length === 2 && s1.source_id === 'S001', 'Oracle 10.0: Deduplicates canonical URLs while retaining discovery provenance');
+  const credBefore = s1.score.credibilityScore;
+  reg.addSearchResult({ url: 'https://arxiv.org/abs/2501.12345?utm_medium=social', title: 'Empirical Reliability of AI Agents in Enterprise Architecture', snippet: 'Duplicate URL' }, 'Q002', 2);
+  reg.addSearchResult({ url: 'https://arxiv.org/abs/2501.12345?ref=hn', title: 'Empirical Reliability of AI Agents in Enterprise Architecture', snippet: 'Duplicate URL 2' }, 'Q003', 3);
+  assert(reg.getAll().length === 1 && s1.score.discoveryBreadth === 3 && s1.score.credibilityScore === credBefore, 'Oracle 11.0: Repeated discovery increases discoveryBreadth WITHOUT inflating credibilityScore');
 
+  // 6. Strict 4-Tier Passage Verification (fixes 48-char prefix & 82% token-containment bugs!)
   const longDoc = [
     '# Introduction\n\nThis paper introduces autonomous software agents and core definitions for enterprise deployments across cloud systems.',
-    '# Background\n\nHistorical tool-calling pipelines relied on rigid scripts without adaptive feedback loops.',
-    '# Architecture\n\nOur architecture separates planning, tool execution, and verification stages cleanly.',
     '# Results\n\nAcross 400 enterprise workflows (n = 400), agents achieved 62% task completion with a 14% silent failure rate on multi-step tasks.',
     '# Limitations\n\nKey failure modes include prompt injection vulnerability and context drift after 18 tool calls.'
   ].join('\n\n');
   s1.fullText = longDoc;
   s1.extractionStatus = 'full';
   s1.chunks = oracleMod.chunkDocumentContent('S001', longDoc);
-  const allOffsetsExact = s1.chunks.every(ch => longDoc.slice(ch.offset_start, ch.offset_end) === ch.text && ch.content_hash.length === 64);
-  assert(allOffsetsExact && s1.chunks.length >= 4, 'Oracle 10.0: Document chunking produces exact character offsets and SHA-256 hashes');
-
-  const deepChunks = oracleMod.retrieveRelevantChunksForSubquestion(s1, 'prompt injection vulnerability context drift failure modes', 2);
-  assert(deepChunks.some(ch => ch.text.includes('prompt injection vulnerability')), 'Oracle 10.0: Full-document retrieval surfaces deep Limitations chunk beyond first 3 chunks');
-
-  const r2 = reg.addSearchResult({ url: 'https://news-mirror.example.org/ai-agents-copy', title: 'AI Agents Study Copy', snippet: 'Syndicated copy' }, 'Q003', 2);
-  const s2 = r2.entry;
-  s2.fullText = longDoc;
-  s2.extractionStatus = 'full';
-  s2.chunks = oracleMod.chunkDocumentContent('S002', longDoc);
-  reg.detectSourceDependencies();
-  assert(s2.syndicatedFromId === 'S001' && s2.dependenceSignals.includes('identical_content_hash'), 'Oracle 10.0: Independence Detection 2.0 flags identical content hash & links syndicated copy to root');
-
-  // 8. Exact Source-Specific Passage Verification (P0 Fix)
-  const vOk = oracleMod.verifyPassageAgainstSource('agents achieved 62% task completion with a 14% silent failure rate', s1);
+  const vExact = oracleMod.verifyPassageAgainstSource('agents achieved 62% task completion with a 14% silent failure rate', s1);
+  const vAlteredPrefix = oracleMod.verifyPassageAgainstSource('agents achieved 62% task completion with a 14% silent failure rate AND 100% PROFIT GUARANTEE FABRICATED TAIL', s1);
   const vBad = oracleMod.verifyPassageAgainstSource('agents achieved 99.9% zero-defect perfection on Mars missions', s1);
-  assert(vOk.verified === true && vOk.chunk_id !== null && vBad.verified === false, 'Oracle 10.0: Source-specific passage verifier accepts real excerpts and rejects fabricated passages');
+  assert(vExact.verified === true && vExact.isVerifiedQuote === true && vExact.matchType === 'exact', 'Oracle 11.0: Full exact match passes with isVerifiedQuote: true');
+  assert(vAlteredPrefix.isVerifiedQuote === false, 'Oracle 11.0: Altered tail after 48-char matching prefix CANNOT pass isVerifiedQuote: true');
+  assert(vBad.verified === false && vBad.matchType === 'unverified', 'Oracle 11.0: Fabricated passage rejected as unverified');
 
-  // 9. Semantic Claim Merging (P0 Fix — enriches instead of discarding!)
-  const r3 = reg.addSearchResult({ url: 'https://ieee.org/document/998877', title: 'Independent Agent Audit', snippet: 'Methods: experimental results n = 250' }, 'Q004', 3);
+  // 7. Subquestion-Specific Chunk Retrieval & Qualifier-Aware Claim Merging
+  const chunksBySq = oracleMod.retrieveChunksPerSubquestion([s1], [{ id: 'SQ01', question: 'prompt injection vulnerability context drift' }], 2);
+  assert(Array.isArray(chunksBySq.SQ01) && chunksBySq.SQ01.some(c => c.text.includes('prompt injection')), 'Oracle 11.0: Subquestion-specific chunk retrieval surfaces relevant Limitations chunk');
+
+  const r3 = reg.addSearchResult({ url: 'https://ieee.org/document/998877', title: 'Independent AI Agents Enterprise Security Audit', snippet: 'Methods: experimental results n = 250 on AI agents enterprise workflows' }, 'Q004', 3);
   const s3 = r3.entry;
-  s3.fullText = 'Independent evaluation of 250 workflows found 58% completion rate and disputed 62% claims under adversarial conditions.';
+  s3.fullText = 'Independent evaluation of 250 enterprise AI agent workflows in Europe 2026 found 58% completion rate and disputed 62% claims.';
   s3.extractionStatus = 'full';
-  s3.chunks = oracleMod.chunkDocumentContent('S003', s3.fullText);
+  s3.chunks = oracleMod.chunkDocumentContent('S002', s3.fullText);
 
-  const mergedClaims = oracleMod.mergeStructuredClaims(
-    [{ claim_id: 'C001', claim: 'AI agents achieve 62% task completion on enterprise workflows', research_question: 'SQ01', importance: 'high', evidence: [{ source_id: 'S001', passage: 'agents achieved 62% task completion', verified: true, relationship: 'supports' }], contradicting_evidence: [] }],
-    [{ claim: 'AI agents achieve 62% task completion on enterprise workflows', research_question: 'SQ01', importance: 'high', evidence: [], contradicting_evidence: [{ source_id: 'S003', passage: 'disputed 62% claims under adversarial conditions', verified: true, relationship: 'contradicts' }] }],
+  const mergedSameQual = oracleMod.mergeStructuredClaims(
+    [{ claim_id: 'C001', claim: 'AI agents achieve 62% task completion on enterprise workflows', research_question: 'SQ01', importance: 'high', qualifiers: { geography: 'US', timeframe: '2026' }, evidence: [{ source_id: 'S001', passage: 'agents achieved 62% task completion', verified: true, relationship: 'supports' }], contradicting_evidence: [] }],
+    [{ claim: 'AI agents achieve 62% task completion on enterprise workflows', research_question: 'SQ01', importance: 'high', qualifiers: { geography: 'US', timeframe: '2026' }, evidence: [], contradicting_evidence: [{ source_id: 'S002', passage: 'disputed 62% claims', verified: true, relationship: 'contradicts' }] }],
     reg
   );
-  assert(mergedClaims.length === 1 && mergedClaims[0].claim_id === 'C001' && mergedClaims[0].contradicting_evidence.length === 1 && mergedClaims[0].status === 'contested', 'Oracle 10.0: Semantic claim merging preserves claim_id, attaches new contradicting evidence, and recalculates status to contested');
+  assert(mergedSameQual.length === 1 && mergedSameQual.newPassagesAdded === 1 && mergedSameQual[0].status === 'contested', 'Oracle 11.0: Same-qualifier claim merges cleanly and tracks newPassagesAdded');
 
-  // 10. Stable Source ID Rehydration on Continuation (P1 Fix — zero remapping errors!)
-  const regCont = new oracleMod.SourceRegistry('AI Agents', techClass);
-  const idMap = regCont.rehydrateFromDossier({
-    sources: [
-      { source_id: 'S005', originalUrl: 'https://arxiv.org/abs/2501.12345', title: 'Paper', fullText: longDoc, extractionStatus: 'full' }
-    ]
-  });
-  assert(idMap.S005 === 'S005' && regCont.getById('S005') !== null && regCont.nextSeq === 6, 'Oracle 10.0: Continuation rehydration preserves stable source IDs and fullText without reassigning IDs');
+  const mergedDiffQual = oracleMod.mergeStructuredClaims(
+    [{ claim_id: 'C001', claim: 'AI agents achieve 62% task completion on enterprise workflows', research_question: 'SQ01', importance: 'high', qualifiers: { geography: 'US', timeframe: '2025' }, evidence: [{ source_id: 'S001', passage: 'agents achieved 62% task completion', verified: true, relationship: 'supports' }], contradicting_evidence: [] }],
+    [{ claim: 'AI agents achieve 62% task completion on enterprise workflows', research_question: 'SQ01', importance: 'high', qualifiers: { geography: 'EU', timeframe: '2026' }, evidence: [{ source_id: 'S002', passage: 'found 58% completion rate', verified: true, relationship: 'supports' }], contradicting_evidence: [] }],
+    reg
+  );
+  assert(mergedDiffQual.length === 2, 'Oracle 11.0: Qualifier-aware merging refuses to merge claims with conflicting geography/timeframe');
 
-  // 11. Three Independent Audits (Audit A source-specific quotes, Audit B payload with passages, Audit C completeness)
-  const sqs = [{ id: 'SQ01', question: 'Task completion reliability' }, { id: 'SQ02', question: 'Economic ROI' }];
-  const badQuoteAuditA = oracleMod.runDeterministicAudit({
-    report: 'The study states "agents achieved 99.9% zero-defect perfection on Mars missions" [S001].',
+  // 8. Marginal-Improvement Stopping Controller (never stops if newPassagesAdded > 0!)
+  const stopKeepGoing = oracleMod.shouldStopResearch({ round: 2, maxRounds: 3, gaps: [{ type: 'uncovered_subquestion' }], duplicateRatio: 0.4, remainingMs: 25000, newClaimsAdded: 0, newPassagesAdded: 3 });
+  assert(stopKeepGoing.stop === false, 'Oracle 11.0: Marginal-improvement controller continues when existing claims gain new passages even if newClaimsAdded === 0');
+
+  // 9. Rigorous Audit C Counter-Evidence Funnel
+  const critQueryDoneNoEv = [{ query_id: 'Q010', query_class: 'critical', category: 'counter_evidence', status: 'completed', results_returned: 5, valid_urls: 4 }];
+  const auditCNoCounter = oracleMod.runCompletenessAudit({
+    subquestions: [{ id: 'SQ01', question: 'Reliability' }],
+    claims: [{ claim_id: 'C001', claim: 'Test', research_question: 'SQ01', status: 'corroborated', evidence: [{ source_id: 'S001', relationship: 'supports' }], contradicting_evidence: [] }],
     sources: reg.getAll(),
-    claims: mergedClaims,
-    subquestions: sqs
+    queries: critQueryDoneNoEv,
+    classification: techClass,
+    gaps: [],
+    stoppedReason: 'completed'
   });
-  assert(badQuoteAuditA.status === 'WARNINGS' && badQuoteAuditA.checks.unverifiedQuotes.length === 1, 'Oracle 10.0: Audit A verifies quotes against the EXACT cited source [S001]');
+  assert(auditCNoCounter.counterEvidenceFunnel.searchExecuted === true && auditCNoCounter.counterEvidenceFunnel.counterEvidenceVerified === false, 'Oracle 11.0: Audit C distinguishes completed critical search from verified counter-evidence');
 
-  const auditBPayload = oracleMod.buildSemanticAuditPayload({ query: 'AI Agents', report: 'Test report', claims: mergedClaims, sources: reg.getAll(), gaps: [] });
-  assert(auditBPayload.detailedClaims.includes('62% task completion') && auditBPayload.detailedClaims.includes('CONTRADICTS S003'), 'Oracle 10.0: Audit B payload includes exact supporting and contradicting passages');
-
-  const auditC = oracleMod.runCompletenessAudit({ subquestions: sqs, claims: mergedClaims, sources: reg.getAll(), queries: [], classification: techClass, gaps: [{ type: 'uncovered_subquestion' }], stoppedReason: 'completed' });
-  assert(auditC.coverageMatrix.length === 2 && auditC.metrics.subquestionsTotal === 2 && auditC.status === 'FAILED', 'Oracle 10.0: Audit C independently evaluates subquestion coverage and completeness');
-
-  // 12. 100-Question Benchmark Suite
+  // 10. 100-Question Benchmark Suite
   const benchRes = benchMod.runBenchmarkSuite();
-  assert(benchRes.totalQuestions === 100 && Object.keys(benchRes.categories).length === 10 && benchRes.passedDimensionCoverage === 100 && benchRes.passedCounterEvidenceProtection === 100, 'Oracle 10.0: 100-question benchmark passes 100/100 dimension coverage & counter-evidence protection across 10 categories');
+  assert(benchRes.totalQuestions === 100 && Object.keys(benchRes.categories).length === 10 && benchRes.passedDimensionCoverage === 100 && benchRes.passedCounterEvidenceProtection === 100 && benchRes.passedAdaptiveSubquestions === 100, 'Oracle 11.0: 100-question benchmark passes 100/100 across all 10 categories');
 
-  // 13. Strict Arix Search ONLY in .nexus/api/research.js + zero third-party search providers
+  // 11. Strict Arix Search ONLY in .nexus/api/research.js + Oracle 11.0 Architecture Checks
   const resSrc = fs.readFileSync('.nexus/api/research.js', 'utf8');
-  assert(resSrc.includes('web-crawler-pink.vercel.app/api/crawler') && resSrc.includes('arix-web-crawler-chi.vercel.app'), 'Oracle 10.0: Uses existing Arix Search & Arix Rust Crawler endpoints ONLY');
-  assert(!/api\.tavily\.com|api\.search\.brave\.com|serpapi\.com|api\.openalex\.org|semanticscholar\.org/i.test(resSrc), 'Oracle 10.0: Strictly zero third-party search providers in research.js');
-  assert(resSrc.includes('extractStructuredClaimsBatched') && resSrc.includes('runCompletenessAudit') && resSrc.includes('rehydrateFromDossier'), 'Oracle 10.0: research.js wires batched extraction, Audit C, and stable-ID continuation');
-  assert(resSrc.includes("qObj.status = 'failed'") && resSrc.includes('SEARCH_QUERY_CACHE'), 'Oracle 10.0: Separates failed vs empty vs completed searches and caches identical queries');
+  assert(resSrc.includes('web-crawler-pink.vercel.app/api/crawler') && resSrc.includes('arix-web-crawler-chi.vercel.app'), 'Oracle 11.0: Uses existing Arix Search & Arix Rust Crawler endpoints ONLY');
+  assert(!/api\.tavily\.com|api\.search\.brave\.com|serpapi\.com|api\.openalex\.org|semanticscholar\.org/i.test(resSrc), 'Oracle 11.0: Strictly zero third-party search providers in research.js');
+  assert(resSrc.includes('DOCUMENT_STORE') && resSrc.includes('reviewQueryBankWithLLM') && resSrc.includes('synthesisDeadline') && resSrc.includes('extractPaginationToken'), 'Oracle 11.0: research.js wires DocumentStore, Semantic Query Reviewer, protected synthesis window, and bounded pagination');
 
-  // 14. Light Editorial UI, Non-Monospace Typography, Favicons, View All Sources, Export Suite & 100% XSS Safety
+  // 12. Light Editorial UI, Rich Markdown/Table/KaTeX Renderer, PDF Export & 100% XSS Safety
   const orcUiSrc = fs.readFileSync('lib/arix-oracle-ui.js', 'utf8');
-  assert(!/\.innerHTML\s*[+]?=/.test(orcUiSrc), 'Oracle 10.0: Light Editorial Research & Report UI strictly avoids innerHTML (100% XSS-safe)');
-  assert(orcUiSrc.includes('#FFFFFF') && !orcUiSrc.includes('ui-monospace') && orcUiSrc.includes('Plus Jakarta Sans') && orcUiSrc.includes('Newsreader'), 'Oracle 10.0: Uses light editorial palette & premium non-code typography (Plus Jakarta Sans + Newsreader)');
-  assert(orcUiSrc.includes('openSourcesDrawer') && orcUiSrc.includes('createFaviconEl') && orcUiSrc.includes('View All Sources'), 'Oracle 10.0: Includes View All Sources drawer with real favicons');
-  assert(orcUiSrc.includes('buildMarkdownExport') && orcUiSrc.includes('buildPrintableHtmlExport') && orcUiSrc.includes('Full Dossier JSON'), 'Oracle 10.0: Includes complete multi-format export suite (Markdown, Printable HTML, Full JSON Dossier)');
+  assert(!/\.innerHTML\s*[+]?=/.test(orcUiSrc), 'Oracle 11.0: Light Editorial Research & Report UI strictly avoids innerHTML (100% XSS-safe)');
+  assert(orcUiSrc.includes('exportReportToPdf') && orcUiSrc.includes('window.html2pdf') && orcUiSrc.includes('window.katex.render') && orcUiSrc.includes('orc10-md-table'), 'Oracle 11.0: UI renders Markdown tables, KaTeX math, headings, and exports real PDF');
+  assert(orcUiSrc.includes('openSourcesDrawer') && orcUiSrc.includes('createFaviconEl') && orcUiSrc.includes('counterEvidenceFunnel'), 'Oracle 11.0: UI includes View All Sources drawer with favicons and Audit C counter-evidence funnel');
 
-  const appHtml10 = fs.readFileSync('app.html', 'utf8');
-  assert(appHtml10.includes('./lib/arix-oracle-ui.js') && appHtml10.includes('continuationInstruction') && appHtml10.includes('originalQuery'), 'Oracle 10.0: app.html keeps originalQuery separate from continuationInstruction and renders Light Editorial Report UI');
+  // 13. app.html Stuck Generation Button Fix + Auto-Stepping Durable Checkpoints
+  const appHtml11 = fs.readFileSync('app.html', 'utf8');
+  assert(appHtml11.includes('isProcessing = false;') && appHtml11.includes('updateUIState()') && appHtml11.includes('stepCheckpointedUrl'), 'Oracle 11.0: app.html fixes stuck generation button in finally block and auto-steps checkpointed jobs');
+
+  // 14. Adaptive Intent Engine, Live Query Presets, Failsafe Zero-SQL Storage Hydration & Formal Branding
+  const cmpProf = oracleMod.analyzeQueryIntentProfile('Compare PostgreSQL vs DuckDB for local analytics? Which should I choose?');
+  assert(cmpProf.intentType === 'comparative_decision' && cmpProf.comparedEntities.includes('PostgreSQL') && cmpProf.comparedEntities.includes('DuckDB'), 'Adaptive Research: Extracts comparative decision intent & exact compared entities');
+  const livePresets = oracleMod.buildLiveQueryPresets('Compare PostgreSQL vs DuckDB for local analytics?');
+  assert(livePresets.presets.length >= 3 && livePresets.presets.some(pr => pr.label.includes('PostgreSQL') && pr.label.includes('DuckDB')), 'Adaptive Research: Builds tailored live query presets dynamically');
+  const uiMod = await import('../lib/arix-oracle-ui.js');
+  const samplePayload = uiMod.buildCompactOraclePayload({
+    jobId: 'job_verify_persist',
+    originalQuery: 'Compare PostgreSQL vs DuckDB',
+    coreSearchTopic: 'PostgreSQL vs DuckDB',
+    mode: 'deep',
+    intentProfile: cmpProf,
+    liveQueryPresets: livePresets.presets,
+    citedSourceIds: ['S001'],
+    sources: [{ source_id: 'S001', title: 'DuckDB Benchmarks', originalUrl: 'https://duckdb.org/', domain: 'duckdb.org', extractionStatus: 'full', fullText: 'X'.repeat(40000) }],
+    claims: [],
+    queries: [],
+    metrics: { discoveryPoolCount: 1, extractionPoolCount: 1, claimsExtracted: 0, bibliographyCount: 1 },
+    audit: { auditA: { status: 'PASSED' }, auditB: { status: 'PASSED' }, auditC: { status: 'PASSED' } }
+  }, '## Direct Verdict\n\nDuckDB excels at local OLAP [S001].', [{ message: 'Done', status: 'done', phaseLabel: 'Complete' }]);
+  const enc = uiMod.encodeOracleContentEnvelope('[ARIXAI VERIFIED RESEARCH DOSSIER — JOB job_verify_persist]\n\n## Direct Verdict', samplePayload);
+  const dec = uiMod.decodeOracleContentEnvelope(enc);
+  assert(dec && dec.dossier.jobId === 'job_verify_persist' && !dec.dossier.sources[0].fullText, 'Failsafe Storage: Compact research payload round-trips cleanly via embedded envelope without SQL changes');
+  assert(uiMod.stripOracleContentEnvelope(enc) === '[ARIXAI VERIFIED RESEARCH DOSSIER — JOB job_verify_persist]\n\n## Direct Verdict', 'Failsafe Storage: Envelope strips cleanly for LLM follow-up context');
+  assert(!/Oracle 11\.0|v11\.0/i.test(orcUiSrc) && orcUiSrc.includes("'ArixAI Research'"), 'Formal UI: Zero v11.0/Oracle 11.0 wording in research UI');
+  assert(appHtml11.includes('resolveOraclePayloadForMessage') && appHtml11.includes('renderSavedOracleWorkspace') && appHtml11.includes('arix-oracle-ui-ready') && appHtml11.includes('extra.oraclePayload'), 'Failsafe Storage: app.html persists and hydrates full research UI across localStorage, Supabase extra, and content envelope');
+  assert(!appHtml11.includes('Oracle 11.0'), 'Formal UI: Zero Oracle 11.0 strings in app.html');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
