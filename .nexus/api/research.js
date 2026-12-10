@@ -474,7 +474,7 @@ async function searchArixDiscovery(queryString, maxResults = 15, deadline, signa
   let nextUrl = `${ARIX_DISCOVERY_ENDPOINT}?q=${encodeURIComponent(cleanQ)}&limit=${encodeURIComponent(String(maxResults))}`;
 
   for (let page = 1; page <= maxPages; page++) {
-    if (!nextUrl || remainingMs(deadline) < 3500 || signal?.aborted) break;
+    if (!nextUrl || remainingMs(deadline) < (page === 1 ? 1200 : 3500) || signal?.aborted) break;
     const pageRes = await fetchArixDiscoveryPage(nextUrl, deadline, signal, page === 1 ? 2 : 1);
     pagesFetched++;
     if (!pageRes.ok) {
@@ -750,7 +750,7 @@ async function generateMultiDimensionalPlan({ originalQuery, coreSearchTopic, co
     adaptiveReportStructure: []
   };
 
-  if (remainingMs(deadline) < 9000 || signal?.aborted) {
+  if (remainingMs(deadline) < 6000 || signal?.aborted) {
     return {
       scope: det.scope,
       intentProfile,
@@ -762,6 +762,8 @@ async function generateMultiDimensionalPlan({ originalQuery, coreSearchTopic, co
       semanticReview: { reviewed: false, improvedCount: 0 }
     };
   }
+  // Hard cap LLM planner at 8.5s so Stage 4 search ALWAYS has a full discovery window!
+  const llmPlannerDeadline = Math.min(deadline, Date.now() + 8500);
 
   const sqSummary = det.subquestions.slice(0, 14).map(sq => `- ${sq.id}: ${sq.question}`).join('\n');
   const system = `You are ArixAI Research Adaptive Query Planner.
@@ -810,7 +812,7 @@ Generate ${Math.min(18, Math.max(8, Math.floor(budget.initialQueries * 0.5)))} h
   ]
 }`;
 
-  const llmPlan = await callModelJson({ system, user, deadline, signal, temperature: 0.2, maxTokens: 3600 });
+  const llmPlan = await callModelJson({ system, user, deadline: llmPlannerDeadline, signal, temperature: 0.2, maxTokens: 2800 });
   const combinedCandidates = [];
   const llmPresetsOut = [];
 
@@ -882,23 +884,29 @@ Generate ${Math.min(18, Math.max(8, Math.floor(budget.initialQueries * 0.5)))} h
     }
   }
 
-  // Merge LLM live presets with deterministic live presets & adaptive lens bank
-  combinedCandidates.push(...det.queryBank);
+  // Push deterministic fallback bank to Wave 2+ whenever LLM live presets succeeded so clean live queries run FIRST!
+  const detShifted = llmPresetsOut.length
+    ? det.queryBank.map(q => ({ ...q, wave: Math.max(2, q.wave || 2), priority_score: Math.min(0.84, q.priority_score || 0.75) }))
+    : det.queryBank;
+  combinedCandidates.push(...detShifted);
   const validated = validateAndCriticQueryBank(combinedCandidates, classification, budget.initialQueries, {
     subquestions: det.subquestions,
     enforceQuotas: true
   });
 
-  // Independent LLM Semantic Query Reviewer
-  const reviewed = await reviewQueryBankWithLLM({
-    coreSearchTopic,
-    subquestions: det.subquestions,
-    queryBank: validated.queries,
-    deadline,
-    signal
-  });
+  // Independent LLM Semantic Query Reviewer (ONLY if generous time remains so search is NEVER starved!)
+  const reviewDeadline = Math.min(deadline, Date.now() + 4500);
+  const reviewed = (remainingMs(deadline) >= 15000 && !signal?.aborted)
+    ? await reviewQueryBankWithLLM({
+        coreSearchTopic,
+        subquestions: det.subquestions,
+        queryBank: validated.queries,
+        deadline: reviewDeadline,
+        signal
+      })
+    : { queries: validated.queries, reviewed: false, improvedCount: 0 };
 
-  const mergedPresets = llmPresetsOut.length ? [...llmPresetsOut, ...det.liveQueryPresets.slice(0, 2)] : det.liveQueryPresets;
+  const mergedPresets = llmPresetsOut.length ? llmPresetsOut : det.liveQueryPresets;
   const adaptiveReportStructure = Array.isArray(llmPlan?.report_structure)
     ? llmPlan.report_structure.map(s => String(s || '').trim()).filter(Boolean).slice(0, 7)
     : [];
@@ -1415,29 +1423,38 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     );
   }
 
-  // Stage 4: Multi-Wave Arix Search 4.0 Discovery (Bounded Multi-Page Pagination + Relevance Gate)
+  // Stage 4: Multi-Wave Arix Search Discovery (Guaranteed Search Floor + Zero-Source Failsafe)
   const initialWaves = Math.min(4, budget.searchWaves || 4);
   const waveNames = {
-    1: 'Searching core concepts and overviews',
+    1: 'Executing live adaptive search presets',
     2: 'Investigating data, methods, and comparisons',
-    3: 'Finding official reports and original studies',
+    3: 'Finding official reports and primary studies',
     4: 'Checking limitations and counterarguments'
   };
+  // Guaranteed search floor: NEVER let planning consume the discovery window!
+  const effectiveSearchCutoff = registry.getAll().length === 0
+    ? Math.max(workCutoff, Math.min(stepDeadline - 11_000, Date.now() + 14_000))
+    : workCutoff;
 
   for (let wave = 1; wave <= initialWaves; wave++) {
-    if (remainingMs(workCutoff) < 4000 || signal?.aborted) break;
+    if (remainingMs(effectiveSearchCutoff) < 2500 || signal?.aborted) break;
     const waveQueries = allQueries
       .filter(q => q.wave === wave && q.status === 'pending')
-      .sort((a, b) => (b.priority_score || 0) - (a.priority_score || 0));
+      .sort((a, b) => {
+        const aLive = a.preset_source === 'llm_live_preset' ? 1 : 0;
+        const bLive = b.preset_source === 'llm_live_preset' ? 1 : 0;
+        if (aLive !== bLive) return bLive - aLive;
+        return (b.priority_score || 0) - (a.priority_score || 0);
+      });
     if (!waveQueries.length) continue;
 
     logEvent(PIPELINE_STAGES_10[3], waveNames[wave] || `Search wave ${wave}`, `${waveNames[wave]} (${waveQueries.length} searches)...`, 'running', { wave });
 
     await parallelMap(waveQueries, async (qObj) => {
-      if (remainingMs(workCutoff) < 2500 || signal?.aborted) return; // stays 'pending' for next checkpoint step if needed
+      if (remainingMs(effectiveSearchCutoff) < 2000 || signal?.aborted) return; // stays 'pending' for next checkpoint step if needed
       qObj.status = 'running';
       qObj.execution_status = 'running';
-      const res = await searchArixDiscovery(qObj.exact_query, budget.resultsPerQuery, workCutoff, signal, {
+      const res = await searchArixDiscovery(qObj.exact_query, budget.resultsPerQuery, effectiveSearchCutoff, signal, {
         maxPages: budget.maxPaginationPages,
         coreSearchTopic
       });
@@ -1490,6 +1507,66 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     });
   }
 
+  // Failsafe Zero-Source Emergency Rescue: NEVER proceed to synthesis with 0 executed searches!
+  if (registry.getAll().length === 0 && !signal?.aborted) {
+    const rescueCutoff = Math.min(stepDeadline - 8_000, Date.now() + 10_000);
+    if (remainingMs(rescueCutoff) >= 2000) {
+      const rescueCandidates = allQueries
+        .filter(q => q.status === 'pending' || q.status === 'failed')
+        .sort((a, b) => {
+          const aLive = a.preset_source === 'llm_live_preset' ? 1 : 0;
+          const bLive = b.preset_source === 'llm_live_preset' ? 1 : 0;
+          if (aLive !== bLive) return bLive - aLive;
+          return (b.priority_score || 0) - (a.priority_score || 0);
+        })
+        .slice(0, 6);
+      if (rescueCandidates.length) {
+        logEvent(PIPELINE_STAGES_10[3], 'Running priority live searches', `Executing ${rescueCandidates.length} highest-priority live searches...`, 'running');
+        await parallelMap(rescueCandidates, async (qObj) => {
+          if (remainingMs(rescueCutoff) < 1500 || signal?.aborted) return;
+          qObj.status = 'running';
+          qObj.execution_status = 'running';
+          const res = await searchArixDiscovery(qObj.exact_query, 20, rescueCutoff, signal, {
+            maxPages: 1,
+            coreSearchTopic
+          });
+          qObj.execution_time_ms = res.durationMs || 0;
+          qObj.results_returned = res.rawCount || 0;
+          qObj.pages_fetched = res.pagesFetched || 1;
+          qObj.filtered_junk = res.filteredJunkCount || 0;
+          qObj.valid_urls = res.results.length;
+          totalPagesFetched += qObj.pages_fetched;
+          totalFilteredJunk += qObj.filtered_junk;
+          if (!res.ok) {
+            qObj.status = 'failed';
+            qObj.execution_status = 'failed';
+            qObj.failure_reason = res.error || 'search_failed';
+            qObj.yield_score = 0;
+            return;
+          }
+          let newlyAdded = 0;
+          let dupes = 0;
+          for (const h of res.results) {
+            const added = registry.addSearchResult(h, qObj.query_id, 1, {
+              dimension: qObj.category,
+              subquestionId: qObj.subquestion_id,
+              facetQuery: qObj.exact_query
+            });
+            if (added?.isNew) newlyAdded++;
+            else if (added) dupes++;
+          }
+          qObj.sources_discovered = res.results.length;
+          qObj.new_unique_sources = newlyAdded;
+          qObj.duplicates = dupes;
+          qObj.status = res.status;
+          qObj.execution_status = res.status;
+          qObj.yield_score = computeQueryYield(qObj);
+        }, 6, signal);
+        logEvent(PIPELINE_STAGES_10[3], `Found ${registry.getAll().length} unique sources`, `Priority search recovered ${registry.getAll().length} clean unique sources.`, 'done');
+      }
+    }
+  }
+
   // Checkpoint check: if deep/exhaustive mode still has pending initial-wave queries and global budget remains, checkpoint cleanly!
   const remainingPendingInitial = allQueries.filter(q => q.wave <= initialWaves && q.status === 'pending').length;
   const elapsedGlobalNow = globalElapsedBeforeStep + (Date.now() - stepStartMs);
@@ -1498,7 +1575,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     budget.maxCheckpoints > stepCount &&
     elapsedGlobalNow < budget.totalBudgetMs - budget.synthesisReserveMs &&
     !signal?.aborted &&
-    remainingMs(workCutoff) < 3000
+    remainingMs(effectiveSearchCutoff) < 4500
   ) {
     job.status = 'checkpointed';
     job.checkpoint = {

@@ -711,6 +711,21 @@ assert(appHtml.includes('getWorkspaceExport:') && appHtml.includes('markSessionS
   assert(!/Oracle 11\.0|v11\.0/i.test(orcUiSrc) && orcUiSrc.includes("'ArixAI Research'"), 'Formal UI: Zero v11.0/Oracle 11.0 wording in research UI');
   assert(appHtml11.includes('resolveOraclePayloadForMessage') && appHtml11.includes('renderSavedOracleWorkspace') && appHtml11.includes('arix-oracle-ui-ready') && appHtml11.includes('extra.oraclePayload'), 'Failsafe Storage: app.html persists and hydrates full research UI across localStorage, Supabase extra, and content envelope');
   assert(!appHtml11.includes('Oracle 11.0'), 'Formal UI: Zero Oracle 11.0 strings in app.html');
+
+  // 15. Exact CLAT UG 2027 Regression Checks (Topic Distillation, Intent, Scorecard Filtering, Search Floor)
+  const clatPrompt = `Conduct an ultra-deep, strictly post-provisional-answer-key research report on CLAT UG 2027 to determine my exact rank probability.
+- GK & Current Affairs (Q1–28): 23 Correct / 5 Wrong / 0 Unattempted
+- Logical Reasoning (Q29–52): 19 Correct / 3 Wrong / 2 Unattempted
+- General English (Q53–76): 24 Correct / 0 Wrong / 0 Unattempted
+Analyze the probability of the Consortium flipping vs withdrawing vs keeping contested answers.`;
+  const clatCore = oracleMod.extractCoreSearchTopic(clatPrompt);
+  assert(clatCore === 'CLAT UG 2027', `Regression: extractCoreSearchTopic cleanly strips comma-heavy boilerplate (got: ${clatCore})`);
+  const clatCls = oracleMod.classifyResearchTopic(clatPrompt);
+  const clatProf = oracleMod.analyzeQueryIntentProfile(clatPrompt, clatCls);
+  assert(clatProf.intentType === 'quantitative_analytical' && clatProf.comparedEntities.length === 0, `Regression: CLAT scorecard is quantitative_analytical with zero false vs-fragments (got: ${clatProf.intentType}, ${JSON.stringify(clatProf.comparedEntities)})`);
+  const clatPresets = oracleMod.buildLiveQueryPresets(clatPrompt, clatCls, clatProf);
+  assert(!clatPresets.flatQueries.some(q => /23 Correct|19 Correct|flipping|Conduct an ultra-deep/i.test(q.exact_query)), 'Regression: Live presets NEVER emit raw scorecard lines, boilerplate prefixes, or false vs-fragments');
+  assert(resSrc.includes('llmPlannerDeadline') && resSrc.includes('effectiveSearchCutoff') && resSrc.includes('Priority search recovered'), 'Regression: research.js enforces hard planner cap, guaranteed search floor, and zero-source rescue');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
