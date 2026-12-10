@@ -108,10 +108,22 @@ const BASE_HEADERS = Object.freeze({
     'Cross-Origin-Resource-Policy': 'same-site',
 });
 
+function isAllowedStorageOrigin(req, origin) {
+    if (!origin) return false;
+    if (APP_ORIGINS.has(origin)) return true;
+    try {
+        const parsed = new URL(origin);
+        if (req.url && parsed.origin === new URL(req.url).origin) return true;
+        const host = parsed.hostname.toLowerCase();
+        if (host === 'localhost' || host === '127.0.0.1' || host === 'arix-ai.vercel.app' || host === 'arix.ai' || host.endsWith('.arix.ai')) return true;
+    } catch {}
+    return false;
+}
+
 function responseHeaders(req) {
     const headers = new Headers(BASE_HEADERS);
     const origin = String(req.headers.get('origin') || '').trim();
-    if (APP_ORIGINS.has(origin)) {
+    if (isAllowedStorageOrigin(req, origin)) {
         headers.set('Access-Control-Allow-Origin', origin);
         headers.set('Access-Control-Allow-Credentials', 'true');
         headers.set('Vary', 'Origin');
@@ -158,7 +170,7 @@ function requireConfig() {
 
 function requireBrowserOrigin(req) {
     const origin = String(req.headers.get('origin') || '').trim();
-    if (!origin || !APP_ORIGINS.has(origin)) {
+    if (!origin || !isAllowedStorageOrigin(req, origin)) {
         const error = new Error('Origin not allowed.');
         error.code = 'ORIGIN_DENIED';
         throw error;
