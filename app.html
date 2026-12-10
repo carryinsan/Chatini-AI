@@ -2545,7 +2545,9 @@ window.onload = async () => {
     const projectId = urlParams.get('project');
     const isDeepLink = !!(shareId || fullChatId || projectId);
     if (!isDeepLink) {
-        if (chats.length > 0) await loadChat(chats[0].id);
+        const lastChatId = localStorage.getItem('arix_last_chat_id');
+        const targetChat = (lastChatId && chats.find(c => String(c.id) === String(lastChatId))) || chats[0];
+        if (targetChat) await loadChat(targetChat.id);
         else createNewChat();
     } else {
         messages = [];
@@ -4769,11 +4771,11 @@ function safePersistSessionsToLocalStorage(chatsList, priorityChatId = '') {
         localStorage.setItem('arix_sessions', JSON.stringify(chatsList));
         return true;
     } catch (e) {
-        // QuotaExceededError failsafe: free dossier cache first, then strip heavy envelopes from older chats while keeping priorityChatId 100% intact
+        // QuotaExceededError failsafe: prune older dossier cache & deduplicate older chat payloads while keeping priorityChatId intact
         try {
             const rawDossiers = JSON.parse(localStorage.getItem('arix_oracle_dossiers_v11') || '[]');
-            if (Array.isArray(rawDossiers) && rawDossiers.length > 1) {
-                localStorage.setItem('arix_oracle_dossiers_v11', JSON.stringify(rawDossiers.slice(0, 1)));
+            if (Array.isArray(rawDossiers) && rawDossiers.length > 3) {
+                localStorage.setItem('arix_oracle_dossiers_v11', JSON.stringify(rawDossiers.slice(0, 3)));
             }
         } catch (_) {}
         try {
@@ -4784,7 +4786,6 @@ function safePersistSessionsToLocalStorage(chatsList, priorityChatId = '') {
                     ...c,
                     messages: (Array.isArray(c?.messages) ? c.messages : []).map(m => ({
                         ...m,
-                        content: (typeof stripOracleEnvelopeLocal === 'function') ? stripOracleEnvelopeLocal(m?.content) : m?.content,
                         oraclePayload: undefined,
                         sources: Array.isArray(m?.sources) ? m.sources.slice(0, 20) : m?.sources
                     }))
@@ -4793,34 +4794,11 @@ function safePersistSessionsToLocalStorage(chatsList, priorityChatId = '') {
             localStorage.setItem('arix_sessions', JSON.stringify(compactChats));
             return true;
         } catch (_) {
-            try { localStorage.removeItem('arix_oracle_dossiers_v11'); } catch (_) {}
             try {
-                const activeAndRecent = chatsList.slice(0, 12).map((c, idx) => {
-                    const isPriority = String(c?.id) === String(priorityChatId) || idx === 0;
-                    if (isPriority) return c;
-                    return {
-                        ...c,
-                        messages: (Array.isArray(c?.messages) ? c.messages : []).map(m => ({
-                            id: m?.id,
-                            role: m?.role,
-                            modelId: m?.modelId,
-                            content: String((typeof stripOracleEnvelopeLocal === 'function') ? stripOracleEnvelopeLocal(m?.content) : (m?.content || '')).slice(0, 8000),
-                            attachmentsMeta: m?.attachmentsMeta || []
-                        }))
-                    };
-                });
-                localStorage.setItem('arix_sessions', JSON.stringify(activeAndRecent));
-                return true;
-            } catch (_) {
-                try {
-                    const activeOnly = chatsList.filter(c => String(c?.id) === String(priorityChatId)).slice(0, 1);
-                    if (activeOnly.length) {
-                        localStorage.setItem('arix_sessions', JSON.stringify(activeOnly));
-                        return true;
-                    }
-                } catch (_) {}
-                return false;
-            }
+                const activeOnly = chatsList.filter(c => String(c?.id) === String(priorityChatId)).slice(0, 1);
+                if (activeOnly.length) localStorage.setItem('arix_sessions', JSON.stringify(activeOnly));
+            } catch (_) {}
+            return false;
         }
     }
 }
@@ -4864,6 +4842,7 @@ function saveCurrentChat() {
     
     if (chatIndex > -1) chats[chatIndex] = chatData; 
     else chats.unshift(chatData);
+    try { if (currentChatId) localStorage.setItem('arix_last_chat_id', String(currentChatId)); } catch (_) {}
     safePersistSessionsToLocalStorage(chats, currentChatId);
     renderHistoryList(); // Refresh the UI immediately after saving
 }
@@ -4889,6 +4868,7 @@ async function loadChat(id) {
     if (chat) { 
         if (typeof cancelEditMessage === 'function') cancelEditMessage();
         currentChatId = chat.id; 
+        try { localStorage.setItem('arix_last_chat_id', String(chat.id)); } catch (_) {}
         messages = chat.messages || []; 
         window.MSG_SOURCES = window.MSG_SOURCES || {};
         (messages || []).forEach(m => {
@@ -6996,9 +6976,18 @@ function flushPendingOracleHydrations() {
     for (const item of queue) {
         if (!item || !item.container || !item.container.isConnected) continue;
         item.container.textContent = '';
-        window.ArixOracleUI.renderSavedOracleWorkspace(item.container, item.payload, {
-            onContinue: buildOracleContinueHandler(item.fallbackTopic)
-        });
+        try {
+            window.ArixOracleUI.renderSavedOracleWorkspace(item.container, item.payload, {
+                onContinue: buildOracleContinueHandler(item.fallbackTopic)
+            });
+        } catch (err) {
+            console.warn('[ArixAI] Pending research hydration fallback:', err);
+            const fallbackText = stripOracleEnvelopeLocal(item.payload?.report || item.payload?.dossier?.report || '');
+            const fb = document.createElement('div');
+            fb.className = 'msg-content bg-white border border-gray-200 rounded-2xl p-6 text-gray-800 shadow-sm prose max-w-none';
+            fb.innerHTML = (typeof parseRichText === 'function') ? parseRichText(fallbackText, false, 'res_fb') : escapeMessageHtml(fallbackText);
+            item.container.appendChild(fb);
+        }
     }
 }
 
@@ -8233,6 +8222,12 @@ if (
         window.__arixOraclePendingAction = '';
         window.__arixOraclePendingInstruction = '';
 
+        if (!window.ArixOracleUI) {
+            await new Promise((resolve) => {
+                const timer = setTimeout(resolve, 2500);
+                window.addEventListener('arix-oracle-ui-ready', () => { clearTimeout(timer); resolve(); }, { once: true });
+            });
+        }
         const oracleTerm = (window.ArixOracleUI && typeof window.ArixOracleUI.createOracleLiveTerminal === 'function')
             ? window.ArixOracleUI.createOracleLiveTerminal(oracleMount, {
                 query: originalTopic,
@@ -8253,7 +8248,6 @@ if (
         let oracleRenderedComplete = false;
         let oracleFinalReportText = '';
         let oracleAborted = false;
-        let oracleErrorMessage = '';
         activeAbortController = new AbortController();
         try {
             let nextUrl = '/api/research';
@@ -8323,9 +8317,8 @@ if (
                                         break;
                                     }
                                     if (data.error) {
-                                        oracleErrorMessage = String(data.error || 'Research execution failed');
-                                        if (oracleTerm) oracleTerm.appendLog('Error: ' + oracleErrorMessage, 'error', 'Research encountered an issue');
-                                        sendTelemetry(currentAction, activeModelId, 'error', oracleErrorMessage);
+                                        if (oracleTerm) oracleTerm.appendLog('Error: ' + data.error, 'error', 'Research encountered an issue');
+                                        sendTelemetry(currentAction, activeModelId, 'error', data.error);
                                         stepFinished = true;
                                         break;
                                     }
@@ -8344,9 +8337,8 @@ if (
                 oracleAborted = true;
                 if (oracleTerm) oracleTerm.appendLog('Research stopped by user.', 'info', 'Research stopped');
             } else {
-                oracleErrorMessage = String(err?.message || 'Could not connect to ArixAI Research service.');
-                if (oracleTerm) oracleTerm.appendLog(oracleErrorMessage, 'error', 'Connection error');
-                sendTelemetry(currentAction, activeModelId, 'error', oracleErrorMessage);
+                if (oracleTerm) oracleTerm.appendLog('Could not connect to ArixAI Research service.', 'error', 'Connection error');
+                sendTelemetry(currentAction, activeModelId, 'error', err?.message || 'connection_error');
             }
         } finally {
             activeAbortController = null;
@@ -8356,71 +8348,58 @@ if (
             if (typeof updateUIState === 'function') updateUIState();
         }
         if (compiledResearchContext || oracleFinalReportText) {
-            // If ArixOracleUI loaded late, hydrate directly into the Research UI instead of falling back to normal chat
-            if (!oracleRenderedComplete && window.ArixOracleUI && typeof window.ArixOracleUI.renderSavedOracleWorkspace === 'function' && window.__arixLastOracleDossier) {
-                try {
-                    oracleMount.textContent = '';
-                    window.ArixOracleUI.renderSavedOracleWorkspace(oracleMount, {
-                        kind: 'arix_oracle_research',
-                        schemaVersion: 1,
-                        dossier: window.__arixLastOracleDossier,
-                        report: oracleFinalReportText || compiledResearchContext,
-                        activityLogs: (oracleTerm && typeof oracleTerm.getLogs === 'function') ? oracleTerm.getLogs() : []
-                    }, { onContinue: buildOracleContinueHandler(originalTopic) });
-                    oracleRenderedComplete = true;
-                } catch (_) {}
-            }
             // Persist full interactive research workspace (localStorage + Supabase extra + failsafe content envelope; zero SQL changes)
-            let compactPayload = null;
-            const plainContext = compiledResearchContext || oracleFinalReportText;
-            let persistedContent = plainContext;
             try {
                 const liveDossier = window.__arixLastOracleDossier || null;
                 const liveLogs = (oracleTerm && typeof oracleTerm.getLogs === 'function') ? oracleTerm.getLogs() : [];
-                if (liveDossier && window.ArixOracleUI && typeof window.ArixOracleUI.buildCompactOraclePayload === 'function') {
-                    compactPayload = window.ArixOracleUI.buildCompactOraclePayload(liveDossier, oracleFinalReportText || compiledResearchContext, liveLogs);
+                const reportBody = oracleFinalReportText || compiledResearchContext;
+                const compactPayload = (liveDossier && window.ArixOracleUI && typeof window.ArixOracleUI.buildCompactOraclePayload === 'function')
+                    ? window.ArixOracleUI.buildCompactOraclePayload(liveDossier, reportBody, liveLogs)
+                    : (liveDossier ? { kind: 'arix_oracle_research', schemaVersion: 1, savedAt: new Date().toISOString(), report: reportBody, activityLogs: liveLogs.slice(-20), dossier: liveDossier } : null);
+                const plainContext = compiledResearchContext || oracleFinalReportText;
+                let persistedContent = plainContext;
+                if (compactPayload) {
+                    if (window.ArixOracleUI && typeof window.ArixOracleUI.encodeOracleContentEnvelope === 'function') {
+                        persistedContent = window.ArixOracleUI.encodeOracleContentEnvelope(plainContext, compactPayload);
+                    } else {
+                        try {
+                            const bytes = new TextEncoder().encode(JSON.stringify(compactPayload));
+                            let bin = '';
+                            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                            persistedContent = `${plainContext}\n\n<!--ARIX_ORACLE_DOSSIER_V1:${btoa(bin)}-->`;
+                        } catch (_) {}
+                    }
                 }
-                if (compactPayload && window.ArixOracleUI && typeof window.ArixOracleUI.encodeOracleContentEnvelope === 'function') {
-                    persistedContent = window.ArixOracleUI.encodeOracleContentEnvelope(plainContext, compactPayload);
+                if (typeof messages !== 'undefined' && Array.isArray(messages)) {
+                    const existingIdx = messages.findIndex(m => m && String(m.id) === String(oracleMsgId));
+                    const researchMsgRecord = {
+                        id: oracleMsgId,
+                        role: 'assistant',
+                        modelId: 'oracle',
+                        content: persistedContent,
+                        oraclePayload: compactPayload || undefined,
+                        createdAt: new Date().toISOString(),
+                        updatedAt: new Date().toISOString()
+                    };
+                    if (existingIdx >= 0) messages[existingIdx] = researchMsgRecord;
+                    else messages.push(researchMsgRecord);
                 }
-            } catch (packErr) {
-                console.warn('[ArixAI] Research payload compaction warning:', packErr);
+                if (typeof saveCurrentChat === 'function') saveCurrentChat();
+                // Explicitly flush to Supabase Cloud Storage (using existing messages.content + extra JSONB — zero SQL schema changes!)
+                if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
+                    await window.ArixStorage.syncCurrentChat(currentChatId).catch((syncErr) => {
+                        console.warn('[ArixAI] Research cloud sync deferred to retry queue:', syncErr);
+                    });
+                }
+            } catch (persistErr) {
+                console.warn('[ArixAI] Research persistence fallback triggered:', persistErr);
             }
-            if (typeof messages !== 'undefined' && Array.isArray(messages)) {
-                messages.push({
-                    id: oracleMsgId,
-                    role: 'assistant',
-                    modelId: 'oracle',
-                    content: persistedContent,
-                    oraclePayload: compactPayload || undefined
-                });
-            }
-            if (typeof saveCurrentChat === 'function') saveCurrentChat();
             return;
         }
         if (oracleAborted) {
             return;
         }
-        // Research mode must NEVER silently fall through to normal chat on error!
-        try {
-            const errBox = document.createElement('div');
-            errBox.className = 'mt-3 bg-rose-50 border border-rose-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-rose-900';
-            const errText = document.createElement('div');
-            errText.innerHTML = `<strong class="font-semibold">ArixAI Research stopped due to an error:</strong> ${escapeMessageHtml(oracleErrorMessage || 'The research run did not complete.')}`;
-            const retryBtn = document.createElement('button');
-            retryBtn.type = 'button';
-            retryBtn.className = 'px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors';
-            retryBtn.textContent = 'Retry Research';
-            retryBtn.onclick = () => {
-                if (els.input) {
-                    els.input.value = originalTopic || text;
-                    if (typeof handleSend === 'function') handleSend();
-                }
-            };
-            errBox.appendChild(errText);
-            errBox.appendChild(retryBtn);
-            oracleMount.appendChild(errBox);
-        } catch (_) {}
+        // Never fall through from Research mode into normal chat (/api/chat1)
         return;
     }
     
@@ -8664,25 +8643,21 @@ if (
         
         contentContainer.classList.remove('typing-cursor');
         contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
-        try {
-            if (window.ArixV5Bridge && typeof window.ArixV5Bridge.attachMessageBar === 'function') {
-                const strategyUsed = compiledResearchContext
-                    ? 'web_research_synthesis'
-                    : (pendingFiles && pendingFiles.length > 0 ? 'multimodal_file_analysis' : ('model_' + String(activeModelId || 'default')));
-                window.ArixV5Bridge.attachMessageBar(contentContainer, {
-                    ...(v5PromptContext || {}),
-                    query: text,
-                    responseText: fullResponse,
-                    messageId: assistantMsgObj.id,
-                    strategyUsed,
-                    toolUsed: window.__arixLastToolUsed || '',
-                    modelId: activeModelId,
-                    projectId: activeProjObj?.id || ''
-                });
-                window.__arixLastToolUsed = '';
-            }
-        } catch (barErr) {
-            console.warn('[ArixAI] Message bar attachment warning:', barErr);
+        if (window.ArixV5Bridge && typeof window.ArixV5Bridge.attachMessageBar === 'function') {
+            const strategyUsed = compiledResearchContext
+                ? 'web_research_synthesis'
+                : (pendingFiles && pendingFiles.length > 0 ? 'multimodal_file_analysis' : ('model_' + String(activeModelId || 'default')));
+            window.ArixV5Bridge.attachMessageBar(contentContainer, {
+                ...(v5PromptContext || {}),
+                query: text,
+                responseText: fullResponse,
+                messageId: assistantMsgObj.id,
+                strategyUsed,
+                toolUsed: window.__arixLastToolUsed || '',
+                modelId: activeModelId,
+                projectId: activeProjObj?.id || ''
+            });
+            window.__arixLastToolUsed = '';
         }
         messages.push({ role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: activeModelId });
         saveCurrentChat();
@@ -12598,10 +12573,13 @@ window.downloadWorkspaceZip = async function() {
         for (const key of ['name', 'fileName', 'tool', 'mode', 'sources']) {
             if (msg && msg[key] != null) extra[key] = msg[key];
         }
-        const resolvedOracle = (msg && msg.oraclePayload && typeof msg.oraclePayload === 'object')
+        let resolvedOracle = (msg && msg.oraclePayload && typeof msg.oraclePayload === 'object')
             ? msg.oraclePayload
             : decodeOracleEnvelopeLocal(msg?.content);
-        if (resolvedOracle && typeof resolvedOracle === 'object') {
+        if (resolvedOracle && typeof resolvedOracle === 'object' && resolvedOracle.dossier) {
+            if (window.ArixOracleUI && typeof window.ArixOracleUI.buildCompactOraclePayload === 'function' && bytes(JSON.stringify(resolvedOracle)) > 200_000) {
+                resolvedOracle = window.ArixOracleUI.buildCompactOraclePayload(resolvedOracle.dossier, resolvedOracle.report || '', resolvedOracle.activityLogs || []);
+            }
             extra.oraclePayload = fitJsonObject(resolvedOracle, 220_000);
         }
         // Always preserve authoritative source references in extra metadata (bounded for storage limits)
@@ -12732,21 +12710,23 @@ window.downloadWorkspaceZip = async function() {
                 return copy;
             }
             if (value && typeof value === 'object') {
-                if (value.kind === 'arix_oracle_research' && value.dossier && typeof value.dossier === 'object') {
-                    const slim = {
-                        ...value,
-                        report: String(value.report || '').slice(0, 32_000),
-                        activityLogs: Array.isArray(value.activityLogs) ? value.activityLogs.slice(-20) : [],
-                        dossier: {
-                            ...value.dossier,
-                            sources: Array.isArray(value.dossier.sources) ? value.dossier.sources.slice(0, 35) : [],
-                            claims: Array.isArray(value.dossier.claims) ? value.dossier.claims.slice(0, 25) : [],
-                            queries: Array.isArray(value.dossier.queries) ? value.dossier.queries.slice(0, 30) : []
-                        }
-                    };
-                    if (bytes(JSON.stringify(slim)) <= maxBytes) return slim;
-                }
                 const out = { ...value };
+                // Never delete `dossier` from an oracle research payload — shrink its heavy arrays instead!
+                if (out.kind === 'arix_oracle_research' && out.dossier) {
+                    out.activityLogs = [];
+                    if (bytes(JSON.stringify(out)) > maxBytes && out.dossier) {
+                        out.dossier = {
+                            ...out.dossier,
+                            sources: (out.dossier.sources || []).slice(0, 20),
+                            claims: (out.dossier.claims || []).slice(0, 15),
+                            queries: (out.dossier.queries || []).slice(0, 20)
+                        };
+                    }
+                    if (bytes(JSON.stringify(out)) > maxBytes) {
+                        out.report = String(out.report || '').slice(0, 90_000);
+                    }
+                    return out;
+                }
                 for (const key of Object.keys(out).reverse()) {
                     delete out[key];
                     if (bytes(JSON.stringify(out)) <= maxBytes) break;
@@ -12975,7 +12955,7 @@ window.downloadWorkspaceZip = async function() {
             }
 
             // Keep a full local recovery copy as well as the database copy.
-            safePersistSessionsToLocalStorage(chats, currentChatId);
+            try { localStorage.setItem('arix_sessions', JSON.stringify(chats)); } catch (_) {}
             return allSucceeded;
         })().catch((error) => {
             console.error('[ArixAI] current chat sync queue failed:', error);
@@ -13098,8 +13078,8 @@ window.downloadWorkspaceZip = async function() {
         localStorage.setItem('Arix_storage_mode', 'cloud');
         bridge.mode = 'cloud';
 
-        safePersistSessionsToLocalStorage(chats, currentChatId);
         try {
+            localStorage.setItem('arix_sessions', JSON.stringify(chats));
             localStorage.setItem('Arix_custom_projects', JSON.stringify(customProjects));
             localStorage.setItem('Arix_pulse_tasks', JSON.stringify(pulseTasks));
             localStorage.setItem('Arix_sentinel_tasks', JSON.stringify(activeSentinelTasks));
@@ -13122,16 +13102,9 @@ window.downloadWorkspaceZip = async function() {
         } else if (chats.length) {
             const active = chats.find(c => String(c.id) === String(currentChatId)) || chats[0];
             currentChatId = active.id;
-            currentChatExtId = active.extId || null;
-            if (els.extSelector) els.extSelector.value = currentChatExtId || '';
             if (!active._cloudLoaded || !active.messages || active.messages.length === 0) {
-                await loadCloudChat(active.id, { background: false });
-            } else {
-                messages = Array.isArray(active.messages) ? active.messages : [];
-                window.MSG_SOURCES = window.MSG_SOURCES || {};
-                messages.forEach(m => {
-                    if (m && Array.isArray(m.sources) && m.sources.length) window.MSG_SOURCES[m.id] = m.sources;
-                });
+            await loadCloudChat(active.id, { background: false });
+        } else {
                 renderHistoryList();
                 renderMessagesToUI();
             }
@@ -13183,9 +13156,7 @@ window.downloadWorkspaceZip = async function() {
                 if (pages === 1) {
                     if (epoch !== bridge.loadEpoch) return;
                     const firstPageMessages = all.map(cloudMessageToLocal);
-                    const firstPageIds = new Set(firstPageMessages.map(m => String(m.id)));
-                    const hasUnsyncedLocal = cachedMessages.some(lm => lm && !firstPageIds.has(String(lm.id)));
-                    if (firstPageMessages.length > 0 && firstPageMessages.length >= cachedMessages.length && !hasUnsyncedLocal) {
+                    if (firstPageMessages.length > 0 && firstPageMessages.length >= cachedMessages.length) {
                         messages = firstPageMessages;
                         chat.messages = messages;
                         chat._cloudLoaded = true;
@@ -13197,27 +13168,39 @@ window.downloadWorkspaceZip = async function() {
             if (epoch !== bridge.loadEpoch) return;
             const remoteMessages = all.map(cloudMessageToLocal);
             if (remoteMessages.length > 0) {
-                const cachedById = new Map(cachedMessages.map(m => [String(m.id), m]));
-                const remoteIds = new Set(remoteMessages.map(m => String(m.id)));
-                const missingLocal = cachedMessages.filter(lm => lm && !remoteIds.has(String(lm.id)));
-                let needsResync = missingLocal.length > 0 || cachedMessages.length > remoteMessages.length;
-                const mergedMessages = remoteMessages.map(rm => {
-                    const lm = cachedById.get(String(rm.id));
-                    if (!lm) return rm;
-                    const localHasRicherOracle = Boolean(lm.oraclePayload?.dossier) && !rm.oraclePayload?.dossier;
-                    const localHasLongerContent = String(lm.content || '').length > String(rm.content || '').length + 40;
-                    if (localHasRicherOracle || localHasLongerContent) {
-                        needsResync = true;
-                        return { ...rm, content: lm.content, oraclePayload: lm.oraclePayload || rm.oraclePayload };
+                if (cachedMessages.length > remoteMessages.length) {
+                    const remoteById = new Map(remoteMessages.map(m => [String(m.id), m]));
+                    const mergedMessages = [];
+                    const seenIds = new Set();
+                    for (const rm of remoteMessages) {
+                        mergedMessages.push(rm);
+                        seenIds.add(String(rm.id));
                     }
-                    return rm;
-                });
-                for (const lm of missingLocal) mergedMessages.push(lm);
-                messages = mergedMessages;
-                chat.messages = mergedMessages;
-                chat._cloudLoaded = true;
-                if (needsResync) {
+                    for (const lm of cachedMessages) {
+                        if (!seenIds.has(String(lm.id))) {
+                            mergedMessages.push(lm);
+                            seenIds.add(String(lm.id));
+                        }
+                    }
+                    messages = mergedMessages;
+                    chat.messages = mergedMessages;
+                    chat._cloudLoaded = true;
                     try { await syncCurrentChat(chat.id); } catch (_) {}
+                } else {
+                    // Preserve any richer local oraclePayload on matching message IDs if remote row lacked it
+                    const cachedById = new Map(cachedMessages.map(m => [String(m.id), m]));
+                    const enrichedRemote = remoteMessages.map(rm => {
+                        if (!rm.oraclePayload) {
+                            const localMatch = cachedById.get(String(rm.id));
+                            if (localMatch && localMatch.oraclePayload && localMatch.oraclePayload.dossier) {
+                                return { ...rm, oraclePayload: localMatch.oraclePayload };
+                            }
+                        }
+                        return rm;
+                    });
+                    messages = enrichedRemote;
+                    chat.messages = enrichedRemote;
+                    chat._cloudLoaded = true;
                 }
             } else if (cachedMessages.length > 0) {
                 // Recovery path: the chat row exists but its message rows do not.
@@ -13249,7 +13232,7 @@ window.downloadWorkspaceZip = async function() {
             }
             // Preserve message bodies in the local recovery cache rather than writing
             // metadata-only rows that make a later refresh render an empty chat.
-            safePersistSessionsToLocalStorage(chats, currentChatId);
+            try { localStorage.setItem('arix_sessions', JSON.stringify(chats)); } catch {}
             renderMessagesToUI();
             renderHistoryList();
         } catch (error) {
@@ -13278,16 +13261,20 @@ window.downloadWorkspaceZip = async function() {
             window.MSG_SOURCES = window.MSG_SOURCES || {};
             window.MSG_SOURCES[String(m.id)] = rawSources;
         }
+        const contentStr = String(m.content || '');
+        const resolvedOraclePayload = (m?.extra && m.extra.oraclePayload && m.extra.oraclePayload.dossier)
+            ? m.extra.oraclePayload
+            : decodeOracleEnvelopeLocal(contentStr);
         return {
             id: String(m.id),
             chatId: String(m.chatId || currentChatId),
             role: String(m.role || 'assistant'),
-            content: String(m.content || ''),
+            content: contentStr,
             modelId: m.modelId || null,
             createdAt: m.createdAt,
             updatedAt: m.updatedAt,
             sources: rawSources,
-            oraclePayload: (m?.extra && m.extra.oraclePayload && m.extra.oraclePayload.dossier) ? m.extra.oraclePayload : undefined,
+            oraclePayload: (resolvedOraclePayload && resolvedOraclePayload.dossier) ? resolvedOraclePayload : undefined,
             attachmentsMeta: Array.isArray(m.attachments) ? m.attachments.map((a) => ({
                 name: a?.name || '', type: a?.type || '', id: a?.id || '', url: a?.url || null, size: a?.size ?? null
             })) : []
@@ -13767,48 +13754,6 @@ window.downloadWorkspaceZip = async function() {
     } else {
         bootStorageIntegration();
     }
-
-    // Flush active chat to localStorage and keepalive cloud sync on reload/tab close
-    const flushOnPageExit = () => {
-        try {
-            if (Array.isArray(messages) && messages.length > 0 && currentChatId) {
-                const idx = chats.findIndex(c => String(c.id) === String(currentChatId));
-                if (idx > -1) chats[idx] = { ...chats[idx], messages: chats[idx].messages?.length >= messages.length ? chats[idx].messages : messages, date: Date.now() };
-            }
-            safePersistSessionsToLocalStorage(chats, currentChatId);
-            if (cloudEnabled() && currentChatId && (bridge.chatSyncPendingIds.size > 0 || bridge.chatSyncPromise || localStorage.getItem('Arix_cloud_dirty') === '1')) {
-                const chat = chats.find(c => String(c.id) === String(currentChatId));
-                const msgSrc = Array.isArray(messages) && messages.length ? messages : (Array.isArray(chat?.messages) ? chat.messages : []);
-                if (chat && msgSrc.length > 0) {
-                    const saved = { ...chat, messages: msgSrc };
-                    const payload = {
-                        action: 'sync',
-                        changes: {
-                            chats: [chatMeta(saved, String(chat.id))],
-                            messages: msgSrc.map((m, index) => {
-                                const stableTime = stableMessageTime(saved, index);
-                                return messagePayload({ ...m, createdAt: m?.createdAt || stableTime, updatedAt: m?.updatedAt || stableTime }, String(chat.id));
-                            }),
-                            pinned: pinPayload(saved),
-                            artifacts: []
-                        }
-                    };
-                    const bodyStr = JSON.stringify(payload);
-                    if (bodyStr.length <= 60_000 && typeof fetch === 'function') {
-                        fetch('/api/storage', {
-                            method: 'POST',
-                            credentials: 'same-origin',
-                            keepalive: true,
-                            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                            body: bodyStr
-                        }).catch(() => {});
-                    }
-                }
-            }
-        } catch (_) {}
-    };
-    window.addEventListener('pagehide', flushOnPageExit);
-    window.addEventListener('beforeunload', flushOnPageExit);
 
     // =========================================================================
     // ADAPTIVE BURST-DECAY MULTI-DEVICE SENTINEL (FREE-TIER SAFE)

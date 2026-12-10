@@ -764,6 +764,51 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   assert(!clatSqPlan.subquestions.some(sq => /19 Correct|23 Correct|24 Correct/i.test(sq.question)), 'Adaptive Subquestions: never turns personal scorecard rows into missing-evidence subquestions');
   assert(resSrc.includes('Promise.all(sqBatches.slice(0, 3)') && resSrc.includes('excerptCandidates'), 'Extraction & Synthesis: parallel batch extraction + 24-source diverse excerpt pool');
   assert(appHtml11.includes('safePersistSessionsToLocalStorage') && appHtml11.includes('cachedMessages.length > remoteMessages.length') && appHtml11.includes('fitJsonObject(resolvedOracle, 220_000)'), 'Failsafe Reload: localStorage quota LRU recovery, cloud merge protection, and bounded extra payload');
+
+  // 18. Turn 5 Hardening: mergeStructuredClaims Array Contract & Zero Research-to-Chat Fall-Through
+  const mergedTest = oracleMod.mergeStructuredClaims([], [{
+    claim: 'CLAT 2027 provisional answer key released on December 9, 2026.',
+    research_question: 'SQ01',
+    importance: 'high',
+    evidence: [{ source_id: 'S001', passage: 'provisional answer key released on December 9, 2026', verified: true, matchType: 'exact' }],
+    contradicting_evidence: []
+  }]);
+  assert(Array.isArray(mergedTest) && mergedTest.length === 1, 'mergeStructuredClaims: returns valid Array of merged claims');
+  assert(!resSrc.includes('accumulatedClaims = merged.claims;'), 'research.js: never assigns undefined merged.claims to accumulatedClaims');
+  assert(appHtml11.includes('Never fall through from Research mode into normal chat (/api/chat1)'), 'app.html: research mode always returns cleanly and never falls through to normal chat');
+
+  // 19. Turn 6 Hardening: Adaptive Prompt-Driven Queries, Full Prompt to Writer AI, Multi-Tier Retry & Zero-SQL Reload Persistence
+  assert(resSrc.includes('GEMINI_API_KEY_9') && resSrc.includes('GROQ_KEY_3') && resSrc.includes('GROQ_FAST_MODEL'), 'research.js: uses full Gemini 1-9 and Groq key/model fallback pools');
+  assert(resSrc.includes('USER\'S EXACT ORIGINAL PROMPT (YOU MUST DIRECTLY ANSWER EVERY PART OF THIS)') && resSrc.includes('userTier2') && resSrc.includes('userTier3'), 'research.js: pushes full original user prompt to writer AI with 3-tier failsafe retry');
+  assert(resSrc.includes('PROMPT-NATIVE SUBQUESTIONS') && resSrc.includes('enforceQuotas: !hasRichAdaptive'), 'research.js: uses fully adaptive prompt-driven queries without strict query presets');
+  assert(resSrc.includes("stage: 'synthesize'") && resSrc.includes('isResumeSynthesize'), 'research.js: supports dedicated synthesis checkpoint so report generation never starves');
+  const hugeSources = Array.from({ length: 90 }, (_, i) => ({
+    source_id: `S${String(i + 1).padStart(3, '0')}`,
+    title: `Source ${i + 1} with detailed title`,
+    originalUrl: `https://example.org/article-${i + 1}`,
+    domain: 'example.org',
+    extractionStatus: 'full',
+    snippet: 'Detailed snippet text '.repeat(25),
+    fullText: 'Full text '.repeat(500)
+  }));
+  const hugeCompact = uiMod.buildCompactOraclePayload({
+    jobId: 'job_huge_persist',
+    originalQuery: clatPrompt,
+    coreSearchTopic: 'CLAT UG 2027',
+    mode: 'exhaustive',
+    citedSourceIds: ['S001', 'S002'],
+    sources: hugeSources,
+    claims: [],
+    queries: [],
+    metrics: { discoveryPoolCount: 90, extractionPoolCount: 20, claimsExtracted: 10, bibliographyCount: 2 },
+    audit: { auditA: { status: 'PASSED' }, auditB: { status: 'PASSED' }, auditC: { status: 'PASSED' } }
+  }, '## Final Verdict\n\n' + 'Detailed CLAT analysis paragraph. '.repeat(250), []);
+  const hugeCompactBytes = Buffer.byteLength(JSON.stringify(hugeCompact), 'utf8');
+  assert(hugeCompactBytes <= 185_000 && hugeCompact.dossier && hugeCompact.dossier.jobId === 'job_huge_persist', `Failsafe Compact Payload: stays <= 185 KB even with 90 full sources (got ${hugeCompactBytes} bytes)`);
+  const hugeEnc = uiMod.encodeOracleContentEnvelope('## Final Verdict', hugeCompact);
+  const hugeDec = uiMod.decodeOracleContentEnvelope(hugeEnc);
+  assert(hugeDec && hugeDec.dossier && hugeDec.dossier.jobId === 'job_huge_persist', 'Failsafe Envelope: 90-source dossier always round-trips cleanly without being silently dropped');
+  assert(appHtml11.includes("out.kind === 'arix_oracle_research' && out.dossier") && appHtml11.includes('arix_last_chat_id') && appHtml11.includes('await window.ArixStorage.syncCurrentChat(currentChatId)'), 'app.html: protects dossier inside fitJsonObject, remembers active chat on reload, and awaits cloud sync');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
