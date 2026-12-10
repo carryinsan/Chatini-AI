@@ -8033,33 +8033,41 @@ if (
         const oracleMode = window.__arixOracleMode || 'auto';
         const prevDossier = window.__arixOraclePendingDossier || null;
         const contAction = window.__arixOraclePendingAction || '';
+        const contInstruction = window.__arixOraclePendingInstruction || '';
+        const originalTopic = (prevDossier && (prevDossier.originalQuery || prevDossier.query)) ? (prevDossier.originalQuery || prevDossier.query) : text;
         window.__arixOraclePendingDossier = null;
         window.__arixOraclePendingAction = '';
+        window.__arixOraclePendingInstruction = '';
 
         const oracleTerm = (window.ArixOracleUI && typeof window.ArixOracleUI.createOracleLiveTerminal === 'function')
             ? window.ArixOracleUI.createOracleLiveTerminal(oracleMount, {
-                query: text,
+                query: originalTopic,
                 mode: oracleMode,
                 onContinue: (dossier, actKey, actLabel) => {
                     window.__arixOraclePendingDossier = dossier;
                     window.__arixOraclePendingAction = actKey;
+                    window.__arixOraclePendingInstruction = actLabel;
                     if (els.input) {
-                        els.input.value = `${dossier.query} — ${actLabel}`;
+                        // Keep original research topic strictly separate from continuation instruction
+                        els.input.value = dossier.originalQuery || dossier.query || text;
                         if (typeof handleSend === 'function') handleSend();
                     }
                 }
             })
             : null;
 
+        let oracleRenderedComplete = false;
         try {
             const res = await fetch('/api/research', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    query: text,
+                    originalQuery: originalTopic,
+                    query: originalTopic,
                     mode: oracleMode,
                     previousDossier: prevDossier || undefined,
-                    continuationAction: contAction || undefined
+                    continuationAction: contAction || undefined,
+                    continuationInstruction: contInstruction || undefined
                 })
             });
             const hdrJobId = res.headers.get('X-Oracle-Job-Id');
@@ -8083,18 +8091,21 @@ if (
                                 const data = JSON.parse(dataStr);
                                 if (data.jobId && oracleTerm) oracleTerm.setJobId(data.jobId);
                                 if (data.log) {
-                                    if (oracleTerm) oracleTerm.appendLog(data.log, data.status || 'info');
+                                    if (oracleTerm) oracleTerm.appendLog(data.log, data.status || 'info', data.phaseLabel || '');
                                     els.canvas.scrollTop = els.canvas.scrollHeight;
                                 }
                                 if (data.done) {
                                     compiledResearchContext = data.context || data.report || '';
                                     window.__arixLastOracleDossier = data.dossier || null;
-                                    if (oracleTerm) oracleTerm.complete(data.dossier);
+                                    if (oracleTerm) {
+                                        oracleTerm.complete(data.dossier, data.report || '');
+                                        oracleRenderedComplete = Boolean(data.report);
+                                    }
                                     els.canvas.scrollTop = els.canvas.scrollHeight;
                                     break;
                                 }
                                 if (data.error) {
-                                    if (oracleTerm) oracleTerm.appendLog('Error: ' + data.error, 'error');
+                                    if (oracleTerm) oracleTerm.appendLog('Error: ' + data.error, 'error', 'Research encountered an issue');
                                     sendTelemetry(currentAction, activeModelId, 'error', data.error);
                                     break;
                                 }
@@ -8105,8 +8116,20 @@ if (
                 if (done) break;
             }
         } catch (err) {
-            if (oracleTerm) oracleTerm.appendLog('Network error establishing Oracle 9.0 stream.', 'error');
+            if (oracleTerm) oracleTerm.appendLog('Could not connect to Oracle 10.0 research service.', 'error', 'Connection error');
             sendTelemetry(currentAction, activeModelId, 'error', err.message);
+        }
+        if (oracleRenderedComplete && compiledResearchContext) {
+            // Save verified Oracle 10.0 report directly to conversation history without overwriting via an unverified second LLM pass
+            try {
+                if (typeof messages !== 'undefined' && Array.isArray(messages)) {
+                    messages.push({ id: 'orc10_' + Date.now(), role: 'assistant', content: compiledResearchContext });
+                }
+                if (typeof saveCurrentChat === 'function') saveCurrentChat();
+            } catch (_) {}
+            isGenerating = false;
+            if (els.sendBtn) els.sendBtn.disabled = false;
+            return;
         }
     }
     

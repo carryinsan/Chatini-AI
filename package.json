@@ -1,9 +1,9 @@
 {
   "name": "arix-ai",
-  "version": "9.0.0",
+  "version": "10.0.0",
   "private": true,
   "type": "module",
-  "description": "Arix AI Studio Pro v7 — Adaptive Personal AI Workspace with Unified Personal Intelligence, Intelligent Memory 2.0, Multi-Step Workflow Automation, Persistent Reminders, and Hardened Multi-Layer Security.",
+  "description": "Arix AI Studio Pro v7 \u2014 Adaptive Personal AI Workspace with Unified Personal Intelligence, Intelligent Memory 2.0, Multi-Step Workflow Automation, Persistent Reminders, and Hardened Multi-Layer Security.",
   "scripts": {
     "lint:syntax": "node scripts/verify-all.mjs --syntax-only",
     "test": "node scripts/verify-all.mjs",
