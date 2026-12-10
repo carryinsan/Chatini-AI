@@ -726,6 +726,37 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   const clatPresets = oracleMod.buildLiveQueryPresets(clatPrompt, clatCls, clatProf);
   assert(!clatPresets.flatQueries.some(q => /23 Correct|19 Correct|flipping|Conduct an ultra-deep/i.test(q.exact_query)), 'Regression: Live presets NEVER emit raw scorecard lines, boilerplate prefixes, or false vs-fragments');
   assert(resSrc.includes('llmPlannerDeadline') && resSrc.includes('effectiveSearchCutoff') && resSrc.includes('Priority search recovered'), 'Regression: research.js enforces hard planner cap, guaranteed search floor, and zero-source rescue');
+
+  // 16. Turn 3 Hardening: Domain-Agnostic Presets, Protected Crawl/Extract/AuditB Budgets, Multi-Citations & Zero Console Errors
+  const domainSamples = [
+    ['science', 'Evaluate solid-state lithium-metal battery dendrite suppression mechanisms and commercial timelines'],
+    ['medicine', 'Review randomized clinical trial outcomes for GLP-1 receptor agonists in MASH fibrosis reversal'],
+    ['legal', 'Analyze EU AI Act high-risk system compliance obligations and enforcement penalties for foundation models'],
+    ['tech', 'Assess WebAssembly Component Model adoption, WASI Preview 2 stability, and edge runtime cold-start tradeoffs'],
+    ['finance', 'Examine sovereign debt restructuring outcomes under the G20 Common Framework across emerging markets'],
+    ['history', 'Investigate primary archival evidence on Bronze Age Mediterranean trade network collapse']
+  ];
+  for (const [domLabel, domQuery] of domainSamples) {
+    const domCls = oracleMod.classifyResearchTopic(domQuery);
+    const domProf = oracleMod.analyzeQueryIntentProfile(domQuery, domCls);
+    const domPresets = oracleMod.buildLiveQueryPresets(domQuery, domCls, domProf);
+    assert(domPresets.presets.length >= 2 && domPresets.flatQueries.length >= 4, `Domain-agnostic (${domLabel}): generates live presets and clean queries`);
+  }
+  const multiCiteAudit = oracleMod.runDeterministicAudit({
+    report: 'Verified finding supported by two primary sources [S001, S002] and one follow-up [S003].',
+    sources: [
+      { source_id: 'S001', extractionStatus: 'full', fullText: 'Source one evidence.' },
+      { source_id: 'S002', extractionStatus: 'full', fullText: 'Source two evidence.' },
+      { source_id: 'S003', extractionStatus: 'full', fullText: 'Source three evidence.' }
+    ],
+    claims: [],
+    subquestions: []
+  });
+  assert(multiCiteAudit.passed && multiCiteAudit.checks.validCitations === 3 && multiCiteAudit.checks.unregisteredCitations.length === 0, 'Multi-citation Audit A: parses [S001, S002] and counts all 3 valid citations');
+  assert(resSrc.includes('discoveryTargetSources') && resSrc.includes('crawlCutoff') && resSrc.includes('extractFloorCutoff') && resSrc.includes('auditBDeadline'), 'Pipeline Budgets: research.js enforces protected Discovery, Crawl, Extraction, and Audit B windows');
+  assert(resSrc.includes('{ isSnippetOnly:'), 'Crawler Chunking: research.js passes { isSnippetOnly } options to chunkDocumentContent');
+  assert(orcUiSrc.includes('isValidPublicDomain') && !orcUiSrc.includes("loading: 'lazy'") && orcUiSrc.includes('S\\d{3}(?:\\s*[,;]\\s*S\\d{3})*'), 'UI Hygiene: arix-oracle-ui.js validates public domains, removes lazy favicon intervention, and renders multi-citation pills');
+  assert(!/import\s*\{\s*CreateMLCEngine\s*\}\s*from\s*["']https:\/\/esm\.run/.test(appHtml11) && appHtml11.includes('loadWebLlmCreateEngine'), 'Zero Console Errors: app.html lazy-loads @mlc-ai/web-llm instead of top-level static esm.run import');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

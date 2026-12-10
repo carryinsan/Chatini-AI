@@ -583,13 +583,13 @@ async function crawlDocumentWithArix(source, deadline, signal) {
   let publishedDate = source.publishedDate || null;
 
   // Primary: Arix Rust Crawler
-  if (remainingMs(deadline) > 3000 && !signal?.aborted) {
+  if (remainingMs(deadline) > 1500 && !signal?.aborted) {
     try {
       const crawlerUrl = `${ARIX_CRAWLER_ENDPOINT}?url=${encodeURIComponent(source.originalUrl)}`;
       const res = await fetchCoordinated(crawlerUrl, {
         method: 'GET',
         headers: { Accept: 'application/json, text/plain, text/html' }
-      }, 9500, deadline, signal);
+      }, 5200, deadline, signal);
       if (res.ok) {
         const ct = res.headers.get('content-type') || '';
         if (ct.includes('application/json')) {
@@ -607,12 +607,12 @@ async function crawlDocumentWithArix(source, deadline, signal) {
   }
 
   // Secondary fallback: Direct public page fetch if crawler returned empty
-  if (extractedText.length < 350 && remainingMs(deadline) > 3000 && !signal?.aborted) {
+  if (extractedText.length < 350 && remainingMs(deadline) > 1500 && !signal?.aborted) {
     try {
       const res = await fetchCoordinated(source.originalUrl, {
         method: 'GET',
         headers: { Accept: 'text/html, text/plain;q=0.9', 'User-Agent': 'ArixAI-Research/1.0' }
-      }, 7000, deadline, signal);
+      }, 3800, deadline, signal);
       if (res.ok) {
         const ct = res.headers.get('content-type') || '';
         if (ct.includes('text/html') || ct.includes('text/plain') || ct.includes('application/xhtml')) {
@@ -644,7 +644,7 @@ async function crawlDocumentWithArix(source, deadline, signal) {
     confidence = 0;
   }
 
-  const chunks = len >= 380 ? chunkDocumentContent(source.source_id, extractedText, 1200, 180) : [];
+  const chunks = extractedText.length >= 80 ? chunkDocumentContent(source.source_id, extractedText, { isSnippetOnly: status === 'snippet_only' }) : [];
   const references = len >= 600 ? extractDocumentReferences(extractedText, source.source_id) : [];
 
   source.extractionStatus = status;
@@ -675,7 +675,7 @@ async function crawlDocumentsBatch(sources, deadline, signal, concurrency = 5) {
   let failed = 0;
 
   await parallelMap(sources, async (src) => {
-    if (remainingMs(deadline) < 3000 || signal?.aborted) return;
+    if (remainingMs(deadline) < 1200 || signal?.aborted) return;
     const res = await crawlDocumentWithArix(src, deadline, signal);
     if (res.status === 'full') full++;
     else if (res.status === 'partial') partial++;
@@ -928,9 +928,18 @@ Generate ${Math.min(18, Math.max(8, Math.floor(budget.initialQueries * 0.5)))} h
 // ============================================================================
 async function extractStructuredClaimsBatched({ query, coreSearchTopic, subquestions, sources, registry, budget, deadline, signal }) {
   const readableSources = sources.filter(s =>
-    (s.extractionStatus === 'full' || s.extractionStatus === 'partial' || s.extractionStatus === 'snippet_only') &&
+    (s.extractionStatus === 'full' || s.extractionStatus === 'partial' || s.extractionStatus === 'snippet_only' || (s.snippet && s.snippet.length >= 60)) &&
     (s.fullText || s.snippet)
   );
+  // Ensure top snippet-backed sources have real chunks if crawler hasn't touched them yet (zero fabrication: uses exact retrieved snippet)
+  for (const s of readableSources.slice(0, 24)) {
+    if ((!s.chunks || !s.chunks.length) && (s.fullText || s.snippet)) {
+      const txt = String(s.fullText || s.snippet || '').trim();
+      if (txt.length >= 50) {
+        s.chunks = chunkDocumentContent(s.source_id, txt, { isSnippetOnly: !s.fullText || s.extractionStatus === 'snippet_only' });
+      }
+    }
+  }
   if (!readableSources.length) {
     return { claims: [], discoveredEntities: [], passagesVerified: 0, passagesRejected: 0, newPassagesAdded: 0 };
   }
@@ -989,8 +998,8 @@ async function extractStructuredClaimsBatched({ query, coreSearchTopic, subquest
   let passagesRejected = 0;
   const validSqIds = new Set(subquestions.map(sq => sq.id));
 
-  for (const batch of sqBatches.slice(0, 5)) {
-    if (remainingMs(deadline) < 4000 || signal?.aborted) break;
+  for (const batch of sqBatches.slice(0, 3)) {
+    if (remainingMs(deadline) < 2000 || signal?.aborted) break;
 
     const evidenceContext = batch.chunks.map(ch => {
       const src = registry.getById(ch.source_id);
@@ -1225,7 +1234,7 @@ ${sourceList}`;
 // AUDIT B — SEMANTIC VERIFICATION ENGINE
 // ============================================================================
 async function runSemanticAudit({ query, report, claims, sources, gaps, deadline, signal }) {
-  if (remainingMs(deadline) < 3500 || signal?.aborted) {
+  if (remainingMs(deadline) < 1800 || signal?.aborted) {
     return {
       status: 'NOT_RUN',
       executed: false,
@@ -1431,13 +1440,16 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     3: 'Finding official reports and primary studies',
     4: 'Checking limitations and counterarguments'
   };
-  // Guaranteed search floor: NEVER let planning consume the discovery window!
-  const effectiveSearchCutoff = registry.getAll().length === 0
-    ? Math.max(workCutoff, Math.min(stepDeadline - 11_000, Date.now() + 14_000))
-    : workCutoff;
+  // Strict phase partitioning: cap Discovery at <= 11s (leaving >= 15s for Stage 5 Reading + Stage 6 Verification!)
+  const discoveryTargetSources = budget.mode === 'quick' ? 28 : (budget.mode === 'standard' ? 45 : 65);
+  const effectiveSearchCutoff = Math.min(
+    Math.max(workCutoff - 13_000, stepStartMs + 16_000),
+    Date.now() + 11_000
+  );
 
   for (let wave = 1; wave <= initialWaves; wave++) {
-    if (remainingMs(effectiveSearchCutoff) < 2500 || signal?.aborted) break;
+    if (remainingMs(effectiveSearchCutoff) < 2000 || signal?.aborted) break;
+    if (wave >= 2 && registry.getAll().length >= discoveryTargetSources) break;
     const waveQueries = allQueries
       .filter(q => q.wave === wave && q.status === 'pending')
       .sort((a, b) => {
@@ -1571,11 +1583,12 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
   const remainingPendingInitial = allQueries.filter(q => q.wave <= initialWaves && q.status === 'pending').length;
   const elapsedGlobalNow = globalElapsedBeforeStep + (Date.now() - stepStartMs);
   if (
-    remainingPendingInitial >= 4 &&
+    remainingPendingInitial >= 8 &&
+    registry.getAll().length < 15 &&
     budget.maxCheckpoints > stepCount &&
     elapsedGlobalNow < budget.totalBudgetMs - budget.synthesisReserveMs &&
     !signal?.aborted &&
-    remainingMs(effectiveSearchCutoff) < 4500
+    remainingMs(workCutoff) < 4500
   ) {
     job.status = 'checkpointed';
     job.checkpoint = {
@@ -1609,11 +1622,13 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     return;
   }
 
-  // Stage 5: Document Intelligence 4.0 (Full Crawling into 250k / 200-Chunk DocumentStore)
-  const unreadTargets = registry.selectForExtraction(budget.maxCrawlDocs);
-  if (unreadTargets.length && remainingMs(workCutoff) > 3500 && !signal?.aborted) {
+  // Stage 5: Document Intelligence (Guaranteed Protected Reading Window — ALWAYS reads top articles!)
+  const crawlBatchLimit = Math.min(budget.maxCrawlDocs, budget.mode === 'quick' ? 8 : 14);
+  const unreadTargets = registry.selectForExtraction(crawlBatchLimit);
+  const crawlCutoff = Math.min(Math.max(workCutoff - 6_500, Date.now() + 7_500), stepDeadline - 20_000);
+  if (unreadTargets.length && remainingMs(crawlCutoff) > 1500 && !signal?.aborted) {
     logEvent(PIPELINE_STAGES_10[4], 'Reading full articles & reports', `Reading the top ${unreadTargets.length} most relevant sources in full...`, 'running');
-    const crawlStats = await crawlDocumentsBatch(unreadTargets, workCutoff, signal, 5);
+    const crawlStats = await crawlDocumentsBatch(unreadTargets, crawlCutoff, signal, 7);
     registry.detectSourceDependencies();
     const fullOrPartial = registry.getExtractionPool().length;
     const snippetOnlyCount = registry.getAll().filter(s => s.extractionStatus === 'snippet_only').length;
@@ -1626,10 +1641,14 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     );
   }
 
-  // Stages 6 & 7: Evidence Intelligence 4.0 + Autonomous Adaptive Research Controller 4.0
+  // Stages 6 & 7: Evidence Intelligence + Autonomous Adaptive Research Controller (Guaranteed Verification Window!)
+  const extractFloorCutoff = registry.getAll().length > 0
+    ? Math.max(workCutoff, Math.min(stepDeadline - 14_000, Date.now() + 8_500))
+    : workCutoff;
   const startRound = rounds.length + 1;
   for (let round = startRound; round <= budget.maxRounds; round++) {
-    if (remainingMs(workCutoff) < 4000 || signal?.aborted) {
+    const activeRoundCutoff = (round === startRound && claims.length === 0) ? extractFloorCutoff : workCutoff;
+    if (remainingMs(activeRoundCutoff) < 2500 || signal?.aborted) {
       stoppedReason = signal?.aborted ? 'cancelled' : 'protected_synthesis_window';
       break;
     }
@@ -1643,7 +1662,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       sources: registry.getAll(),
       registry,
       budget,
-      deadline: workCutoff,
+      deadline: activeRoundCutoff,
       signal
     });
 
@@ -1807,6 +1826,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
 
   // Stage 9: Adaptive User-Query-First Verified Report Synthesis (PROTECTED BUDGET — NEVER STARVES!)
   const synthesisDeadline = Math.max(stepDeadline, Date.now() + budget.synthesisReserveMs);
+  const reportOnlyDeadline = Math.max(Date.now() + 11_000, synthesisDeadline - 4_500);
   logEvent(PIPELINE_STAGES_10[8], 'Writing your research report', `Writing your tailored report from ${claims.length} verified findings and ${fullDiscoveryPool.length} clean sources...`, 'running');
   const report = await synthesizeVerifiedReport({
     rawUserPrompt: job.originalQuery,
@@ -1817,14 +1837,15 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     claims,
     coverageMatrix,
     gaps,
-    deadline: synthesisDeadline,
+    deadline: reportOnlyDeadline,
     signal
   });
 
-  // Stage 10: Three Independent Verification Audits (Audit A, Audit B, Rigorous Audit C)
+  // Stage 10: Three Independent Verification Audits (Audit A, Audit B with protected window, Rigorous Audit C)
+  const auditBDeadline = Math.max(synthesisDeadline, Date.now() + 5_500);
   logEvent(PIPELINE_STAGES_10[9], 'Verifying citations & completeness', 'Running 3 independent checks: quote verification, factual accuracy, and coverage completeness...', 'running');
   const auditA = runDeterministicAudit({ report, sources: fullDiscoveryPool, claims, subquestions: plan.subquestions });
-  const auditB = await runSemanticAudit({ query: coreSearchTopic, report, claims, sources: fullDiscoveryPool, gaps, deadline: synthesisDeadline, signal });
+  const auditB = await runSemanticAudit({ query: coreSearchTopic, report, claims, sources: fullDiscoveryPool, gaps, deadline: auditBDeadline, signal });
   const auditC = runCompletenessAudit({
     subquestions: plan.subquestions,
     claims,
@@ -1849,7 +1870,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     (auditA.status === 'FAILED' || auditB.status === 'FAILED') ? 'error' : 'done'
   );
 
-  const citedIds = Array.from(new Set((report.match(/\[S\d{3}\]/g) || []).map(m => m.slice(1, -1))));
+  const citedIds = Array.from(new Set((report.match(/\[S\d{3}(?:\s*,\s*S\d{3})*\]/g) || []).flatMap(m => m.match(/S\d{3}/g) || [])));
   const bibliographyPool = fullDiscoveryPool.filter(s => citedIds.includes(s.source_id));
   const serializedSources = serializeSourcesForCheckpoint(fullDiscoveryPool, true);
 

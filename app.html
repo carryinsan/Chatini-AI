@@ -10095,7 +10095,14 @@ document.addEventListener('DOMContentLoaded', () => {
 <!-- OFFLINE AI ENGINE (WebLLM via WebGPU)      -->
 <!-- ========================================== -->
 <script type="module">
-    import { CreateMLCEngine } from "https://esm.run/@mlc-ai/web-llm";
+    let __webLlmModulePromise = null;
+    async function loadWebLlmCreateEngine() {
+        if (!__webLlmModulePromise) {
+            __webLlmModulePromise = import("https://esm.run/@mlc-ai/web-llm");
+        }
+        const mod = await __webLlmModulePromise;
+        return mod.CreateMLCEngine;
+    }
 
     window.localAIEngine = null;
     window.currentLoadedOfflineModel = null;
@@ -10132,6 +10139,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         try {
             // MLCEngine initializes, downloads, and caches to IndexedDB
+            const CreateMLCEngine = await loadWebLlmCreateEngine();
             window.localAIEngine = await CreateMLCEngine(modelConfig.mlcId, {
                 initProgressCallback: (progress) => {
                     // Update UI with real download/load percentage
