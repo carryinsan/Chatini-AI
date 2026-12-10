@@ -1,3 +1,5 @@
+import { enforceAiEndpointAccess } from './auth.js';
+
 export const config = {
     runtime: 'edge',
 };
@@ -80,7 +82,14 @@ export default async function handler(req) {
     }
 
     try {
+        const access = await enforceAiEndpointAccess(req, { route: 'taskplanner', userPerHour: 90, guestPerHour: 12 });
+        if (!access.authorized) {
+            return new Response(JSON.stringify({ success: false, items: [], error: access.error }), { status: access.status || 401, headers: { 'Content-Type': 'application/json' } });
+        }
         const body = await req.json();
+        if (typeof body?.message === 'string' && body.message.length > 12000) {
+            return new Response(JSON.stringify({ success: false, items: [], error: 'Message exceeds maximum size limit.' }), { status: 413, headers: { 'Content-Type': 'application/json' } });
+        }
         const {
             message,
             conversationId = 'current_session',
@@ -155,6 +164,7 @@ OUTPUT ONLY VALID JSON WITH THIS STRICT SCHEMA:
                 try {
                     const geminiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`, {
                         method: 'POST',
+                        signal: AbortSignal.timeout(15000),
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             contents: [{ role: 'user', parts: [{ text: `Analyze this user input:\n"${message.substring(0, 1000)}"` }] }],
@@ -186,6 +196,7 @@ OUTPUT ONLY VALID JSON WITH THIS STRICT SCHEMA:
                 try {
                     const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
                         method: 'POST',
+                        signal: AbortSignal.timeout(15000),
                         headers: {
                             'Authorization': `Bearer ${key}`,
                             'Content-Type': 'application/json'

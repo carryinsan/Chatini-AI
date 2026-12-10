@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -42,6 +43,32 @@ for (const file of jsFiles) {
   }
 }
 
+// 1b. Syntax check inline <script> blocks in app.html
+const appHtmlRaw = fs.readFileSync(path.join(ROOT, 'app.html'), 'utf8');
+const scriptRegex = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+let scriptIdx = 0;
+let m;
+while ((m = scriptRegex.exec(appHtmlRaw)) !== null) {
+  scriptIdx++;
+  const code = m[1].trim();
+  if (!code) continue;
+  // Skip JSON-LD or non-JS script types
+  const openTag = m[0].slice(0, m[0].indexOf('>'));
+  if (/type\s*=\s*["'](application\/ld\+json|application\/json|importmap)["']/i.test(openTag)) continue;
+  const isModule = /type\s*=\s*["']module["']/i.test(openTag);
+  try {
+    if (isModule) {
+      execFileSync(process.execPath, ['--input-type=module', '--check'], { input: code, stdio: ['pipe', 'pipe', 'pipe'] });
+    } else {
+      new vm.Script(code, { filename: `app.html#script-${scriptIdx}` });
+    }
+    passed++;
+  } catch (err) {
+    failed++;
+    console.error(`INLINE SCRIPT SYNTAX FAIL in app.html#script-${scriptIdx}:`, err.stderr?.toString() || err.message);
+  }
+}
+
 if (syntaxOnly) {
   console.log(`Syntax check complete: ${passed} passed, ${failed} failed.`);
   process.exit(failed ? 1 : 0);
@@ -49,26 +76,38 @@ if (syntaxOnly) {
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-// 2. Gateway registry, auth handler export & internal helper documentation
+// 2. Gateway registry, auth handler export, atomic quota & CSP (Defects #1, #15, #16, #19)
 const gateway = read('api/[...path].js');
-assert(gateway.includes("'auth':") && gateway.includes(".nexus/api/auth.js"), 'Gateway registers /api/auth');
+assert(gateway.includes("'auth':") && gateway.includes('.nexus/api/auth.js'), 'Gateway registers /api/auth');
 assert(gateway.includes('safe.js'), 'Gateway documents internal safe.js helper');
 assert(gateway.includes('inspectExtensionRequest') && gateway.includes('X-Arix-Extension'), 'Gateway enforces zero-env extension security & allows X-Arix-Extension header');
+assert(gateway.includes('X-Share-Revoke-Token'), 'Gateway allows X-Share-Revoke-Token header');
+
+const vercelJson = read('vercel.json');
+assert(vercelJson.includes('Content-Security-Policy'), 'vercel.json sets Content-Security-Policy header (Defect #19)');
+
+const authSrc = read('.nexus/api/auth.js');
+assert(authSrc.includes('ATOMIC_CHECK_AND_INCR_LUA') && authSrc.includes('enforceAiEndpointAccess'), 'auth.js implements atomic Lua quota enforcement & enforceAiEndpointAccess (Defects #1, #15, #16)');
 
 const authMod = await import('file://' + path.join(ROOT, '.nexus/api/auth.js'));
 assert(typeof authMod.default === 'function', '.nexus/api/auth.js exports a default HTTP handler');
+assert(typeof authMod.enforceAiEndpointAccess === 'function', '.nexus/api/auth.js exports enforceAiEndpointAccess');
 const authGetRes = await authMod.default(new Request('https://arix-ai.vercel.app/api/auth', { method: 'GET' }));
 assert(authGetRes.status === 200, 'GET /api/auth returns HTTP 200');
 const authPutRes = await authMod.default(new Request('https://arix-ai.vercel.app/api/auth', { method: 'PUT' }));
 assert(authPutRes.status === 405, 'PUT /api/auth returns HTTP 405');
 
-// 3. Distributed rate limiter & zero-env extension security (no ARIX_ALLOWED_EXTENSION_IDS anywhere)
+// 3. Distributed rate limiter, dedicated per-route limits & zero-env extension security
 const guardSrc = read('lib/arix-shield/gateway-guard.js');
 const readmeSrc = read('README.md');
 assert(!guardSrc.includes('ARIX_ALLOWED_EXTENSION_IDS'), 'ARIX_ALLOWED_EXTENSION_IDS removed from gateway-guard.js');
 assert(!readmeSrc.includes('ARIX_ALLOWED_EXTENSION_IDS'), 'ARIX_ALLOWED_EXTENSION_IDS removed from README.md');
 assert(guardSrc.includes('UPSTASH_REDIS_REST_URL') && guardSrc.includes('redisIncrWindow'), 'Gateway guard supports Redis distributed rate limiting');
 assert(guardSrc.includes("redisCmd('SET', `arix:ban:${ip}`"), 'Scanner strikes persist distributed bans to Redis');
+for (const r of ['memory', 'brain-map', 'study-deck', 'task', 'taskplanner', 'drive', 'share']) {
+  assert(guardSrc.includes(`${r}:`) || guardSrc.includes(`'${r}':`), `gateway-guard.js defines dedicated rate limit for /api/${r} (Defect #15)`);
+}
+assert(guardSrc.includes('Content-Security-Policy'), 'gateway-guard.js sets Content-Security-Policy on API responses (Defect #19)');
 
 const guardMod = await import('file://' + path.join(ROOT, 'lib/arix-shield/gateway-guard.js'));
 const validChromeOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
@@ -78,7 +117,6 @@ assert(guardMod.isValidExtensionOrigin(validChromeOrigin) === true, 'Valid 32-ch
 assert(guardMod.isValidExtensionOrigin(validMozOrigin) === true, 'Valid Firefox UUID extension origin accepted without env vars');
 assert(guardMod.isValidExtensionOrigin(badExtOrigin) === false, 'Malformed extension origin rejected');
 
-// Route scoping + proof verification for extensions
 const extBlockedAdmin = guardMod.inspectExtensionRequest({
   origin: validChromeOrigin, method: 'POST', route: 'admin', headers: { 'x-arix-extension': 'arix-gods-eye-v1' }
 });
@@ -136,7 +174,24 @@ assert(
   'Supabase service_role JWT is ALWAYS redacted even when allowPublicJwt=true'
 );
 
-// 4. Storage transactional sync, tenant isolation & OTP origin/config checks
+// 4. AI Endpoints Auth/Quotas/Timeouts + Memory v5/v6 Preservation (Defects #1, #7, #15)
+for (const ep of ['memory.js', 'brain-map.js', 'study-deck.js', 'task.js', 'taskplanner.js']) {
+  const s = read(`.nexus/api/${ep}`);
+  assert(s.includes('enforceAiEndpointAccess'), `.nexus/api/${ep} enforces account/guest AI quotas (Defects #1, #15)`);
+  assert(s.includes('AbortSignal.timeout'), `.nexus/api/${ep} enforces provider timeout (Defects #1, #15)`);
+}
+const memSrc = read('.nexus/api/memory.js');
+assert(memSrc.includes('v5_outcomes') && memSrc.includes('v6_profile360') && memSrc.includes('v6_project_memories') && memSrc.includes('v6_feedback'), '.nexus/api/memory.js preserves v5_outcomes object and all v6_* structures (Defect #7)');
+
+// 5. Drive Account Binding & Share Cryptographic IDs / NX / Revocation (Defects #13, #21)
+const driveSrc = read('.nexus/api/drive.js');
+assert(driveSrc.includes('authenticateArixSession') && driveSrc.includes('drive_token:user:'), '.nexus/api/drive.js binds OAuth tokens to authenticated account instead of client deviceId (Defect #13)');
+assert(!driveSrc.includes('`drive_token_${deviceId}`'), '.nexus/api/drive.js no longer keys tokens by unverified deviceId (Defect #13)');
+
+const shareSrc = read('.nexus/api/share.js');
+assert((shareSrc.includes('randomBytes') || shareSrc.includes('getRandomValues')) && shareSrc.includes("'NX'") && shareSrc.includes('DELETE') && shareSrc.includes('revokeTokenHash'), '.nexus/api/share.js uses cryptographic IDs, NX create-only semantics, and DELETE revocation (Defect #21)');
+
+// 6. Storage transactional sync, tenant isolation & OTP origin/config checks
 const storage = read('.nexus/api/storage.js');
 assert(storage.includes('supabaseScopedDelete') && storage.includes('user_id=eq.'), 'Storage enforces user_id scoping on deletes');
 assert(!storage.includes('async function supabaseDirectDelete('), 'Unscoped supabaseDirectDelete removed');
@@ -147,20 +202,19 @@ const otp = read('.nexus/api/otp.js');
 assert(!otp.includes('return true; // Bypassed'), 'OTP allowedOrigin enforces isTrustedOtpOrigin');
 assert(otp.includes('requireConfig({ requireBrevo: false })'), 'OTP session auth does not fail when BREVO_API_KEY is absent');
 
-// 5. Business Pro error status codes
+// 7. Business Pro error status codes & sw.js CANCEL_TASK
 const bpro = read('.nexus/api/businesspro.js');
 assert(bpro.includes('fallbackTriggered: true') && /status\(50[02]\)/.test(bpro), 'Business Pro returns HTTP 5xx on fallback/error');
 
-// 6. Local asset & link integrity
-assert(fs.existsSync(path.join(ROOT, 'privacy.html')), 'privacy.html exists');
-const reality = read('reality.html');
-assert(!reality.includes('href="/favicon.ico"'), 'reality.html does not point to missing /favicon.ico');
-const indexHtml = read('index.html');
-assert(!indexHtml.includes('href="ArixSchool.apk"'), 'index.html has no dead ArixSchool.apk link');
-const nexusHtml = read('arix-nexus.html');
-assert(!nexusHtml.includes('href="ArixNexus.apk"'), 'arix-nexus.html has no dead ArixNexus.apk link');
+const swSrc = read('sw.js');
+assert(swSrc.includes("action === 'CANCEL_TASK'"), 'sw.js supports CANCEL_TASK reminder cancellation (Defect #8)');
 
-// 6b. Chrome & legacy extension hardening checks
+// 8. Local asset & link integrity + Extension hardening checks
+assert(fs.existsSync(path.join(ROOT, 'privacy.html')), 'privacy.html exists');
+assert(!read('reality.html').includes('href="/favicon.ico"'), 'reality.html does not point to missing /favicon.ico');
+assert(!read('index.html').includes('href="ArixSchool.apk"'), 'index.html has no dead ArixSchool.apk link');
+assert(!read('arix-nexus.html').includes('href="ArixNexus.apk"'), 'arix-nexus.html has no dead ArixNexus.apk link');
+
 const extPopupJs = read('chrome-extension/popup.js');
 const extPopupHtml = read('chrome-extension/popup.html');
 const extContentJs = read('chrome-extension/content.js');
@@ -170,8 +224,8 @@ assert(extPopupJs.includes('if (!response.ok)'), 'chrome-extension/popup.js hand
 assert(!extPopupHtml.includes('border-b border-gray-800'), 'chrome-extension/popup.html uses valid CSS');
 assert(extContentJs.includes('escapeHtml(payload.modelId'), 'chrome-extension/content.js escapes modelId (XSS fix)');
 
-// 7. app.html security, UX, sync, KaTeX, v5 bridge, and API key preservation checks
-const appHtml = read('app.html');
+// 9. app.html security, UX, sync, KaTeX, v5/v6 bridge, and Defect #7/#8/#9/#11/#12/#14/#19/#20/#21/#22 checks
+const appHtml = appHtmlRaw;
 assert(appHtml.includes('data-arix-key="ARIX_LIVE_mA-MAi0JwUlclNWQdoc0pW_i"'), 'Hardcoded Arix API key preserved in app.html');
 assert(!appHtml.includes('Live Custom UI'), 'app.html does not output "Live Custom UI" label in chat');
 assert(appHtml.includes('renderMathInElement') && appHtml.includes('auto-render.min.js'), 'KaTeX auto-render injected into <arix_canvas>');
@@ -182,51 +236,120 @@ assert(!appHtml.includes('diwali-theme'), 'Diwali theme stays removed');
 assert(appHtml.includes("typeof messages !== 'undefined'"), 'ArixV5Bridge checks lexical messages variable properly');
 assert(appHtml.includes('window.createNewChat.__arixV5Wrapped'), 'ArixV5Bridge hooks createNewChat');
 assert(appHtml.includes('if (!response.ok || !response.body)'), 'app.html handles non-OK /api/chat1 responses cleanly');
+// Defect #12: NO allow-scripts + allow-same-origin on shared HTML iframe, uses srcdoc
+assert(!appHtml.includes('sandbox="allow-scripts allow-modals allow-forms allow-same-origin"'), 'app.html removes unsafe allow-scripts + allow-same-origin iframe sandbox (Defect #12)');
+assert(appHtml.includes("iframe.setAttribute('sandbox', 'allow-scripts allow-modals allow-forms')") && appHtml.includes('iframe.srcdoc ='), 'app.html isolates HTML artifacts via strict sandbox + srcdoc (Defect #12)');
+// Defect #14 & #20: Drive DOM-safe rendering & res.ok check
+assert(!appHtml.includes("onclick=\"importDriveFile('${f.id}'"), 'app.html removes unsafe Drive filename innerHTML/onclick interpolation (Defect #14)');
+assert(appHtml.includes('if (!res.ok || !data.success)') && appHtml.includes('Failed to connect Google Drive'), 'app.html checks res.ok on saveDriveToken (Defect #20)');
+// Defect #8 & #9: Cancellable reminder registry & reliability notice
+assert(appHtml.includes('cancelSentinelDelivery') && appHtml.includes('__arixReminderTimers') && appHtml.includes("action: 'CANCEL_TASK'"), 'app.html cancels SW & page timers on reminder delete (Defect #8)');
+assert(appHtml.includes('Reliability note: Browser reminders fire while this tab'), 'app.html displays clear reminder reliability boundary (Defect #9)');
+// Defect #19 & #22: Structured artifact escaping & schema validation
+assert(appHtml.includes('escapeArtifactHtml') && appHtml.includes('validateArtifactSchema') && appHtml.includes('renderArtifactErrorCard'), 'app.html escapes structured artifacts and provides recoverable schema error UI (Defects #19, #22)');
+// Defect #21: Crypto share ID & revoke
+assert(appHtml.includes('generateCryptoShareId') && appHtml.includes('revokeSharedArtifact'), 'app.html generates cryptographic share IDs and supports revocation (Defect #21)');
+// Defect #11 & #17: Privacy boundaries & activeProjectId
+assert(appHtml.includes('priv.local_persistence !== false') && appHtml.includes('priv.cloud_sync !== false'), 'app.html enforces independent local_persistence and cloud_sync privacy controls (Defect #11)');
+assert(appHtml.includes('getActiveProjectObj') && appHtml.includes('activeProjectId: activeProjObj?.id'), 'app.html resolves stable activeProjectId from customProjects (Defect #17)');
 
-// 8. Hardcoded Supabase keys preserved in chat.js / chat1.js
+// 10. Hardcoded Supabase keys preserved in chat1.js & v6 context consumption
 const chat1 = read('.nexus/api/chat1.js');
 assert(chat1.includes('vvcpfdofihdmzshdglxr.supabase.co'), 'Hardcoded Supabase URL preserved in chat1.js');
-assert(chat1.includes('v5Context'), 'chat1.js consumes v5Context');
+assert(chat1.includes('v5Context') && chat1.includes('v5Context.adaptationEnabled !== false') && chat1.includes('profile360Summary') && chat1.includes('projectMemorySummary'), 'chat1.js respects master adaptationEnabled switch and injects v6 Profile 360 + Project Memory');
 
-// 9. Functional unit tests for lib/arix-v5-engine.js
+// 11. Comprehensive Functional Unit Tests for Arix AI Studio Pro v6 Engine (lib/arix-v5-engine.js)
 const v5ModPath = path.join(ROOT, 'lib/arix-v5-engine.js');
 assert(fs.existsSync(v5ModPath), 'lib/arix-v5-engine.js exists');
 if (fs.existsSync(v5ModPath)) {
-  const { ArixV5Core } = await import('file://' + v5ModPath);
-  assert(typeof ArixV5Core === 'object', 'ArixV5Core exported for Node testing');
-  const profile = ArixV5Core.ensureV5State({});
+  const { ArixV5Core, ArixV6Core } = await import('file://' + v5ModPath);
+  assert(typeof ArixV5Core === 'object' && ArixV6Core === ArixV5Core, 'ArixV5Core & ArixV6Core exported cleanly');
+  const profile = ArixV6Core.ensureV5State({});
+
   // Domain detection
-  assert(ArixV5Core.detectDomain('Debug my React TypeScript API error') === 'programming', 'Domain detection identifies programming');
-  assert(ArixV5Core.detectDomain('Prepare Q3 revenue forecast and GTM pricing') === 'business', 'Domain detection identifies business');
-  // Knowledge & 90-day expiry
+  assert(ArixV6Core.detectDomain('Debug my React TypeScript API error') === 'programming', 'Domain detection identifies programming');
+  assert(ArixV6Core.detectDomain('Prepare Q3 revenue forecast and GTM pricing') === 'business', 'Domain detection identifies business');
+
+  // Knowledge & 90-day expiry + Pillar #7 Spaced Revision
   const oldTs = Date.now() - 95 * 24 * 60 * 60 * 1000;
   profile.v5_intelligence.knowledge.push(
     { id: 'old1', subject: 'jQuery', level: 'basic', confidence: 0.6, provenance: 'inferred', updatedAt: oldTs },
     { id: 'conf1', subject: 'Rust', level: 'expert', confidence: 1.0, provenance: 'user_confirmed', updatedAt: oldTs }
   );
-  const pruned = ArixV5Core.pruneExpiredInferred(profile);
+  const pruned = ArixV6Core.pruneExpiredInferred(profile);
   assert(pruned === 1 && profile.v5_intelligence.knowledge.length === 1 && profile.v5_intelligence.knowledge[0].id === 'conf1', '90-day expiry prunes stale inferred items but keeps user_confirmed');
-  // Context Graph CRUD & search
-  const node = ArixV5Core.addGraphNode(profile, { type: 'decision', title: 'Use Redis for rate limiting', summary: 'Upstash REST for Vercel', tags: ['security', 'api'] });
-  assert(node && node.id && ArixV5Core.searchGraph(profile, 'redis').length === 1, 'Context Graph add & search works');
-  // Outcome learning
-  ArixV5Core.recordOutcome(profile, { domain: 'programming', status: 'solved', approach: 'concise code with explanation', query: 'fix async race' });
-  ArixV5Core.recordOutcome(profile, { domain: 'programming', status: 'not_solved', approach: 'long theory first', query: 'fix async race' });
-  const ctx = ArixV5Core.buildPromptContext(profile, 'fix async race in redis rate limiter', { activeProjectName: 'Arix v5' });
-  assert(ctx.activeDomain === 'programming', 'buildPromptContext detects domain');
-  assert(ctx.graphNodes.some(n => n.includes('Use Redis for rate limiting')), 'buildPromptContext injects matching Context Graph nodes');
-  assert(ctx.outcomeGuidance.length >= 1, 'buildPromptContext injects outcome learning guidance');
-  assert(Array.isArray(ctx.adaptationReasons) && ctx.adaptationReasons.length >= 1, 'buildPromptContext returns visible adaptation reasons');
-  // Adaptation disabled toggle
-  profile.v5_intelligence.adaptation_enabled = false;
-  const pausedCtx = ArixV5Core.buildPromptContext(profile, 'fix async race', {});
-  assert(pausedCtx.graphNodes.length === 0 && pausedCtx.outcomeGuidance.length === 0, 'buildPromptContext respects adaptation_enabled=false');
-  profile.v5_intelligence.adaptation_enabled = true;
-  // Privacy gate on Adaptive Dock
-  ArixV5Core.trackToolUsage(profile, 'code_canvas', false);
-  assert(!profile.v5_intelligence.tool_usage.code_canvas, 'Adaptive Dock respects Save Data = false');
-  ArixV5Core.trackToolUsage(profile, 'code_canvas', true);
-  assert(profile.v5_intelligence.tool_usage.code_canvas === 1, 'Adaptive Dock tracks usage when Save Data = true');
+  const rev = ArixV6Core.recordSubjectReview(profile, 'conf1', true);
+  assert(rev && rev.reviewCount === 1 && rev.nextReviewAt > Date.now(), 'Pillar #7: recordSubjectReview updates spaced revision schedule');
+
+  // Pillar #1: Profile 360 & 2-observation outlier guard
+  const r1 = ArixV6Core.setProfile360Preference(profile, 'communication_tone', 'direct', { provenance: 'inferred' });
+  assert(r1 && r1.value !== 'direct' && r1.pendingValue === 'direct' && r1.pendingCount === 1, 'Pillar #1: Single inferred observation blocked by outlier guard (>= 2 required)');
+  const r2 = ArixV6Core.setProfile360Preference(profile, 'communication_tone', 'direct', { provenance: 'inferred' });
+  assert(r2 && r2.value === 'direct' && r2.observations >= 2 && profile.v6_profile360.communication_tone.value === 'direct', 'Pillar #1: Second consistent observation updates Profile 360');
+
+  // Pillar #2 & Defect #17: Strict Project-Specific Long-Term Memory Isolation
+  ArixV6Core.updateProjectMemory(profile, 'proj_alpha', { name: 'Alpha SaaS', goals: ['Ship v2 billing'], decisions: ['Use Stripe'] });
+  ArixV6Core.updateProjectMemory(profile, 'proj_beta', { name: 'Beta Game', goals: ['Build shader pipeline'], decisions: ['Use WebGPU'] });
+  ArixV6Core.addGraphNode(profile, { type: 'decision', title: 'Alpha Stripe Webhook', linkedProjectId: 'proj_alpha' });
+  ArixV6Core.addGraphNode(profile, { type: 'decision', title: 'Beta WebGPU Shader', linkedProjectId: 'proj_beta' });
+  const alphaCtx = ArixV6Core.buildPromptContext(profile, 'webhook shader billing', { activeProjectId: 'proj_alpha', activeProjectName: 'Alpha SaaS' });
+  assert(alphaCtx.projectMemorySummary.includes('Use Stripe') && !alphaCtx.projectMemorySummary.includes('WebGPU'), 'Pillar #2: Project memory strictly scoped to activeProjectId');
+  assert(alphaCtx.graphNodes.some(n => n.includes('Alpha Stripe')) && !alphaCtx.graphNodes.some(n => n.includes('Beta WebGPU')), 'Defect #17: Context Graph strictly isolates project nodes by linkedProjectId');
+
+  // Defect #3 & #4: Context Graph Edit, Undo & Atomic Dangling-Edge Pruning
+  const nA = ArixV6Core.addGraphNode(profile, { type: 'goal', title: 'Node A', summary: 'Initial' });
+  const nB = ArixV6Core.addGraphNode(profile, { type: 'task', title: 'Node B', relatedIds: [nA.id] });
+  ArixV6Core.updateGraphNode(profile, nA.id, { title: 'Node A Edited' });
+  assert(profile.v5_context_graph.nodes.find(n => n.id === nA.id)?.title === 'Node A Edited', 'Defect #3: Context Graph updateGraphNode works');
+  const undone = ArixV6Core.undoGraphChange(profile);
+  assert(Boolean(undone) && profile.v5_context_graph.nodes.find(n => n.id === nA.id)?.title === 'Node A', 'Defect #3: Context Graph undo restores prior state');
+  // Test >150 node pruning cleans up dangling edges
+  for (let i = 0; i < 152; i++) {
+    ArixV6Core.addGraphNode(profile, { type: 'fact', title: 'Bulk Node ' + i });
+  }
+  const nodeIdSet = new Set(profile.v5_context_graph.nodes.map(n => n.id));
+  const danglingEdges = profile.v5_context_graph.edges.filter(e => !nodeIdSet.has(e.from) || !nodeIdSet.has(e.to));
+  assert(profile.v5_context_graph.nodes.length <= 150 && danglingEdges.length === 0, 'Defect #4: Graph node cap atomically prunes dangling edges');
+
+  // Pillar #3 & Defects #6, #10: Replaceable per-response feedback & strategyUsed tracking
+  ArixV6Core.recordOutcome(profile, { messageId: 'msg_1', domain: 'programming', status: 'solved', strategyUsed: 'step_by_step_debug', query: 'fix async race' });
+  ArixV6Core.recordOutcome(profile, { messageId: 'msg_1', domain: 'programming', status: 'not_solved', strategyUsed: 'step_by_step_debug', query: 'fix async race' });
+  const msg1Records = profile.v5_outcomes.records.filter(r => r.messageId === 'msg_1');
+  assert(msg1Records.length === 1 && msg1Records[0].status === 'not_solved' && msg1Records[0].strategyUsed === 'step_by_step_debug', 'Defect #6 & #10: Per-response feedback replaces in place and records strategyUsed');
+
+  // Defect #2: Master adaptation switch
+  ArixV6Core.setAdaptationEnabled(profile, false);
+  const pausedCtx = ArixV6Core.buildPromptContext(profile, 'fix async race', { activeProjectId: 'proj_alpha' });
+  assert(pausedCtx.adaptationEnabled === false && pausedCtx.graphNodes.length === 0 && pausedCtx.outcomeGuidance.length === 0 && pausedCtx.profile360Summary.length === 0, 'Defect #2: Master adaptation_enabled=false suppresses all adaptive prompt signals');
+  ArixV6Core.setAdaptationEnabled(profile, true);
+
+  // Pillar #4 & Defect #5: Context-Aware Adaptive Dock 2.0 (recency, pin, hide, lock)
+  ArixV6Core.trackToolUsage(profile, 'code_canvas', false);
+  assert(!profile.v5_intelligence.tool_usage.code_canvas, 'Adaptive Dock respects privacy gate = false');
+  ArixV6Core.trackToolUsage(profile, 'code_canvas', true, { domain: 'programming', success: true });
+  assert(profile.v5_intelligence.tool_usage.code_canvas === 1, 'Adaptive Dock tracks usage with domain & outcome metadata');
+  ArixV6Core.togglePinTool(profile, 'deep_research');
+  const topTools = ArixV6Core.getTopTools(profile, 4, { activeDomain: 'programming' });
+  assert(topTools[0].id === 'deep_research', 'Pillar #4: Pinned tools stay prioritized in Adaptive Dock 2.0');
+
+  // Pillar #5: Predictive Workflow Assistant
+  const pred = ArixV6Core.predictNextWorkflowStep(profile, { query: 'debug this failing API test', activeDomain: 'programming' });
+  assert(pred && pred.title && pred.prompt, 'Pillar #5: Predictive Workflow Assistant generates contextual next step');
+
+  // Pillar #8: Privacy controls & JSON Export
+  const exported = ArixV6Core.exportPersonalData(profile);
+  const exportedObj = typeof exported === 'string' ? JSON.parse(exported) : exported;
+  assert(exportedObj && exportedObj.v6_profile360 && exportedObj.v6_privacy, 'Pillar #8: Memory Control Centre exports structured v6 JSON');
+
+  // Pillar #9: Intelligent Reminders
+  const rem = ArixV6Core.createReminderRecord({ id: 'rem_1', task: 'Standup', timestamp: Date.now() - 60000, recurrence: 'daily' });
+  const recRem = ArixV6Core.recoverMissedReminders([rem], profile);
+  assert(Array.isArray(recRem?.missed) && recRem.missed.length === 1, 'Pillar #9: recoverMissedReminders detects overdue reminders');
+  const snoozed = ArixV6Core.snoozeReminder(rem, 15);
+  assert(snoozed.timestamp > Date.now(), 'Pillar #9: snoozeReminder shifts reminder forward');
+
+  // Pillar #10: Personal Workflow Automation
+  assert(Array.isArray(profile.v6_workflows?.saved) && profile.v6_workflows.saved.length >= 5, 'Pillar #10: 5 built-in Personal Workflow Automation templates seeded');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

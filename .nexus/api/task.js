@@ -1,10 +1,19 @@
+import { enforceAiEndpointAccess } from './auth.js';
+
 export const config = { runtime: 'edge' };
 
 export default async function handler(req) {
     if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
 
     try {
+        const access = await enforceAiEndpointAccess(req, { route: 'task', userPerHour: 40, guestPerHour: 6 });
+        if (!access.authorized) {
+            return new Response(JSON.stringify({ success: false, error: access.error }), { status: access.status || 401, headers: { 'Content-Type': 'application/json' } });
+        }
         const { prompt, clientTime, timeZone } = await req.json();
+        if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) {
+            return new Response(JSON.stringify({ success: false, error: 'Prompt must be 1-2000 characters.' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+        }
         
         // Use Groq for ultra-fast, cheap logic parsing
         const GROQ_KEY = process.env.GROQ_API_KEY ? process.env.GROQ_API_KEY.replace(/[\r\n\s]/g, '') : null;
@@ -19,6 +28,7 @@ export default async function handler(req) {
 
         const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',
+            signal: AbortSignal.timeout(15000),
             headers: { 'Authorization': `Bearer ${GROQ_KEY}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 model: 'openai/gpt-oss-20b',

@@ -1,8 +1,12 @@
+import { enforceAiEndpointAccess } from './auth.js';
+
 export const config = {
     runtime: 'edge',
 };
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const MAX_CHAT_HISTORY_CHARS = 40000;
+const MAX_PROFILE_BYTES = 180000;
 
 export default async function handler(req) {
     if (req.method !== 'POST') {
@@ -39,10 +43,32 @@ export default async function handler(req) {
             );
         }
 
+        // Account-level auth + strict guest quota (guest mode explicitly capped to 8/hr from first-party origin)
+        const access = await enforceAiEndpointAccess(req, {
+            route: 'memory',
+            userPerHour: 60,
+            guestPerHour: 8,
+            requireAuth: false
+        });
+        if (!access.authorized) {
+            return jsonResponse({ success: false, error: access.error }, access.status || 401);
+        }
+
         const {
             chatHistory = '',
             currentProfile = {}
         } = body || {};
+
+        if (typeof chatHistory === 'string' && chatHistory.length > MAX_CHAT_HISTORY_CHARS) {
+            return jsonResponse({ success: false, error: 'chatHistory exceeds maximum size limit.' }, 413);
+        }
+        try {
+            if (JSON.stringify(currentProfile || {}).length > MAX_PROFILE_BYTES) {
+                return jsonResponse({ success: false, error: 'currentProfile exceeds maximum size limit.' }, 413);
+            }
+        } catch {
+            return jsonResponse({ success: false, error: 'Invalid currentProfile payload.' }, 400);
+        }
 
         if (
             typeof chatHistory !== 'string' &&
@@ -193,6 +219,7 @@ JSON SCHEMA:
         // ------------------------------------------------------------
         const res = await fetch(GROQ_URL, {
             method: 'POST',
+            signal: AbortSignal.timeout(20000),
             headers: {
                 'Authorization': `Bearer ${GROQ_KEY}`,
                 'Content-Type': 'application/json'
@@ -394,8 +421,36 @@ JSON SCHEMA:
             v5_context_graph: (existingProfile?.v5_context_graph && typeof existingProfile.v5_context_graph === 'object')
                 ? existingProfile.v5_context_graph
                 : undefined,
-            v5_outcomes: Array.isArray(existingProfile?.v5_outcomes)
-                ? existingProfile.v5_outcomes.slice(0, 60)
+            v5_outcomes: (existingProfile?.v5_outcomes && typeof existingProfile.v5_outcomes === 'object' && !Array.isArray(existingProfile.v5_outcomes))
+                ? {
+                    ...existingProfile.v5_outcomes,
+                    records: Array.isArray(existingProfile.v5_outcomes.records)
+                        ? existingProfile.v5_outcomes.records.slice(0, 100)
+                        : []
+                  }
+                : (Array.isArray(existingProfile?.v5_outcomes)
+                    ? { records: existingProfile.v5_outcomes.slice(0, 100) }
+                    : undefined),
+            v6_profile360: (existingProfile?.v6_profile360 && typeof existingProfile.v6_profile360 === 'object')
+                ? existingProfile.v6_profile360
+                : undefined,
+            v6_project_memories: (existingProfile?.v6_project_memories && typeof existingProfile.v6_project_memories === 'object')
+                ? existingProfile.v6_project_memories
+                : undefined,
+            v6_feedback: (existingProfile?.v6_feedback && typeof existingProfile.v6_feedback === 'object')
+                ? existingProfile.v6_feedback
+                : undefined,
+            v6_privacy: (existingProfile?.v6_privacy && typeof existingProfile.v6_privacy === 'object')
+                ? existingProfile.v6_privacy
+                : undefined,
+            v6_workflows: (existingProfile?.v6_workflows && typeof existingProfile.v6_workflows === 'object')
+                ? existingProfile.v6_workflows
+                : undefined,
+            v6_reminders: (existingProfile?.v6_reminders && typeof existingProfile.v6_reminders === 'object')
+                ? existingProfile.v6_reminders
+                : undefined,
+            v6_workflow_audit: Array.isArray(existingProfile?.v6_workflow_audit)
+                ? existingProfile.v6_workflow_audit.slice(0, 80)
                 : undefined
         };
 

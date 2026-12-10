@@ -969,9 +969,17 @@ if (taskMode === true) {
             const topTopics = Array.isArray(p.interaction_stats.top_topics) ? p.interaction_stats.top_topics.slice(0, 5) : [];
             if (topTopics.length) profileLines.push(`- Frequent Domains: ${topTopics.join(', ')}`);
           }
-          if (v5Context && typeof v5Context === 'object') {
+          if (v5Context && typeof v5Context === 'object' && v5Context.adaptationEnabled !== false) {
             if (v5Context.activeDomain) profileLines.push(`- Active Task Domain: ${v5Context.activeDomain}`);
             if (v5Context.domainStyle) profileLines.push(`- Domain-Specific Style (${v5Context.activeDomain || 'current'}): ${v5Context.domainStyle}`);
+            if (Array.isArray(v5Context.profile360Summary) && v5Context.profile360Summary.length) {
+              profileLines.push(`- Personal Intelligence Profile 360: ${v5Context.profile360Summary.join(' | ').slice(0, 800)}`);
+            } else if (typeof v5Context.profile360Summary === 'string' && v5Context.profile360Summary.trim()) {
+              profileLines.push(`- Personal Intelligence Profile 360: ${v5Context.profile360Summary.slice(0, 800)}`);
+            }
+            if (v5Context.projectMemorySummary) {
+              profileLines.push(`- Active Project Long-Term Memory (STRICT PROJECT SCOPE — do not mix with other projects): ${String(v5Context.projectMemorySummary).slice(0, 900)}`);
+            }
             if (Array.isArray(v5Context.knowledgeLevels) && v5Context.knowledgeLevels.length) {
               profileLines.push(`- Subject Knowledge Calibration: ${v5Context.knowledgeLevels.slice(0, 6).join('; ')}`);
             }
@@ -982,6 +990,8 @@ if (taskMode === true) {
             if (Array.isArray(v5Context.outcomeGuidance) && v5Context.outcomeGuidance.length) {
               profileLines.push(`- Learned From Past Outcomes (Follow What Worked, Avoid What Failed): ${v5Context.outcomeGuidance.slice(0, 6).join(' | ')}`);
             }
+          } else if (v5Context && v5Context.adaptationEnabled === false) {
+            profileLines.push(`- Adaptive Personalization: OFF (User disabled adaptive learning; respond neutrally without domain/outcome personalization).`);
           }
 
           memoryString = `

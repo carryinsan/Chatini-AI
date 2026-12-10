@@ -1,8 +1,20 @@
+import { authenticateArixSession } from './otp.js';
+
 export const config = {
     runtime: 'edge',
 };
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
+
+function jsonRes(payload, status = 200) {
+    return new Response(JSON.stringify(payload), {
+        status,
+        headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store'
+        }
+    });
+}
 
 async function redisExec(url, token, commandArray) {
     const res = await fetch(url, {
@@ -16,9 +28,18 @@ async function redisExec(url, token, commandArray) {
 }
 
 export default async function handler(req) {
-    if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+    if (req.method !== 'POST') return jsonRes({ error: 'Method Not Allowed' }, 405);
 
     try {
+        // Strict account-level ownership boundary: Drive tokens are bound ONLY to server-verified user.id
+        const auth = await authenticateArixSession(req);
+        if (!auth?.authenticated || !auth.user?.id) {
+            return jsonRes({
+                error: 'Sign in to your ArixAI account to connect or access Google Drive.'
+            }, 401);
+        }
+
+        const ownerKey = `drive_token:user:${auth.user.id}`;
         const payload = await req.json();
         const { deviceId, action, token, query, fileId } = payload || {};
 
@@ -26,42 +47,50 @@ export default async function handler(req) {
         const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").trim().replace(/\/$/, '');
         const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw").trim();
 
-        if (!deviceId || !action || !SAFE_ID_RE.test(String(deviceId))) {
-            return new Response(JSON.stringify({ error: 'Missing or invalid parameters' }), {
-                status: 400,
-                headers: { 'Content-Type': 'application/json' }
-            });
+        if (!action || typeof action !== 'string') {
+            return jsonRes({ error: 'Missing or invalid action' }, 400);
         }
 
-        const safeDeviceId = String(deviceId);
+        // Optional audit deviceId (never used as ownership boundary)
+        const auditDeviceId = (deviceId && SAFE_ID_RE.test(String(deviceId))) ? String(deviceId) : 'web';
 
-        // ACTION 1: Save OAuth Token (using safe JSON command array + 24h TTL)
+        // ACTION 0: Disconnect / Revoke stored Drive token for this account
+        if (action === 'disconnect') {
+            await redisExec(UPSTASH_URL, UPSTASH_TOKEN, ['DEL', ownerKey]);
+            return jsonRes({ success: true, disconnected: true }, 200);
+        }
+
+        // ACTION 1: Save OAuth Token bound to authenticated account (24h TTL)
         if (action === 'save_token') {
             if (typeof token !== 'string' || !token.trim() || token.length > 4096) {
-                return new Response(JSON.stringify({ error: 'Invalid token' }), {
-                    status: 400,
-                    headers: { 'Content-Type': 'application/json' }
-                });
+                return jsonRes({ error: 'Invalid Google Drive OAuth token' }, 400);
             }
-            await redisExec(UPSTASH_URL, UPSTASH_TOKEN, ['SET', `drive_token:${safeDeviceId}`, token.trim(), 'EX', '86400']);
-            return new Response(JSON.stringify({ success: true }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' }
+            const record = JSON.stringify({
+                token: token.trim(),
+                ownerId: auth.user.id,
+                deviceId: auditDeviceId,
+                savedAt: Date.now()
             });
+            await redisExec(UPSTASH_URL, UPSTASH_TOKEN, ['SET', ownerKey, record, 'EX', '86400']);
+            return jsonRes({ success: true }, 200);
         }
 
-        // Fetch User's Token from DB safely
-        const tokenData = await redisExec(UPSTASH_URL, UPSTASH_TOKEN, ['GET', `drive_token:${safeDeviceId}`]);
-        let accessToken = tokenData?.result;
-        if (typeof accessToken === 'string' && accessToken.startsWith('"') && accessToken.endsWith('"')) {
-            try { accessToken = JSON.parse(accessToken); } catch {}
+        // Fetch User's Account-Bound Token from DB safely
+        const tokenData = await redisExec(UPSTASH_URL, UPSTASH_TOKEN, ['GET', ownerKey]);
+        let accessToken = null;
+        if (typeof tokenData?.result === 'string' && tokenData.result) {
+            try {
+                const parsed = JSON.parse(tokenData.result);
+                if (parsed && parsed.ownerId === auth.user.id && typeof parsed.token === 'string') {
+                    accessToken = parsed.token;
+                }
+            } catch {
+                accessToken = null;
+            }
         }
 
         if (!accessToken) {
-            return new Response(JSON.stringify({ error: 'Not authenticated with Google Drive' }), {
-                status: 401,
-                headers: { 'Content-Type': 'application/json' }
-            });
+            return jsonRes({ error: 'Not authenticated with Google Drive for this account' }, 401);
         }
 
         // ACTION 2: Native File Search (Costs 0 AI Tokens)
@@ -75,67 +104,43 @@ export default async function handler(req) {
             });
             const searchData = await searchRes.json();
 
-            if (searchData.error) {
-                return new Response(JSON.stringify({ error: searchData.error.message || 'Drive search failed' }), {
-                    status: 500,
-                    headers: { 'Content-Type': 'application/json' }
-                });
+            if (!searchRes.ok || searchData.error) {
+                return jsonRes({ error: searchData.error?.message || 'Drive search failed' }, searchRes.status === 401 ? 401 : 500);
             }
-            return new Response(JSON.stringify({ success: true, files: searchData.files }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' }
-            });
+            return jsonRes({ success: true, files: Array.isArray(searchData.files) ? searchData.files : [] }, 200);
         }
 
         // ACTION 3: Fetch File Content
-        if (action === 'get_file' && fileId) {
-            if (!SAFE_ID_RE.test(String(fileId))) {
-                return new Response(JSON.stringify({ error: 'Invalid fileId' }), {
-                    status: 400,
-                    headers: { 'Content-Type': 'application/json' }
-                });
+        if (action === 'read') {
+            if (!fileId || !SAFE_ID_RE.test(String(fileId))) {
+                return jsonRes({ error: 'Invalid fileId' }, 400);
             }
             const safeFileId = encodeURIComponent(String(fileId));
-            const driveUrl = `https://www.googleapis.com/drive/v3/files/${safeFileId}?alt=media`;
-            const fileRes = await fetch(driveUrl, {
+            const metaRes = await fetch(`https://www.googleapis.com/drive/v3/files/${safeFileId}?fields=id,name,mimeType`, {
+                headers: { 'Authorization': `Bearer ${accessToken}` },
+                signal: AbortSignal.timeout(15000)
+            });
+            if (!metaRes.ok) return jsonRes({ error: 'Unable to read Drive file metadata' }, metaRes.status);
+            const meta = await metaRes.json();
+
+            let fetchUrl = `https://www.googleapis.com/drive/v3/files/${safeFileId}?alt=media`;
+            if (meta.mimeType === 'application/vnd.google-apps.document') {
+                fetchUrl = `https://www.googleapis.com/drive/v3/files/${safeFileId}/export?mimeType=text/plain`;
+            } else if (meta.mimeType === 'application/vnd.google-apps.spreadsheet') {
+                fetchUrl = `https://www.googleapis.com/drive/v3/files/${safeFileId}/export?mimeType=text/csv`;
+            }
+
+            const fileRes = await fetch(fetchUrl, {
                 headers: { 'Authorization': `Bearer ${accessToken}` },
                 signal: AbortSignal.timeout(20000)
             });
-
-            if (!fileRes.ok) {
-                const exportUrl = `https://www.googleapis.com/drive/v3/files/${safeFileId}/export?mimeType=text/plain`;
-                const exportRes = await fetch(exportUrl, {
-                    headers: { 'Authorization': `Bearer ${accessToken}` },
-                    signal: AbortSignal.timeout(20000)
-                });
-                if (!exportRes.ok) {
-                    return new Response(JSON.stringify({ error: 'Cannot read file content.' }), {
-                        status: 400,
-                        headers: { 'Content-Type': 'application/json' }
-                    });
-                }
-                const text = await exportRes.text();
-                return new Response(JSON.stringify({ success: true, content: text.substring(0, 100000) }), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' }
-                });
-            }
-
-            const text = await fileRes.text();
-            return new Response(JSON.stringify({ success: true, content: text.substring(0, 100000) }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' }
-            });
+            if (!fileRes.ok) return jsonRes({ error: 'Unable to download Drive file content' }, fileRes.status);
+            const content = (await fileRes.text()).slice(0, 150000);
+            return jsonRes({ success: true, name: meta.name, content }, 200);
         }
 
-        return new Response(JSON.stringify({ error: 'Invalid action' }), {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' }
-        });
+        return jsonRes({ error: 'Unknown Drive action' }, 400);
     } catch (e) {
-        return new Response(JSON.stringify({ error: 'Drive request failed.' }), {
-            status: 500,
-            headers: { 'Content-Type': 'application/json' }
-        });
+        return jsonRes({ error: 'Google Drive request failed' }, 500);
     }
 }

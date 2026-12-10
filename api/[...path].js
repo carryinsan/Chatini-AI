@@ -264,7 +264,7 @@ export default async function handler(req, res) {
       res.statusCode = 204;
       applySecurityHeaders(res, secCtx);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Arix-Extension, X-Device-Id, X-Chat-Password');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Arix-Extension, X-Share-Revoke-Token, X-Device-Id, X-Chat-Password');
       res.setHeader('Access-Control-Max-Age', '600');
       return res.end();
     }

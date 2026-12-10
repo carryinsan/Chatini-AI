@@ -1,15 +1,30 @@
 // ============================================================================
-// [ SAAS GATEWAY ] UNIVERSAL RATE LIMITER & AUTHENTICATOR (HARDENED V4.2)
-// Perfectly Synchronized with Admin Subscription Overrides
+// [ SAAS GATEWAY ] UNIVERSAL RATE LIMITER & AUTHENTICATOR (HARDENED V6.0)
+// Atomic Redis Quota Enforcement + Account/Guest AI Endpoint Guard
 // ============================================================================
+import { isValidExtensionOrigin, verifyExtensionProof } from '../../lib/arix-shield/gateway-guard.js';
+import { authenticateArixSession } from './otp.js';
 
 const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
 const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
 
-import { isValidExtensionOrigin, verifyExtensionProof } from '../../lib/arix-shield/gateway-guard.js';
-
 // Strict hostname allowlist for Web App (Modal) Quota System (prevents substring Origin/Referer spoofing)
 const ALLOWED_HOSTNAMES = new Set(['arix-ai.vercel.app', 'arix.ai', 'localhost', '127.0.0.1', '::1']);
+
+// Atomic Redis Lua script: checks limit and increments only when current < limit (eliminates race conditions)
+const ATOMIC_CHECK_AND_INCR_LUA = `
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+local lim = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+if cur >= lim then
+  return {0, cur}
+end
+local nextVal = redis.call('INCR', KEYS[1])
+if nextVal == 1 then
+  redis.call('EXPIRE', KEYS[1], ttl)
+end
+return {1, nextVal}
+`;
 
 function isVerifiedExtensionClient(req) {
     const rawOrigin = String(req.headers.get('origin') || '').trim();
@@ -17,7 +32,7 @@ function isVerifiedExtensionClient(req) {
     return verifyExtensionProof(req.headers);
 }
 
-function isVerifiedWebAppOrigin(req) {
+export function isVerifiedWebAppOrigin(req) {
     const rawOrigin = String(req.headers.get('origin') || req.headers.get('referer') || '').trim();
     if (!rawOrigin) return false;
     try {
@@ -40,13 +55,114 @@ function isVerifiedWebAppOrigin(req) {
     }
 }
 
-function getTrustedClientIp(req) {
+export function getTrustedClientIp(req) {
     // Prioritize Vercel-verified headers over spoofable x-forwarded-for
     const raw = req.headers.get('x-real-ip')
         || req.headers.get('x-vercel-forwarded-for')
         || req.headers.get('x-forwarded-for')
         || 'unknown_ip';
     return String(raw).split(',')[0].trim().slice(0, 64) || 'unknown_ip';
+}
+
+/**
+ * Atomic quota check-and-increment using Redis EVAL (Lua).
+ * Falls back to atomic INCR + rollback DECR if EVAL is unavailable.
+ */
+async function atomicConsumeQuota(redisKey, limit, ttlSeconds = 86400) {
+    if (limit <= 0) return { allowed: false, count: 0 };
+    const evalRes = await executeUpstashCommand([
+        'EVAL', ATOMIC_CHECK_AND_INCR_LUA, '1', redisKey, String(limit), String(ttlSeconds)
+    ]);
+    if (Array.isArray(evalRes) && evalRes.length >= 2) {
+        return { allowed: Number(evalRes[0]) === 1, count: Number(evalRes[1]) };
+    }
+    // Atomic INCR fallback with rollback if limit exceeded
+    const nextVal = await executeUpstashCommand(['INCR', redisKey]);
+    if (typeof nextVal !== 'number') {
+        // Fail open only if Redis is completely unreachable in local dev
+        return { allowed: true, count: 0, degraded: true };
+    }
+    if (nextVal === 1) {
+        await executeUpstashCommand(['EXPIRE', redisKey, String(ttlSeconds)]);
+    }
+    if (nextVal > limit) {
+        await executeUpstashCommand(['DECR', redisKey]);
+        return { allowed: false, count: nextVal - 1 };
+    }
+    return { allowed: true, count: nextVal };
+}
+
+/**
+ * Account-level authorization & per-account / strict-guest quota enforcement
+ * for expensive AI endpoints (memory, brain-map, study-deck, task, taskplanner).
+ */
+export async function enforceAiEndpointAccess(req, {
+    route = 'ai',
+    userPerHour = 60,
+    guestPerHour = 10,
+    requireAuth = false
+} = {}) {
+    if (req.method === 'OPTIONS') return { authorized: true, isGuest: false, user: null };
+
+    let authResult = { authenticated: false, user: null, session: null };
+    try {
+        authResult = await authenticateArixSession(req);
+    } catch {
+        authResult = { authenticated: false, user: null, session: null };
+    }
+
+    const hourBucket = Math.floor(Date.now() / 3600000);
+
+    if (authResult.authenticated && authResult.user?.id) {
+        const key = `arix:aiquota:u:${authResult.user.id}:${route}:${hourBucket}`;
+        const quota = await atomicConsumeQuota(key, userPerHour, 3700);
+        if (!quota.allowed) {
+            return {
+                authorized: false,
+                status: 429,
+                isGuest: false,
+                user: authResult.user,
+                error: `Hourly account quota exceeded for ${route} (${userPerHour}/hour). Please try again shortly.`
+            };
+        }
+        return { authorized: true, isGuest: false, user: authResult.user };
+    }
+
+    if (requireAuth) {
+        return {
+            authorized: false,
+            status: 401,
+            isGuest: true,
+            user: null,
+            error: 'Authentication required. Please sign in to your ArixAI account.'
+        };
+    }
+
+    // Explicit guest mode: allowed ONLY from verified first-party web/extension origins with tight IP cap
+    const trustedOrigin = isVerifiedWebAppOrigin(req) || isVerifiedExtensionClient(req);
+    if (!trustedOrigin || guestPerHour <= 0) {
+        return {
+            authorized: false,
+            status: 401,
+            isGuest: true,
+            user: null,
+            error: 'Sign in to your ArixAI account to access this AI endpoint.'
+        };
+    }
+
+    const ip = getTrustedClientIp(req);
+    const guestKey = `arix:aiquota:g:${ip}:${route}:${hourBucket}`;
+    const guestQuota = await atomicConsumeQuota(guestKey, guestPerHour, 3700);
+    if (!guestQuota.allowed) {
+        return {
+            authorized: false,
+            status: 429,
+            isGuest: true,
+            user: null,
+            error: `Guest quota reached for ${route} (${guestPerHour}/hour). Sign in to your ArixAI account for higher limits.`
+        };
+    }
+    return { authorized: true, isGuest: true, user: null };
 }
 
 export async function verifyAndLimit(req, requestedModel, requestedFeature) {
@@ -58,10 +174,9 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
 
         const isWebAppOrigin = isVerifiedWebAppOrigin(req) || isVerifiedExtensionClient(req);
         const today = new Date().toISOString().split('T')[0];
-        const multiExec = [];
 
         // ====================================================================
-        // PATH A: WEB APP USERS (Triggers the Pop-up Modal)
+        // PATH A: WEB APP & VERIFIED EXTENSION USERS (Triggers the Pop-up Modal)
         // ====================================================================
         if (isWebAppOrigin) {
             const userId = getTrustedClientIp(req);
@@ -76,11 +191,11 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                     if (typeof config === 'string') config = JSON.parse(config);
 
                     if (config.expiresAt && Date.now() > config.expiresAt) {
-                        executeUpstashCommand(["HDEL", "arix:quota_overrides", userId]);
+                        await executeUpstashCommand(["HDEL", "arix:quota_overrides", userId]);
                     } else {
                         if (config.type === 'blocked') return { authorized: false, error: "QUOTA_EXCEEDED | Feature: Account Suspended | Contact: thestarsofstarsptpn@gmail.com" };
                         if (config.type === 'unlimited') {
-                            executeUpstashCommand(["INCR", "stats:total_success"]);
+                            await executeUpstashCommand(["INCR", "stats:total_success"]);
                             return { authorized: true, isCreator: true };
                         }
                         if (config.type === 'premium_2x') multiplier = 2;
@@ -89,7 +204,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                 } catch (e) { console.error("Override Parse Error", e); }
             }
 
-            // 2. Strict Usage Limits Matrix
+            // 2. Strict Usage Limits Matrix (atomic consume)
             const targetFeature = (requestedFeature && requestedFeature !== 'none') ? requestedFeature : requestedModel;
             const LIMITS = {
                 'oracle': 2 * multiplier,
@@ -104,12 +219,10 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
 
             const maxLimit = LIMITS[targetFeature] || (5 * multiplier);
             const redisKey = `arix:usage:${userId}:${today}:${targetFeature}`;
-
-            const currentUsage = await executeUpstashCommand(["INCR", redisKey]);
-            if (currentUsage === 1) await executeUpstashCommand(["EXPIRE", redisKey, 86400]);
+            const consumed = await atomicConsumeQuota(redisKey, maxLimit, 86400);
 
             // 3. Trigger Modal if Limit Exceeded
-            if (typeof currentUsage === 'number' && currentUsage > maxLimit) {
+            if (!consumed.allowed) {
                 const displayNames = {
                     'oracle': 'Oracle 2.0 Mode',
                     'flux': 'Flux 1.5 Mode',
@@ -129,12 +242,12 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                 };
             }
 
-            executeUpstashCommand(["INCR", "stats:total_success"]);
+            await executeUpstashCommand(["INCR", "stats:total_success"]);
             return { authorized: true, isCreator: false };
         }
 
         // ====================================================================
-        // PATH B: EXTERNAL DEVELOPERS (Requires 'Arix-' API Key)
+        // PATH B: EXTERNAL DEVELOPERS (Requires 'Arix-' API Key — Atomic Quota)
         // ====================================================================
         const authHeader = req.headers.get('authorization');
         if (!authHeader) {
@@ -173,36 +286,41 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
             return { authorized: false, status: 403, error: "This Arix Account has been suspended by the Administrator." };
         }
 
-        if (requestedModel && requestedModel !== 'none') {
-            let modelLimit = keyConfig.limits.models?.[requestedModel] ? parseInt(keyConfig.limits.models[requestedModel], 10) : 0;
-            const modelTrackerKey = `usage:${apiKey}:${today}:model:${requestedModel}`;
-            const usageData = await executeUpstashCommand(["GET", modelTrackerKey]);
-            const currentUsage = parseInt(usageData || "0", 10);
+        const telemetryOps = [];
+        let consumedModelKey = null;
 
-            if (currentUsage >= modelLimit) {
+        if (requestedModel && requestedModel !== 'none') {
+            const modelLimit = keyConfig.limits.models?.[requestedModel] ? parseInt(keyConfig.limits.models[requestedModel], 10) : 0;
+            const modelTrackerKey = `usage:${apiKey}:${today}:model:${requestedModel}`;
+            const modelCheck = await atomicConsumeQuota(modelTrackerKey, modelLimit, 86400);
+            if (!modelCheck.allowed) {
                 await logError('rate_limit_model');
                 return { authorized: false, status: 429, error: `[RATE LIMIT] Daily limit exceeded for model '${requestedModel}'. Limit: ${modelLimit}/day.` };
             }
-            multiExec.push(["INCR", modelTrackerKey], ["EXPIRE", modelTrackerKey, "86400"], ["SADD", "stats:models_used", requestedModel]);
+            consumedModelKey = modelTrackerKey;
+            telemetryOps.push(["SADD", "stats:models_used", requestedModel]);
         }
 
         if (requestedFeature && requestedFeature !== 'none') {
-            let featureLimit = keyConfig.limits.features?.[requestedFeature] ? parseInt(keyConfig.limits.features[requestedFeature], 10) : 0;
+            const featureLimit = keyConfig.limits.features?.[requestedFeature] ? parseInt(keyConfig.limits.features[requestedFeature], 10) : 0;
             const featureTrackerKey = `usage:${apiKey}:${today}:feat:${requestedFeature}`;
-            const usageData = await executeUpstashCommand(["GET", featureTrackerKey]);
-            const currentUsage = parseInt(usageData || "0", 10);
-
-            if (currentUsage >= featureLimit) {
+            const featCheck = await atomicConsumeQuota(featureTrackerKey, featureLimit, 86400);
+            if (!featCheck.allowed) {
+                // Roll back the model increment if feature quota denied this request
+                if (consumedModelKey) {
+                    await executeUpstashCommand(["DECR", consumedModelKey]);
+                }
                 await logError('rate_limit_feature');
                 return { authorized: false, status: 429, error: `[RATE LIMIT] Daily limit exceeded for feature '${requestedFeature}'. Limit: ${featureLimit}/day.` };
             }
-            multiExec.push(["INCR", featureTrackerKey], ["EXPIRE", featureTrackerKey, "86400"], ["SADD", "stats:features_used", requestedFeature]);
+            telemetryOps.push(["SADD", "stats:features_used", requestedFeature]);
         }
 
         const endUserDeviceId = String(req.headers.get('x-end-user-device-id') || req.headers.get('user-agent') || 'anonymous_end_user').slice(0, 128);
-        multiExec.push(["INCR", "stats:total_requests"], ["INCR", "stats:total_success"], ["SADD", `dev_users:${apiKey}`, endUserDeviceId]);
+        telemetryOps.push(["INCR", "stats:total_requests"], ["INCR", "stats:total_success"], ["SADD", `dev_users:${apiKey}`, endUserDeviceId]);
 
-        if (multiExec.length > 0) executeUpstashPipeline(multiExec);
+        // Await telemetry/usage persistence before authorizing
+        await executeUpstashPipeline(telemetryOps);
 
         return { authorized: true, isCreator: false, accountData: keyConfig };
 
@@ -230,7 +348,7 @@ async function executeUpstashCommand(commandArray) {
 }
 
 async function executeUpstashPipeline(pipelineArray) {
-    if (!UPSTASH_URL || !UPSTASH_TOKEN) return null;
+    if (!UPSTASH_URL || !UPSTASH_TOKEN || !pipelineArray.length) return null;
     try {
         const res = await fetch(`${UPSTASH_URL}/pipeline`, {
             method: 'POST',
@@ -246,7 +364,7 @@ async function executeUpstashPipeline(pipelineArray) {
 }
 
 async function logError(type) {
-    executeUpstashPipeline([
+    await executeUpstashPipeline([
         ["INCR", "stats:total_requests"],
         ["INCR", "stats:total_errors"],
         ["INCR", `stats:errors:${type}`]

@@ -2287,29 +2287,51 @@ let msgCountForMemory = 0;
 
 async function updateMemoryAsync(force = false) {
     if (!force && messages.length < 2) return;
+    if (userProfile?.v6_privacy?.conversational_memory === false) return;
     const recentHistory = messages.slice(-12).map(m => `${m.role} : ${String(m.content || '').slice(0, 1400)}`).join('\n');
     try {
         const localPinsBefore = Array.isArray(userProfile?.pinned_memories) ? [...userProfile.pinned_memories] : [];
         const localVisualPref = window.ArixVisualPrefs ? window.ArixVisualPrefs.get() : (userProfile?.visual_preference || 'auto');
         const localStats = userProfile?.interaction_stats ? { ...userProfile.interaction_stats } : undefined;
+        const preservedV5V6 = {
+            v5_intelligence: userProfile?.v5_intelligence,
+            v5_context_graph: userProfile?.v5_context_graph,
+            v5_outcomes: userProfile?.v5_outcomes,
+            v6_profile360: userProfile?.v6_profile360,
+            v6_project_memories: userProfile?.v6_project_memories,
+            v6_feedback: userProfile?.v6_feedback,
+            v6_privacy: userProfile?.v6_privacy,
+            v6_workflows: userProfile?.v6_workflows,
+            v6_reminders: userProfile?.v6_reminders,
+            v6_workflow_audit: userProfile?.v6_workflow_audit
+        };
         const res = await fetch('/api/memory', { 
             method: 'POST', 
             headers: { 'Content-Type': 'application/json' }, 
             body: JSON.stringify({ chatHistory: recentHistory, currentProfile: userProfile }) 
         });
+        if (!res.ok) return;
         const data = await res.json();
         if (data.success && data.profile) {
             const mergedPins = Array.from(new Set([
                 ...localPinsBefore,
                 ...(Array.isArray(data.profile.pinned_memories) ? data.profile.pinned_memories : [])
             ])).slice(0, 30);
-            userProfile = {
+            const nextProfile = {
                 ...data.profile,
                 pinned_memories: mergedPins,
                 visual_preference: localVisualPref,
                 interaction_stats: localStats || data.profile.interaction_stats
             };
-            localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile));
+            for (const [k, v] of Object.entries(preservedV5V6)) {
+                if (v !== undefined && (nextProfile[k] === undefined || nextProfile[k] === null)) {
+                    nextProfile[k] = v;
+                }
+            }
+            userProfile = nextProfile;
+            if (userProfile?.v6_privacy?.local_persistence !== false) {
+                localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile));
+            }
             if (window.ArixMemoryVault && typeof window.ArixMemoryVault.refreshBadge === 'function') {
                 window.ArixMemoryVault.refreshBadge();
             }
@@ -2747,7 +2769,8 @@ window.onload = async () => {
                     type = 'math';
                     try { title = JSON.parse(d.artifact).title; } catch(e){}
                 }
-                const dummyContent = `<artifact title="${title}" type="${type}">\n${d.artifact}\n</artifact>`;
+                const safeTitleAttr = String(title || 'Shared Web Artifact').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
+                const dummyContent = `<artifact title="${safeTitleAttr}" type="${type}">\n${d.artifact}\n</artifact>`;
                 const msgObj = appendMessage('assistant', "", 'oracle');
                 msgObj.container.innerHTML = parseRichText(dummyContent, false, msgObj.id);
                 openCanvas(artId, title, type);
@@ -2776,11 +2799,21 @@ function toggleMaximizeCanvas() {
     window.dispatchEvent(new Event('resize'));
 }
 
+function generateCryptoShareId() {
+    const bytes = new Uint8Array(16);
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        window.crypto.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return 'sh_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function publishArtifact() {
     const id = window.CURRENT_CANVAS_ID;
     if (!id) return;
     const raw = window.ARTIFACT_STORE[id];
-    const shareId = Math.random().toString(36).substr(2, 9);
+    const shareId = generateCryptoShareId();
     showToast("Publishing to Web...");
     
     try {
@@ -2789,15 +2822,54 @@ async function publishArtifact() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({ id: shareId, artifactData: raw })
         });
-        if (res.ok) {
-            const link = window.location.origin + '?share=' + shareId;
-            await navigator.clipboard.writeText(link);
-            showToast("Link Copied! Anyone can view.");
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+            const finalId = data.id || shareId;
+            if (data.revokeToken) {
+                try {
+                    const tokens = JSON.parse(localStorage.getItem('Arix_share_revoke_tokens') || '{}');
+                    tokens[finalId] = data.revokeToken;
+                    localStorage.setItem('Arix_share_revoke_tokens', JSON.stringify(tokens));
+                } catch (_) {}
+            }
+            const link = window.location.origin + '?share=' + encodeURIComponent(finalId);
+            await navigator.clipboard.writeText(link).catch(() => {});
+            showToast("Link Copied! Cryptographic share link created (revocable).");
         } else {
-            showToast("Failed to publish.");
+            showToast(data.error || "Failed to publish.");
         }
     } catch(e) { showToast("Failed to publish."); }
 }
+
+async function revokeSharedArtifact(shareId) {
+    if (!shareId) return false;
+    let revokeToken = '';
+    try {
+        const tokens = JSON.parse(localStorage.getItem('Arix_share_revoke_tokens') || '{}');
+        revokeToken = tokens[shareId] || '';
+    } catch (_) {}
+    try {
+        const headers = {};
+        if (revokeToken) headers['X-Share-Revoke-Token'] = revokeToken;
+        const res = await fetch('/api/share?id=' + encodeURIComponent(shareId), { method: 'DELETE', headers });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+            try {
+                const tokens = JSON.parse(localStorage.getItem('Arix_share_revoke_tokens') || '{}');
+                delete tokens[shareId];
+                localStorage.setItem('Arix_share_revoke_tokens', JSON.stringify(tokens));
+            } catch (_) {}
+            showToast("Shared link revoked.");
+            return true;
+        }
+        showToast(data.error || "Could not revoke shared link.");
+        return false;
+    } catch (_) {
+        showToast("Network error while revoking shared link.");
+        return false;
+    }
+}
+window.revokeSharedArtifact = revokeSharedArtifact;
 
 function openDriveModal() {
     document.getElementById('drive-modal').classList.remove('hidden'); 
@@ -2811,41 +2883,77 @@ async function saveDriveToken() {
     const token = document.getElementById('drive-token-input').value.trim();
     if(!token) return;
     try {
-        await fetch('/api/drive', { 
+        const res = await fetch('/api/drive', { 
             method: 'POST', 
             headers: {'Content-Type':'application/json'},
             body: JSON.stringify({deviceId: getDeviceId(), action:'save_token', token}) 
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            showToast(data.error || "Failed to connect Google Drive. Please sign in first.");
+            return;
+        }
         document.getElementById('drive-connect-section').classList.add('hidden');
         document.getElementById('drive-search-section').classList.remove('hidden');
         document.getElementById('drive-search-section').classList.add('flex');
         showToast("Drive Connected!");
-    } catch(e){}
+    } catch(e) {
+        showToast("Network error connecting Google Drive.");
+    }
 }
 
 async function searchDrive() {
     const q = document.getElementById('drive-search-input').value.trim();
     if(!q) return;
-    document.getElementById('drive-results').innerHTML = '<div class="text-center text-blue-600 mt-4"><i class="ph-bold ph-spinner animate-spin text-xl"></i> Searching...</div>';
+    const resultsEl = document.getElementById('drive-results');
+    resultsEl.textContent = '';
+    const loading = document.createElement('div');
+    loading.className = 'text-center text-blue-600 mt-4';
+    loading.innerHTML = '<i class="ph-bold ph-spinner animate-spin text-xl"></i> Searching...';
+    resultsEl.appendChild(loading);
     try {
         const res = await fetch('/api/drive', { 
             method: 'POST', 
             headers: {'Content-Type':'application/json'},
             body: JSON.stringify({deviceId: getDeviceId(), action: 'search', query: q}) 
         });
-        const data = await res.json();
-        if(data.success) {
-            document.getElementById('drive-results').innerHTML = data.files.map(f => 
-                `<div class="p-3 bg-gray-50 hover:bg-gray-100 rounded-xl flex justify-between items-center cursor-pointer transition-colors border border-gray-200" onclick="importDriveFile('${f.id}', '${f.name.replace(/'/g, "\\'")}')">
-                    <span class="text-sm truncate pr-2 text-gray-800 font-medium">${f.name}</span>
-                    <i class="ph-bold ph-download-simple text-blue-500"></i>
-                </div>`
-            ).join("");
+        const data = await res.json().catch(() => ({}));
+        resultsEl.textContent = '';
+        if (res.ok && data.success && Array.isArray(data.files)) {
+            if (data.files.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'text-center text-gray-500 text-sm mt-4';
+                empty.textContent = 'No matching Drive files found.';
+                resultsEl.appendChild(empty);
+                return;
+            }
+            for (const f of data.files) {
+                const safeId = String(f.id || '');
+                const safeName = String(f.name || 'Untitled');
+                const row = document.createElement('div');
+                row.className = 'p-3 bg-gray-50 hover:bg-gray-100 rounded-xl flex justify-between items-center cursor-pointer transition-colors border border-gray-200';
+                row.addEventListener('click', () => importDriveFile(safeId, safeName));
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'text-sm truncate pr-2 text-gray-800 font-medium';
+                nameSpan.textContent = safeName;
+                const icon = document.createElement('i');
+                icon.className = 'ph-bold ph-download-simple text-blue-500';
+                row.appendChild(nameSpan);
+                row.appendChild(icon);
+                resultsEl.appendChild(row);
+            }
         } else { 
-            document.getElementById('drive-results').innerHTML = '<div class="text-center text-gray-500 text-sm mt-4">Search failed.</div>'; 
+            const errDiv = document.createElement('div');
+            errDiv.className = 'text-center text-gray-500 text-sm mt-4';
+            errDiv.textContent = data.error || 'Search failed.';
+            resultsEl.appendChild(errDiv);
         }
     } catch(e) { 
-        document.getElementById('drive-results').innerHTML = '<div class="text-center text-red-500 text-sm mt-4">Error searching drive.</div>'; 
+        resultsEl.textContent = '';
+        const errDiv = document.createElement('div');
+        errDiv.className = 'text-center text-red-500 text-sm mt-4';
+        errDiv.textContent = 'Error searching drive.';
+        resultsEl.appendChild(errDiv);
     }
 }
 
@@ -2924,24 +3032,110 @@ function renderSentinelTasks() {
         col.appendChild(taskSpan);
         col.appendChild(metaSpan);
 
+        if (t.recurrence && t.recurrence !== 'none') {
+            const recBadge = document.createElement('span');
+            recBadge.className = 'ml-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 text-[9px] font-bold uppercase';
+            recBadge.textContent = String(t.recurrence);
+            metaSpan.appendChild(recBadge);
+        }
+        if (t.origin === 'ai_suggested') {
+            const aiBadge = document.createElement('span');
+            aiBadge.className = 'ml-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[9px] font-bold';
+            aiBadge.textContent = 'AI';
+            metaSpan.appendChild(aiBadge);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'flex items-center gap-1';
+
+        const snoozeBtn = document.createElement('button');
+        snoozeBtn.type = 'button';
+        snoozeBtn.title = 'Snooze 15m';
+        snoozeBtn.className = 'text-gray-400 hover:text-amber-600 px-1.5 py-1 rounded-md text-[10px] font-bold hover:bg-amber-50 transition-colors';
+        snoozeBtn.textContent = '+15m';
+        snoozeBtn.addEventListener('click', () => snoozeSentinelTask(String(t.id), 15));
+
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'text-gray-400 hover:text-red-500 p-1.5 rounded-md transition-colors hover:bg-red-50 opacity-0 group-hover:opacity-100';
+        delBtn.title = 'Delete & cancel notification';
+        delBtn.className = 'text-gray-400 hover:text-red-500 p-1.5 rounded-md transition-colors hover:bg-red-50';
         const trash = document.createElement('i');
         trash.className = 'ph-bold ph-trash';
         delBtn.appendChild(trash);
         delBtn.addEventListener('click', () => deleteSentinelTask(String(t.id)));
 
+        actions.appendChild(snoozeBtn);
+        actions.appendChild(delBtn);
+
         row.appendChild(col);
-        row.appendChild(delBtn);
+        row.appendChild(actions);
         list.appendChild(row);
+    }
+    const notice = document.createElement('div');
+    notice.className = 'mt-2 p-2 rounded-lg bg-amber-50/80 border border-amber-200/70 text-[10px] text-amber-800 leading-snug';
+    notice.textContent = 'Reliability note: Browser reminders fire while this tab or the browser service worker stays active. If the browser is closed, overdue reminders are recovered when you reopen ArixAI.';
+    list.appendChild(notice);
+}
+
+window.__arixReminderTimers = window.__arixReminderTimers || new Map();
+
+function cancelSentinelDelivery(id) {
+    const key = String(id || '');
+    if (window.__arixReminderTimers && window.__arixReminderTimers.has(key)) {
+        clearTimeout(window.__arixReminderTimers.get(key));
+        window.__arixReminderTimers.delete(key);
+    }
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ action: 'CANCEL_TASK', id: key });
     }
 }
 
+function scheduleSentinelDelivery(taskObj) {
+    if (!taskObj || !taskObj.id) return;
+    const key = String(taskObj.id);
+    cancelSentinelDelivery(key);
+    const triggerTs = Number(taskObj.timestamp);
+    if (!Number.isFinite(triggerTs)) return;
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({
+            action: 'SCHEDULE_TASK',
+            id: key,
+            task: String(taskObj.task || ''),
+            timestamp: triggerTs
+        });
+    } else {
+        const delay = triggerTs - Date.now();
+        if (delay > 0 && delay < 2147483647) {
+            const handle = setTimeout(() => {
+                window.__arixReminderTimers.delete(key);
+                if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                    new Notification("ArixAI Sentinel", { body: String(taskObj.task || ''), tag: key, icon: '/favicon.png?v=2' });
+                }
+            }, delay);
+            window.__arixReminderTimers.set(key, handle);
+        }
+    }
+}
+
+function snoozeSentinelTask(id, minutes = 15) {
+    const idx = activeSentinelTasks.findIndex(t => String(t.id) === String(id));
+    if (idx === -1) return;
+    const updated = (window.ArixV6Core && typeof window.ArixV6Core.snoozeReminder === 'function')
+        ? window.ArixV6Core.snoozeReminder(activeSentinelTasks[idx], minutes)
+        : { ...activeSentinelTasks[idx], timestamp: Date.now() + minutes * 60000 };
+    activeSentinelTasks[idx] = updated;
+    localStorage.setItem('Arix_sentinel_tasks', JSON.stringify(activeSentinelTasks));
+    scheduleSentinelDelivery(updated);
+    renderSentinelTasks();
+    showToast(`Reminder snoozed ${minutes} minutes.`);
+}
+
 function deleteSentinelTask(id) {
-    activeSentinelTasks = activeSentinelTasks.filter(t => t.id !== id);
+    cancelSentinelDelivery(id);
+    activeSentinelTasks = activeSentinelTasks.filter(t => String(t.id) !== String(id));
     localStorage.setItem('Arix_sentinel_tasks', JSON.stringify(activeSentinelTasks));
     renderSentinelTasks();
+    showToast("Reminder deleted & cancelled.");
 }
 
 function openSentinelModal() {
@@ -2990,28 +3184,23 @@ async function deploySentinel() {
             const taskId = 'tsk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
             const safeTaskText = String(data.task || prompt).slice(0, 300);
             const triggerTs = Number(data.timestamp);
-
-            if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-                navigator.serviceWorker.controller.postMessage({
-                    action: 'SCHEDULE_TASK',
+            const lowerP = prompt.toLowerCase();
+            const recurrence = /\b(every\s*day|daily)\b/.test(lowerP) ? 'daily'
+                : (/\b(every\s*week|weekly)\b/.test(lowerP) ? 'weekly'
+                : (/\b(weekdays?|mon-fri)\b/.test(lowerP) ? 'weekdays' : 'none'));
+            const reminderRec = (window.ArixV6Core && typeof window.ArixV6Core.createReminderRecord === 'function')
+                ? window.ArixV6Core.createReminderRecord({
                     id: taskId,
                     task: safeTaskText,
-                    timestamp: triggerTs
-                });
-            } else {
-                const delay = triggerTs - Date.now();
-                if (delay > 0 && delay < 2147483647) {
-                    setTimeout(() => {
-                        new Notification("ArixAI Sentinel", { body: safeTaskText, tag: taskId, icon: '/favicon.png?v=2' });
-                    }, delay);
-                }
-            }
+                    timestamp: triggerTs,
+                    recurrence,
+                    origin: 'user_requested',
+                    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
+                })
+                : { id: taskId, task: safeTaskText, timestamp: triggerTs, recurrence, origin: 'user_requested' };
 
-            activeSentinelTasks.push({
-                id: taskId,
-                task: safeTaskText,
-                timestamp: triggerTs
-            });
+            scheduleSentinelDelivery(reminderRec);
+            activeSentinelTasks.push(reminderRec);
             localStorage.setItem('Arix_sentinel_tasks', JSON.stringify(activeSentinelTasks));
             document.getElementById('sentinel-prompt').value = "";
             renderSentinelTasks();
@@ -3524,75 +3713,148 @@ function drawMath(canvas, ctx, payload, state) {
     ctx.shadowBlur = 0;
 }
 
+function escapeArtifactHtml(val) {
+    return String(val == null ? '' : val).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
+}
+
+function sanitizeArtifactUrl(url) {
+    const raw = String(url || '').trim();
+    if (!raw) return '';
+    if (/^https?:\/\//i.test(raw) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(raw)) {
+        return escapeArtifactHtml(raw);
+    }
+    return '';
+}
+
+function validateArtifactSchema(type, payload) {
+    if (!payload || typeof payload !== 'object') return { ok: false, reason: 'Artifact JSON is not an object.' };
+    if (type === 'podcast') {
+        if (!Array.isArray(payload.script) || payload.script.length === 0) return { ok: false, reason: 'Podcast payload is missing a valid script array.' };
+        return { ok: true };
+    }
+    if (type === 'study_deck') {
+        if (!Array.isArray(payload.cards) || payload.cards.length === 0) return { ok: false, reason: 'Study deck payload is missing flashcards.' };
+        return { ok: true };
+    }
+    if (type === 'brain_map') {
+        if (!Array.isArray(payload.nodes) || !Array.isArray(payload.links)) return { ok: false, reason: 'Brain map payload is missing nodes or links.' };
+        return { ok: true };
+    }
+    if (type === 'presentation') {
+        if (!payload.metadata || !Array.isArray(payload.slides) || payload.slides.length === 0) return { ok: false, reason: 'Presentation payload is missing metadata or slides.' };
+        return { ok: true };
+    }
+    return { ok: true };
+}
+
+function renderArtifactErrorCard(type, reason, artifactId) {
+    const safeType = escapeArtifactHtml(type || 'artifact');
+    const safeReason = escapeArtifactHtml(reason || 'Malformed or incomplete output received.');
+    const safeId = escapeArtifactHtml(artifactId || '');
+    return `<div class="p-8 max-w-md mx-auto mt-16 bg-white border border-red-200 rounded-2xl shadow-sm text-center">
+        <div class="w-12 h-12 mx-auto mb-3 rounded-full bg-red-50 text-red-500 flex items-center justify-center"><i class="ph-bold ph-warning-circle text-2xl"></i></div>
+        <h4 class="text-base font-bold text-gray-900 mb-1">Could not render ${safeType}</h4>
+        <p class="text-xs text-gray-600 mb-4">${safeReason}</p>
+        <div class="flex justify-center gap-2">
+            <button type="button" onclick="retryMalformedArtifact('${safeType}', '${safeId}')" class="px-4 py-2 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-gray-800 transition-colors">Retry Generation</button>
+            <button type="button" onclick="closeCanvas()" class="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 text-xs font-bold hover:bg-gray-200 transition-colors">Close</button>
+        </div>
+    </div>`;
+}
+
+window.retryMalformedArtifact = function(type) {
+    closeCanvas();
+    const input = document.getElementById('user-input') || (window.els && window.els.input);
+    if (input) {
+        input.value = `Please regenerate the previous ${type.replace('_', ' ')} artifact in strict valid JSON format.`;
+        input.focus();
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        showToast('Retry prompt ready — press Send to regenerate.');
+    }
+};
+
 function renderSlideHTML(s) {
-    let html = `<div class="absolute top-3 left-3 text-[10px] bg-white/80 backdrop-blur-md px-2 py-1 rounded-md text-gray-600 font-medium z-20 border border-gray-200 shadow-sm">Slide ${s.slideNumber}</div>`;
-    const imgHtml = s.imageUrl ? `<img src="${s.imageUrl}" class="absolute inset-0 w-full h-full object-contain p-2 z-0" crossorigin="anonymous" onerror="this.style.display='none'" />` : "";
+    const safeNum = escapeArtifactHtml(s.slideNumber ?? '');
+    const safeTitle = escapeArtifactHtml(s.title ?? '');
+    const safeSubtitle = escapeArtifactHtml(s.subtitle ?? '');
+    const safeBullets = Array.isArray(s.bullets) ? s.bullets.map(b => escapeArtifactHtml(b)) : [];
+    const safeImgUrl = sanitizeArtifactUrl(s.imageUrl);
+    let html = `<div class="absolute top-3 left-3 text-[10px] bg-white/80 backdrop-blur-md px-2 py-1 rounded-md text-gray-600 font-medium z-20 border border-gray-200 shadow-sm">Slide ${safeNum}</div>`;
+    const imgHtml = safeImgUrl ? `<img src="${safeImgUrl}" class="absolute inset-0 w-full h-full object-contain p-2 z-0" crossorigin="anonymous" onerror="this.style.display='none'" />` : "";
     
     if (s.layout === 'title_slide') {
         html += imgHtml + `<div class="absolute inset-0 bg-black/50 z-10 flex flex-col justify-center items-center text-center p-8">
-            <h1 class="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-white mb-4 drop-shadow-xl max-w-[90%] leading-tight">${s.title}</h1>
-            <p class="text-lg sm:text-xl lg:text-2xl text-gray-200 drop-shadow-lg font-medium max-w-[80%]">${s.subtitle || ""}</p>
+            <h1 class="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-white mb-4 drop-shadow-xl max-w-[90%] leading-tight">${safeTitle}</h1>
+            <p class="text-lg sm:text-xl lg:text-2xl text-gray-200 drop-shadow-lg font-medium max-w-[80%]">${safeSubtitle}</p>
         </div>`;
     } else if (s.layout === 'split_image_text') {
         html += `<div class="flex h-full w-full bg-white z-10 relative">
             <div class="w-1/2 p-6 sm:p-10 flex flex-col justify-center bg-white">
-                <h2 class="text-2xl sm:text-3xl font-bold text-gray-900 mb-2 leading-tight">${s.title}</h2>
-                <h3 class="text-base sm:text-lg text-gray-500 mb-6 font-medium">${s.subtitle || ""}</h3>
-                <ul class="list-disc pl-5 space-y-2 sm:space-y-3 text-gray-700 text-sm sm:text-base font-medium">${(s.bullets||[]).map(b => `<li>${b}</li>`).join("")}</ul>
+                <h2 class="text-2xl sm:text-3xl font-bold text-gray-900 mb-2 leading-tight">${safeTitle}</h2>
+                <h3 class="text-base sm:text-lg text-gray-500 mb-6 font-medium">${safeSubtitle}</h3>
+                <ul class="list-disc pl-5 space-y-2 sm:space-y-3 text-gray-700 text-sm sm:text-base font-medium">${safeBullets.map(b => `<li>${b}</li>`).join("")}</ul>
             </div>
             <div class="w-1/2 relative bg-slate-950/5 border-l border-gray-200 flex items-center justify-center">${imgHtml}</div>
         </div>`;
     } else if (s.layout === 'full_image_quote') {
         html += imgHtml + `<div class="absolute inset-x-8 sm:inset-x-16 bottom-8 sm:bottom-12 bg-white/90 backdrop-blur-xl p-6 sm:p-8 rounded-2xl z-10 text-center border border-gray-200 shadow-2xl">
-            <h2 class="text-2xl sm:text-3xl italic text-gray-900 mb-3 font-serif leading-snug font-bold">"${s.title}"</h2>
-            <p class="text-base sm:text-lg text-gray-600 font-semibold tracking-wide">${s.subtitle || ""}</p>
+            <h2 class="text-2xl sm:text-3xl italic text-gray-900 mb-3 font-serif leading-snug font-bold">"${safeTitle}"</h2>
+            <p class="text-base sm:text-lg text-gray-600 font-semibold tracking-wide">${safeSubtitle}</p>
         </div>`;
     } else {
         html += `<div class="w-full h-full bg-white p-8 sm:p-12 z-10 relative flex flex-col">
-            <h2 class="text-3xl sm:text-4xl font-bold text-gray-900 mb-3 tracking-tight">${s.title}</h2>
-            <h3 class="text-lg sm:text-xl text-gray-500 mb-8 border-b-2 border-gray-100 pb-5 font-medium">${s.subtitle || ""}</h3>
-            <ul class="list-disc pl-6 space-y-3 sm:space-y-5 text-gray-700 text-base sm:text-lg flex-1 overflow-y-auto pr-4 font-medium">${(s.bullets||[]).map(b => `<li class="pl-2">${b}</li>`).join("")}</ul>
+            <h2 class="text-3xl sm:text-4xl font-bold text-gray-900 mb-3 tracking-tight">${safeTitle}</h2>
+            <h3 class="text-lg sm:text-xl text-gray-500 mb-8 border-b-2 border-gray-100 pb-5 font-medium">${safeSubtitle}</h3>
+            <ul class="list-disc pl-6 space-y-3 sm:space-y-5 text-gray-700 text-base sm:text-lg flex-1 overflow-y-auto pr-4 font-medium">${safeBullets.map(b => `<li class="pl-2">${b}</li>`).join("")}</ul>
         </div>`;
     }
     return html;
 }
 
 function renderPodcastUI(payload) {
+    const safeTitle = escapeArtifactHtml(payload.title || 'Podcast Transcript');
     let html = `<div class="p-6 pb-4 border-b border-gray-100 flex justify-between items-center bg-white sticky top-0 z-10">
         <div>
-            <h3 class="text-xl font-bold text-gray-900 flex items-center gap-2 tracking-tight"><i class="ph-fill ph-headphones text-pink-500"></i> ${payload.title}</h3>
+            <h3 class="text-xl font-bold text-gray-900 flex items-center gap-2 tracking-tight"><i class="ph-fill ph-headphones text-pink-500"></i> ${safeTitle}</h3>
             <p class="text-xs text-gray-500 mt-1 font-medium">Neural Audio Transcript</p>
         </div>
         <button class="bg-pink-50 hover:bg-pink-100 text-pink-600 border border-pink-200 px-4 py-2.5 rounded-xl font-bold shadow-sm flex items-center gap-2 transition-all"><i class="ph-fill ph-play text-lg"></i> Play</button>
     </div><div class="p-6 space-y-6 bg-[#FAFAFA]">`;
     
-    payload.script.forEach(line => {
+    (payload.script || []).forEach(line => {
         const isA = line.host === "A";
+        const safeHost = escapeArtifactHtml(line.host || 'A');
+        const safeText = escapeArtifactHtml(line.text || '');
         html += `<div class="flex flex-col ${isA ? 'items-start' : 'items-end'} w-full">
-            <span class="text-[10px] font-bold text-gray-400 mb-1.5 tracking-widest uppercase">Host ${line.host}</span>
-            <div class="max-w-[85%] p-4 rounded-2xl text-[15px] leading-relaxed shadow-sm ${isA ? 'bg-white border border-gray-200 rounded-tl-sm text-gray-800' : 'bg-pink-50 border border-pink-100 rounded-tr-sm text-pink-900'}">${line.text}</div>
+            <span class="text-[10px] font-bold text-gray-400 mb-1.5 tracking-widest uppercase">Host ${safeHost}</span>
+            <div class="max-w-[85%] p-4 rounded-2xl text-[15px] leading-relaxed shadow-sm ${isA ? 'bg-white border border-gray-200 rounded-tl-sm text-gray-800' : 'bg-pink-50 border border-pink-100 rounded-tr-sm text-pink-900'}">${safeText}</div>
         </div>`;
     });
     return html + `</div>`;
 }
 
 function renderStudyDeckUI(payload) {
+    const safeDeckName = escapeArtifactHtml(payload.deckName || 'Study Deck');
+    const cards = Array.isArray(payload.cards) ? payload.cards : [];
     let html = `<div class="p-6 pb-4 border-b border-gray-100 bg-white sticky top-0 z-10">
-        <h3 class="text-xl font-bold text-gray-900 flex items-center gap-2 tracking-tight"><i class="ph-fill ph-cards text-indigo-500"></i> ${payload.deckName}</h3>
-        <p class="text-xs text-gray-500 mt-1 font-medium">${payload.cards.length} Flashcards • Click to flip</p>
+        <h3 class="text-xl font-bold text-gray-900 flex items-center gap-2 tracking-tight"><i class="ph-fill ph-cards text-indigo-500"></i> ${safeDeckName}</h3>
+        <p class="text-xs text-gray-500 mt-1 font-medium">${cards.length} Flashcards • Click to flip</p>
     </div><div class="p-6 grid grid-cols-1 sm:grid-cols-2 gap-6 bg-[#FAFAFA] min-h-full">`;
     
-    payload.cards.forEach((c, i) => {
+    cards.forEach((c, i) => {
+        const safeQ = escapeArtifactHtml(c.q || '');
+        const safeHint = escapeArtifactHtml(c.hint || 'Tap to reveal');
+        const safeA = escapeArtifactHtml(c.a || '');
         html += `<div class="flip-card" onclick="this.classList.toggle('flipped')">
             <div class="flip-card-inner">
                 <div class="flip-card-front bg-white border border-gray-200 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] rounded-2xl p-6">
                     <div class="absolute top-4 left-4 text-[10px] text-gray-400 font-bold bg-gray-50 px-2 py-1 rounded-md">Q${i+1}</div>
-                    <h4 class="text-[17px] font-semibold text-gray-900 mb-4 leading-relaxed">${c.q}</h4>
-                    <p class="text-xs text-gray-500 mt-auto font-medium bg-gray-50 px-3 py-1.5 rounded-full"><i class="ph-bold ph-lightbulb text-amber-500"></i> ${c.hint || 'Tap to reveal'}</p>
+                    <h4 class="text-[17px] font-semibold text-gray-900 mb-4 leading-relaxed">${safeQ}</h4>
+                    <p class="text-xs text-gray-500 mt-auto font-medium bg-gray-50 px-3 py-1.5 rounded-full"><i class="ph-bold ph-lightbulb text-amber-500"></i> ${safeHint}</p>
                 </div>
                 <div class="flip-card-back bg-indigo-50 border border-indigo-100 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] rounded-2xl p-6">
                     <div class="absolute top-4 left-4 text-[10px] text-indigo-500 font-bold bg-indigo-100/50 px-2 py-1 rounded-md">Answer</div>
-                    <p class="text-[16px] font-medium leading-relaxed text-indigo-900">${c.a}</p>
+                    <p class="text-[16px] font-medium leading-relaxed text-indigo-900">${safeA}</p>
                 </div>
             </div>
         </div>`;
@@ -3606,7 +3868,7 @@ function renderBrainMapUI(payload) {
         <svg class="absolute inset-0 w-full h-full pointer-events-none z-0" id="brain-map-lines"></svg>`;
         
     const positions = {};
-    payload.nodes.forEach((n, i) => {
+    (payload.nodes || []).forEach((n, i) => {
         const x = 15 + ((i * 37) % 70);
         const y = 15 + ((i * 23) % 70);
         positions[n.id] = {x, y};
@@ -3616,10 +3878,12 @@ function renderBrainMapUI(payload) {
             'preference': 'text-orange-700 bg-orange-50 border-orange-200 ring-orange-100'
         };
         const color = colors[n.group] || 'text-cyan-700 bg-cyan-50 border-cyan-200 ring-cyan-100';
+        const safeGroup = escapeArtifactHtml(n.group || 'node');
+        const safeLabel = escapeArtifactHtml(n.label || '');
         
-        html += `<div class="absolute flex flex-col items-center gap-2 transform -translate-x-1/2 -translate-y-1/2 z-10 cursor-pointer hover:scale-110 transition-transform duration-300 group" style="left: ${x}%; top: ${y}%" title="${n.group}">
+        html += `<div class="absolute flex flex-col items-center gap-2 transform -translate-x-1/2 -translate-y-1/2 z-10 cursor-pointer hover:scale-110 transition-transform duration-300 group" style="left: ${x}%; top: ${y}%" title="${safeGroup}">
             <div class="w-4 h-4 rounded-full ${color.split(' ')[1]} border-2 ${color.split(' ')[2]} shadow-sm ring-4 ${color.split(' ')[3]} group-hover:ring-8 transition-all"></div>
-            <div class="text-[10px] font-bold text-gray-700 bg-white px-2.5 py-1 rounded-md shadow-sm border border-gray-100 whitespace-nowrap">${n.label}</div>
+            <div class="text-[10px] font-bold text-gray-700 bg-white px-2.5 py-1 rounded-md shadow-sm border border-gray-100 whitespace-nowrap">${safeLabel}</div>
         </div>`;
     });
     
@@ -3627,11 +3891,12 @@ function renderBrainMapUI(payload) {
         const svg = document.getElementById('brain-map-lines');
         if(!svg) return;
         let linesHtml = "";
-        payload.links.forEach(l => {
+        (payload.links || []).forEach(l => {
             const s = positions[l.source], t = positions[l.target];
             if(s && t) {
+                const safeLinkLabel = escapeArtifactHtml(l.label || '');
                 linesHtml += `<line x1="${s.x}%" y1="${s.y}%" x2="${t.x}%" y2="${t.y}%" stroke="rgba(148, 163, 184, 0.4)" stroke-width="2" stroke-dasharray="4"></line>
-                <text x="${(s.x+t.x)/2}%" y="${(s.y+t.y)/2}%" fill="rgba(100, 116, 139, 0.8)" font-size="9" font-family="sans-serif" font-weight="600" text-anchor="middle" dominant-baseline="middle" class="bg-white px-1">${l.label}</text>`;
+                <text x="${(s.x+t.x)/2}%" y="${(s.y+t.y)/2}%" fill="rgba(100, 116, 139, 0.8)" font-size="9" font-family="sans-serif" font-weight="600" text-anchor="middle" dominant-baseline="middle" class="bg-white px-1">${safeLinkLabel}</text>`;
             }
         });
         svg.innerHTML = linesHtml;
@@ -3640,18 +3905,21 @@ function renderBrainMapUI(payload) {
 }
 
 function renderPresentationPreview(payload) {
+    const safeTitle = escapeArtifactHtml(payload.metadata?.title || 'Presentation');
+    const safeCount = escapeArtifactHtml(payload.metadata?.slideCount ?? (payload.slides || []).length);
+    const safeCanvasId = escapeArtifactHtml(window.CURRENT_CANVAS_ID || '');
     let html = `<div class="flex justify-between items-center mb-6 border-b border-gray-100 pb-4 px-6 pt-6 bg-white sticky top-0 z-20">
         <div>
-            <h3 class="text-xl font-bold text-gray-900 mb-1 tracking-tight flex items-center gap-2"><i class="ph-fill ph-presentation-chart text-amber-500"></i> ${payload.metadata.title}</h3>
-            <p class="text-xs text-gray-500 font-medium">${payload.metadata.slideCount} Slides Auto-Generated by ArixAI</p>
+            <h3 class="text-xl font-bold text-gray-900 mb-1 tracking-tight flex items-center gap-2"><i class="ph-fill ph-presentation-chart text-amber-500"></i> ${safeTitle}</h3>
+            <p class="text-xs text-gray-500 font-medium">${safeCount} Slides Auto-Generated by ArixAI</p>
         </div>
-        <button onclick="downloadPPTX('${window.CURRENT_CANVAS_ID}')" class="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 px-4 py-2.5 rounded-xl font-bold shadow-sm hover:scale-105 transition-all flex items-center gap-2">
+        <button onclick="downloadPPTX('${safeCanvasId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 px-4 py-2.5 rounded-xl font-bold shadow-sm hover:scale-105 transition-all flex items-center gap-2">
             <i class="ph-bold ph-download-simple text-lg"></i> Export PPTX
         </button>
     </div>
     <div class="space-y-8 pb-10 px-6 bg-[#FAFAFA]">`;
     
-    payload.slides.forEach(s => { 
+    (payload.slides || []).forEach(s => { 
         html += `<div class="bg-white rounded-2xl overflow-hidden shadow-[0_8px_30px_rgb(0,0,0,0.08)] aspect-[16/9] relative flex flex-col group border border-gray-200">` + renderSlideHTML(s) + `</div>`; 
     });
     
@@ -4077,39 +4345,59 @@ function openCanvas(artifactId, title, type = 'document') {
     
     if (type === 'presentation' || rawData.startsWith('{"metadata"')) {
         els.canvasContent.className = "flex-1 overflow-y-auto min-h-0 h-full p-0 lg:p-0 selection:bg-theme-200 relative bg-[#FAFAFA]";
-        try { 
-            els.canvasContent.innerHTML = renderPresentationPreview(JSON.parse(rawData)); 
-        } catch(e) { 
-            els.canvasContent.innerHTML = "<div class='text-center text-gray-500 mt-20'><i class='ph-bold ph-spinner animate-spin text-4xl mb-4 text-theme-500'></i><p class='font-medium'>Compiling Premium Slides...</p></div>"; 
+        try {
+            const parsed = JSON.parse(rawData);
+            const v = validateArtifactSchema('presentation', parsed);
+            els.canvasContent.innerHTML = v.ok ? renderPresentationPreview(parsed) : renderArtifactErrorCard('presentation', v.reason, artifactId);
+        } catch(e) {
+            els.canvasContent.innerHTML = renderArtifactErrorCard('presentation', 'Slides JSON could not be parsed cleanly.', artifactId);
         }
     } else if (type === 'math') {
         els.canvasContent.className = "flex-1 overflow-y-auto min-h-0 h-full p-0 lg:p-0 selection:bg-theme-200 relative";
         try {
             els.canvasContent.innerHTML = renderMathUI(JSON.parse(rawData), artifactId);
             setTimeout(() => initMathCanvas(artifactId), 50);
-        } catch(e) { 
-            els.canvasContent.innerHTML = "<div class='text-center text-gray-500 mt-20'><i class='ph-bold ph-spinner animate-spin text-4xl mb-4 text-emerald-500'></i><p class='font-medium'>Computing Algebra...</p></div>"; 
+        } catch(e) {
+            els.canvasContent.innerHTML = renderArtifactErrorCard('math', 'Math visualization payload is malformed.', artifactId);
         }
     } else if (type === 'podcast') {
         els.canvasContent.className = "flex-1 overflow-y-auto min-h-0 h-full p-0 selection:bg-pink-100 relative bg-[#FAFAFA]";
-        try { els.canvasContent.innerHTML = renderPodcastUI(JSON.parse(rawData)); } catch(e) { }
+        try {
+            const parsed = JSON.parse(rawData);
+            const v = validateArtifactSchema('podcast', parsed);
+            els.canvasContent.innerHTML = v.ok ? renderPodcastUI(parsed) : renderArtifactErrorCard('podcast', v.reason, artifactId);
+        } catch(e) {
+            els.canvasContent.innerHTML = renderArtifactErrorCard('podcast', 'Podcast transcript JSON is invalid.', artifactId);
+        }
     } else if (type === 'study_deck') {
         els.canvasContent.className = "flex-1 overflow-y-auto min-h-0 h-full p-0 selection:bg-indigo-100 relative bg-[#FAFAFA]";
-        try { els.canvasContent.innerHTML = renderStudyDeckUI(JSON.parse(rawData)); } catch(e) { }
+        try {
+            const parsed = JSON.parse(rawData);
+            const v = validateArtifactSchema('study_deck', parsed);
+            els.canvasContent.innerHTML = v.ok ? renderStudyDeckUI(parsed) : renderArtifactErrorCard('study_deck', v.reason, artifactId);
+        } catch(e) {
+            els.canvasContent.innerHTML = renderArtifactErrorCard('study_deck', 'Study deck JSON is invalid.', artifactId);
+        }
     } else if (type === 'brain_map') {
         els.canvasContent.className = "flex-1 overflow-hidden min-h-0 h-full p-0 relative";
-        try { els.canvasContent.innerHTML = renderBrainMapUI(JSON.parse(rawData)); } catch(e) { }
+        try {
+            const parsed = JSON.parse(rawData);
+            const v = validateArtifactSchema('brain_map', parsed);
+            els.canvasContent.innerHTML = v.ok ? renderBrainMapUI(parsed) : renderArtifactErrorCard('brain_map', v.reason, artifactId);
+        } catch(e) {
+            els.canvasContent.innerHTML = renderArtifactErrorCard('brain_map', 'Brain map JSON is invalid.', artifactId);
+        }
     } else if (type === 'html') {
         els.canvasContent.className = "flex-1 overflow-hidden min-h-0 h-full p-0 relative";
-        els.canvasContent.innerHTML = `<iframe class="w-full h-full border-0 bg-white" sandbox="allow-scripts allow-modals allow-forms allow-same-origin" id="app-iframe-${artifactId}"></iframe>`;
-        setTimeout(() => {
-            const iframe = document.getElementById(`app-iframe-${artifactId}`);
-            if(iframe) {
-                iframe.contentWindow.document.open();
-                iframe.contentWindow.document.write(rawData);
-                iframe.contentWindow.document.close();
-            }
-        }, 50);
+        els.canvasContent.textContent = '';
+        const iframe = document.createElement('iframe');
+        iframe.className = 'w-full h-full border-0 bg-white';
+        iframe.id = 'app-iframe-' + String(artifactId);
+        // Strict origin isolation: never combine allow-scripts with allow-same-origin for untrusted HTML artifacts
+        iframe.setAttribute('sandbox', 'allow-scripts allow-modals allow-forms');
+        iframe.setAttribute('referrerpolicy', 'no-referrer');
+        iframe.srcdoc = String(rawData || '');
+        els.canvasContent.appendChild(iframe);
     } else {
         els.canvasContent.className = "flex-1 overflow-y-auto min-h-0 h-full p-6 lg:p-10 prose prose-sm md:prose-base max-w-none text-gray-800 selection:bg-theme-200 relative custom-scrollbar bg-white";
         els.canvasContent.innerHTML = renderMathAndMarkdown(rawData);
@@ -4866,15 +5154,14 @@ ${marked.parse(unclosedContent.trim())}
                 } catch(e) { }
             } else if (type === 'html') {
                 els.canvasContent.className = "flex-1 overflow-hidden min-h-0 h-full p-0 relative";
-                els.canvasContent.innerHTML = `<iframe class="w-full h-full border-0 bg-white" sandbox="allow-scripts allow-modals allow-forms allow-same-origin" id="app-iframe-${artId}"></iframe>`;
-                setTimeout(() => { 
-                    const iframe = document.getElementById(`app-iframe-${artId}`); 
-                    if(iframe) {
-                        iframe.contentWindow.document.open();
-                        iframe.contentWindow.document.write(artifactContent.trim());
-                        iframe.contentWindow.document.close(); 
-                    } 
-                }, 50);
+                els.canvasContent.textContent = '';
+                const iframe = document.createElement('iframe');
+                iframe.className = 'w-full h-full border-0 bg-white';
+                iframe.id = 'app-iframe-' + String(artId);
+                iframe.setAttribute('sandbox', 'allow-scripts allow-modals allow-forms');
+                iframe.setAttribute('referrerpolicy', 'no-referrer');
+                iframe.srcdoc = artifactContent.trim();
+                els.canvasContent.appendChild(iframe);
             } else if (type === 'podcast') {
                 els.canvasContent.className = "flex-1 overflow-y-auto min-h-0 h-full p-0 selection:bg-pink-100 relative bg-[#FAFAFA]";
                 try { els.canvasContent.innerHTML = renderPodcastUI(JSON.parse(artifactContent.trim())); } catch(e) { }
@@ -7782,11 +8069,11 @@ if (
         }
         // ==========================================
 
+        const activeProjObj = (typeof window.getActiveProjectObj === 'function') ? window.getActiveProjectObj() : null;
         const v5PromptContext = (window.ArixV5Core && typeof window.ArixV5Core.buildPromptContext === 'function')
             ? window.ArixV5Core.buildPromptContext(userProfile, text, {
-                activeProjectName: (typeof activeProjectId !== 'undefined' && activeProjectId && Array.isArray(projects))
-                    ? (projects.find(pr => String(pr.id) === String(activeProjectId))?.name || '')
-                    : ''
+                activeProjectId: activeProjObj?.id || '',
+                activeProjectName: activeProjObj?.name || ''
               })
             : null;
         if (window.ArixV5Bridge && typeof window.ArixV5Bridge.hideWelcomeWidgets === 'function') {
@@ -7921,10 +8208,16 @@ if (
         contentContainer.classList.remove('typing-cursor');
         contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
         if (window.ArixV5Bridge && typeof window.ArixV5Bridge.attachMessageBar === 'function') {
+            const strategyUsed = compiledResearchContext
+                ? 'web_research_synthesis'
+                : (pendingFiles && pendingFiles.length > 0 ? 'multimodal_file_analysis' : ('model_' + String(activeModelId || 'default')));
             window.ArixV5Bridge.attachMessageBar(contentContainer, {
                 ...(v5PromptContext || {}),
                 query: text,
-                messageId: assistantMsgObj.id
+                messageId: assistantMsgObj.id,
+                strategyUsed,
+                modelId: activeModelId,
+                projectId: activeProjObj?.id || ''
             });
         }
         messages.push({ role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: activeModelId });
@@ -13421,6 +13714,19 @@ window.downloadWorkspaceZip = async function() {
 
 <script>
 (function initArixV5Bridge() {
+    window.getActiveProjectObj = function getActiveProjectObj() {
+        if (typeof customProjects === 'undefined' || !Array.isArray(customProjects)) return null;
+        if (window.__arixActiveProjectId) {
+            const byId = customProjects.find(p => String(p.id) === String(window.__arixActiveProjectId));
+            if (byId) return byId;
+        }
+        if (typeof currentChatId !== 'undefined' && currentChatId) {
+            const owner = customProjects.find(p => Array.isArray(p.chats) && p.chats.some(c => String(c.id) === String(currentChatId)));
+            if (owner) return owner;
+        }
+        return null;
+    };
+
     function getProfileSafe() {
         if (typeof userProfile !== 'object' || !userProfile) userProfile = {};
         return window.ArixV5Core ? window.ArixV5Core.ensureV5State(userProfile) : userProfile;
@@ -13429,17 +13735,31 @@ window.downloadWorkspaceZip = async function() {
         if (updated && typeof updated === 'object') {
             Object.assign(userProfile, updated);
         }
-        try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch (_) {}
+        const priv = userProfile?.v6_privacy || {};
+        if (priv.local_persistence !== false) {
+            try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch (_) {}
+        }
         if (window.ArixMemoryVault && typeof window.ArixMemoryVault.refreshBadge === 'function') {
             window.ArixMemoryVault.refreshBadge();
         }
-        if (typeof window.__arixScheduleCloudSync === 'function') {
+        if (priv.cloud_sync !== false && typeof window.__arixScheduleCloudSync === 'function') {
             window.__arixScheduleCloudSync(350);
         }
     }
     function isSaveDataOn() {
+        const p = getProfileSafe();
+        if (p?.v6_privacy?.adaptive_learning === false) return false;
         const el = document.getElementById('toggle-save-memory');
         return el ? !!el.checked : true;
+    }
+
+    function runPromptInComposer(promptText) {
+        const input = document.getElementById('user-input') || (window.els && window.els.input);
+        if (!input || !promptText) return;
+        input.value = String(promptText);
+        input.focus();
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        if (typeof showToast === 'function') showToast('Prompt loaded — press Send to run.');
     }
 
     function refreshWelcomeWidgets() {
@@ -13453,17 +13773,19 @@ window.downloadWorkspaceZip = async function() {
             dockSlot.textContent = '';
             return;
         }
+        const activeProj = window.getActiveProjectObj();
         window.ArixV5UI.renderContinuityCard(
             contSlot,
             getProfileSafe,
             () => ({
                 chats: (typeof chats !== 'undefined' && Array.isArray(chats)) ? chats : [],
-                projects: (typeof projects !== 'undefined' && Array.isArray(projects)) ? projects : [],
+                projects: (typeof customProjects !== 'undefined' && Array.isArray(customProjects)) ? customProjects : [],
                 tasks: (typeof activeSentinelTasks !== 'undefined' && Array.isArray(activeSentinelTasks)) ? activeSentinelTasks : []
             }),
             {
                 onResumeChat: (chatId) => { if (typeof loadChat === 'function') loadChat(chatId); },
-                onOpenGraph: () => openGraph('graph')
+                onOpenGraph: (tab) => openGraph(tab || 'graph'),
+                onRunPrompt: runPromptInComposer
             }
         );
         window.ArixV5UI.renderAdaptiveDock(
@@ -13473,14 +13795,10 @@ window.downloadWorkspaceZip = async function() {
                 const p = getProfileSafe();
                 window.ArixV5Core.trackToolUsage(p, tool.id, isSaveDataOn());
                 if (isSaveDataOn()) saveProfileSafe(p);
-                const input = document.getElementById('user-input') || (window.els && window.els.input);
-                if (input && tool.prompt) {
-                    input.value = tool.prompt;
-                    input.focus();
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
-                }
+                runPromptInComposer(tool.prompt);
             },
-            () => openGraph('graph')
+            () => openGraph('privacy'),
+            { activeProjectId: activeProj?.id || '' }
         );
     }
 
@@ -13496,7 +13814,11 @@ window.downloadWorkspaceZip = async function() {
         window.ArixV5UI.openContextGraphModal(getProfileSafe, (p) => {
             saveProfileSafe(p);
             refreshWelcomeWidgets();
-        }, tab);
+        }, tab, {
+            getProjects: () => (typeof customProjects !== 'undefined' && Array.isArray(customProjects)) ? customProjects : [],
+            getActiveProjectId: () => window.getActiveProjectObj()?.id || '',
+            onRunPrompt: runPromptInComposer
+        });
     }
 
     function attachMessageBar(containerEl, meta) {
@@ -13504,12 +13826,7 @@ window.downloadWorkspaceZip = async function() {
         window.ArixV5UI.attachMessageV5Bar(containerEl, meta, getProfileSafe, saveProfileSafe, {
             onOpenGraph: (tab) => openGraph(tab || 'intelligence'),
             onRetryApproach: (origQuery, status) => {
-                const input = document.getElementById('user-input') || (window.els && window.els.input);
-                if (!input || !origQuery) return;
-                input.value = `Try a different approach for this (previous attempt was marked "${status.replace('_', ' ')}"): ${origQuery}`;
-                input.focus();
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                if (typeof showToast === 'function') showToast('Feedback saved — press Send to try a new approach');
+                runPromptInComposer(`Try a different approach for this (previous attempt was marked "${status.replace('_', ' ')}"): ${origQuery}`);
             }
         });
     }
@@ -13529,9 +13846,17 @@ window.downloadWorkspaceZip = async function() {
         attachMessageBar,
         mountSettings
     };
+    window.ArixV6Bridge = window.ArixV5Bridge;
 
     function bootWhenReady(attempts = 0) {
         if (window.ArixV5Core && window.ArixV5UI) {
+            if (window.ArixV6Core && typeof window.ArixV6Core.recoverMissedReminders === 'function' && typeof activeSentinelTasks !== 'undefined') {
+                const rec = window.ArixV6Core.recoverMissedReminders(activeSentinelTasks, getProfileSafe());
+                const missed = Array.isArray(rec?.missed) ? rec.missed : [];
+                if (missed.length > 0 && typeof showToast === 'function') {
+                    showToast(`${missed.length} missed reminder${missed.length > 1 ? 's' : ''} recovered — open Sentinel to review.`);
+                }
+            }
             mountSettings();
             refreshWelcomeWidgets();
             if (typeof window.createNewChat === 'function' && !window.createNewChat.__arixV5Wrapped) {

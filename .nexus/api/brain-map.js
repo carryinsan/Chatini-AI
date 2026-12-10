@@ -1,3 +1,5 @@
+import { enforceAiEndpointAccess } from './auth.js';
+
 export const config = {
     runtime: 'edge',
 };
@@ -44,7 +46,7 @@ SCHEMA:
         const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${currentKey}`;
         
         try {
-            const res = await fetch(streamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            const res = await fetch(streamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(25000) });
             if (res.ok) {
                 const data = await res.json();
                 return data.candidates[0].content.parts[0].text;
@@ -64,7 +66,14 @@ export default async function handler(req) {
     if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
 
     try {
+        const access = await enforceAiEndpointAccess(req, { route: 'brain-map', userPerHour: 30, guestPerHour: 5 });
+        if (!access.authorized) {
+            return new Response(JSON.stringify({ success: false, error: access.error }), { status: access.status || 401, headers: { 'Content-Type': 'application/json' } });
+        }
         const { chatHistory } = await req.json();
+        if (typeof chatHistory === 'string' && chatHistory.length > 60000) {
+            return new Response(JSON.stringify({ success: false, error: 'chatHistory exceeds maximum size limit.' }), { status: 413, headers: { 'Content-Type': 'application/json' } });
+        }
         const GEMINI_KEYS = [
             process.env.GEMINI_API_KEY_1,
             process.env.GEMINI_API_KEY_2,
