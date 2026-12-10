@@ -33,15 +33,26 @@ function isOtpBypassCredential(email, password) {
     return emailMatch && pwdMatch;
 }
 
-// Server-side Environment Variables (env overrides supported, hardcoded fallbacks preserved)
+// Server-side Environment Variables (BREVO_API_KEY loaded strictly from .env / Vercel env)
 const _SENV = globalThis.process?.env || {};
 const ENV = Object.freeze({
-    redisUrl: String(_SENV.UPSTASH_REDIS_REST_URL || _SENV.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, ''),
-    redisToken: String(_SENV.UPSTASH_REDIS_REST_TOKEN || _SENV.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw"),
-    brevoApiKey: String(_SENV.BREVO_API_KEY || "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"),
-    authSecret: String(_SENV.ARIX_AUTH_SECRET || "ARIX_SECRET_KEY_1234567890123456"),
-    supabaseUrl: String(_SENV.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co"),
-    supabaseKey: String(_SENV.SUPABASE_SERVICE_ROLE_KEY || _SENV.SUPABASE_SERVICE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ"),
+    redisUrl: String(_SENV.UPSTASH_REDIS_REST_URL || _SENV.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").trim().replace(/\/$/, ''),
+    redisToken: String(_SENV.UPSTASH_REDIS_REST_TOKEN || _SENV.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw").trim(),
+    get brevoApiKey() {
+        const env = globalThis.process?.env || {};
+        return String(env.BREVO_API_KEY || env.SENDINBLUE_API_KEY || '').trim();
+    },
+    get brevoSenderEmail() {
+        const env = globalThis.process?.env || {};
+        return String(env.BREVO_SENDER_EMAIL || 'thestarsofstarsptpn@gmail.com').trim();
+    },
+    get brevoSenderName() {
+        const env = globalThis.process?.env || {};
+        return String(env.BREVO_SENDER_NAME || 'ArixAI').trim();
+    },
+    authSecret: String(_SENV.ARIX_AUTH_SECRET || "ARIX_SECRET_KEY_1234567890123456").trim(),
+    supabaseUrl: String(_SENV.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co").trim().replace(/\/$/, ''),
+    supabaseKey: String(_SENV.SUPABASE_SERVICE_ROLE_KEY || _SENV.SUPABASE_SERVICE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ").trim(),
 });
 
 const LIMITS = Object.freeze({
@@ -600,8 +611,8 @@ async function sendBrevoOtp({ email, arixName, otp, purpose }) {
 
     const payload = {
         sender: {
-            name: 'ArixAI',
-            email: 'thestarsofstarsptpn@gmail.com',
+            name: ENV.brevoSenderName,
+            email: ENV.brevoSenderEmail,
         },
         to: [{ email }],
         subject: 'Your ArixAI verification code',
@@ -631,7 +642,12 @@ async function sendBrevoOtp({ email, arixName, otp, purpose }) {
 
         if (!response.ok) {
             console.error('[ArixAI OTP] Brevo send failed:', response.status, data?.message || 'provider error');
-            const error = new Error('OTP delivery failed. Please try again later.');
+            const isAuthErr = response.status === 401 || response.status === 403;
+            const error = new Error(
+                isAuthErr
+                    ? 'Email provider rejected BREVO_API_KEY. Please check your Brevo API key in .env / Vercel Environment Variables.'
+                    : 'OTP delivery failed. Please try again shortly.'
+            );
             error.code = 'BREVO_SEND_FAILED';
             throw error;
         }
@@ -1132,7 +1148,10 @@ export default async function handler(req) {
         if (error?.code === 'BREVO_SEND_FAILED') return fail(req, 503, error.code, error.message);
         if (error?.code === 'ORIGIN_DENIED') return fail(req, 403, error.code, error.message);
         if (error?.code === 'CONFIGURATION_ERROR') {
-            return fail(req, 503, 'AUTH_SERVICE_UNAVAILABLE', 'Authentication service is temporarily unavailable.');
+            const msg = !ENV.brevoApiKey
+                ? 'Email OTP service requires BREVO_API_KEY in .env or Vercel Environment Variables.'
+                : 'Authentication service is temporarily unavailable.';
+            return fail(req, 503, 'AUTH_SERVICE_UNAVAILABLE', msg);
         }
 
         const safe = error?.message || 'Request could not be completed.';
