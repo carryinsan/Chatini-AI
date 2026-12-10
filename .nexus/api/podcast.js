@@ -11,7 +11,7 @@ function sanitizeJSON(str) {
 
 async function fetchPodcastBlueprint(prompt, keys) {
     let finalError = "";
-    const systemInstruction = `You are LexisAI, an advanced Neural Podcast Producer.
+    const systemInstruction = `You are ArixAI, an advanced Neural Podcast Producer.
 Convert the provided text into a highly engaging, witty, and realistic 2-Host Podcast Script.
 
 CRITICAL INSTRUCTION FOR HUMAN TONE:

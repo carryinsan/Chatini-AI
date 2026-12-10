@@ -1,7 +1,7 @@
 // Content script injected into active web page
 (function() {
-  if (window.hasLexisCanvasInjected) return;
-  window.hasLexisCanvasInjected = true;
+  if (window.hasArixCanvasInjected) return;
+  window.hasArixCanvasInjected = true;
 
   // Listen for analysis commands from extension popup
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -27,7 +27,7 @@
       return true;
     }
 
-    if (request.action === "INJECT_LEXIS_CANVAS") {
+    if (request.action === "INJECT_ARIX_CANVAS") {
       renderFloatingCanvas(request.payload);
       sendResponse({ success: true });
       return true;
@@ -35,10 +35,10 @@
   });
 
   function renderFloatingCanvas(payload) {
-    let host = document.getElementById('lexis-extension-host');
+    let host = document.getElementById('arix-extension-host');
     if (!host) {
       host = document.createElement('div');
-      host.id = 'lexis-extension-host';
+      host.id = 'arix-extension-host';
       host.style.cssText = 'position:fixed;top:0;right:0;width:420px;height:100vh;z-index:2147483647;pointer-events:none;';
       document.body.appendChild(host);
     }
@@ -64,14 +64,14 @@
       </style>
       <div class="canvas-card">
         <div class="header">
-          <div class="title"><span>LexisAI Gods-Eye</span> <span class="badge">${payload.modelId}</span></div>
-          <button class="close-btn" id="close-lexis-overlay">&times;</button>
+          <div class="title"><span>ArixAI Gods-Eye</span> <span class="badge">${payload.modelId}</span></div>
+          <button class="close-btn" id="close-arix-overlay">&times;</button>
         </div>
-        <div class="body" id="lexis-overlay-content">${escapeHtml(payload.responseText)}</div>
+        <div class="body" id="arix-overlay-content">${escapeHtml(payload.responseText)}</div>
       </div>
     `;
 
-    shadow.getElementById('close-lexis-overlay').addEventListener('click', () => {
+    shadow.getElementById('close-arix-overlay').addEventListener('click', () => {
       host.remove();
     });
   }

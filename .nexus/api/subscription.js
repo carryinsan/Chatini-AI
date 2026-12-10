@@ -1,3 +1,17 @@
+
+function safeEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const enc = new TextEncoder();
+    const ba = enc.encode(a);
+    const bb = enc.encode(b);
+    const len = Math.max(ba.length, bb.length);
+    let diff = ba.length ^ bb.length;
+    for (let i = 0; i < len; i++) {
+        diff |= (ba[i] || 0) ^ (bb[i] || 0);
+    }
+    return diff === 0;
+}
+
 export const config = {
     runtime: 'edge',
 };
@@ -30,7 +44,7 @@ export default async function handler(req) {
     try {
         const body = await req.json();
         const { action, password, userId, message, overrideType, expirationHours } = body;
-        const ADMIN_PASS = String(process.env.ARIX_ADMIN_PASSWORD || "Lexis-Admin-2026!");
+        const ADMIN_PASS = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
 
         // ========================================================================
         // PUBLIC ACTION: User requests more limits directly from App Modal
@@ -48,24 +62,24 @@ export default async function handler(req) {
                 status: 'pending'
             };
             // Push to Upstash Redis list
-            await redisCommand(["LPUSH", "lexis:subscription_requests", JSON.stringify(requestPayload)]);
+            await redisCommand(["LPUSH", "arix:subscription_requests", JSON.stringify(requestPayload)]);
             return new Response(JSON.stringify({ success: true, message: "Request sent to admin queue." }), { status: 200 });
         }
 
         // ========================================================================
         // ADMIN ACTIONS: Require Master Password
         // ========================================================================
-        if (password !== ADMIN_PASS) {
+        if (!safeEqual(password, ADMIN_PASS)) {
             return new Response(JSON.stringify({ success: false, error: "Unauthorized. Invalid Admin Password." }), { status: 401 });
         }
 
         // 1. Fetch Pending Requests
         if (action === 'get_requests') {
-            const rawData = await redisCommand(["LRANGE", "lexis:subscription_requests", "0", "-1"]);
+            const rawData = await redisCommand(["LRANGE", "arix:subscription_requests", "0", "-1"]);
             const requests = rawData ? rawData.map(r => JSON.parse(r)) : [];
             
             // Fetch all current active overrides to display in dashboard
-            const overridesRaw = await redisCommand(["HGETALL", "lexis:quota_overrides"]);
+            const overridesRaw = await redisCommand(["HGETALL", "arix:quota_overrides"]);
             let activeOverrides = {};
             if (overridesRaw && overridesRaw.length > 0) {
                 for (let i = 0; i < overridesRaw.length; i += 2) {
@@ -81,7 +95,7 @@ export default async function handler(req) {
             if (!userId || !overrideType) throw new Error("Missing userId or overrideType");
             
             if (overrideType === 'reset') {
-                await redisCommand(["HDEL", "lexis:quota_overrides", userId]);
+                await redisCommand(["HDEL", "arix:quota_overrides", userId]);
                 return new Response(JSON.stringify({ success: true, message: "User reset to default limits." }), { status: 200 });
             }
 
@@ -91,14 +105,14 @@ export default async function handler(req) {
                 expiresAt: expirationHours ? Date.now() + (expirationHours * 3600000) : null 
             };
 
-            await redisCommand(["HSET", "lexis:quota_overrides", userId, JSON.stringify(overridePayload)]);
+            await redisCommand(["HSET", "arix:quota_overrides", userId, JSON.stringify(overridePayload)]);
             return new Response(JSON.stringify({ success: true, message: `User ${userId} set to ${overrideType}.` }), { status: 200 });
         }
 
         // 3. Dismiss/Delete Request
         if (action === 'delete_request') {
             if (!message) throw new Error("Missing exact request string to delete");
-            await redisCommand(["LREM", "lexis:subscription_requests", "0", message]);
+            await redisCommand(["LREM", "arix:subscription_requests", "0", message]);
             return new Response(JSON.stringify({ success: true }), { status: 200 });
         }
 

@@ -43,8 +43,8 @@ class NativeRedis {
 }
 
 const redis = new NativeRedis({
-  url: String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || '').replace(/\/$/, ''),
-  token: String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || ''),
+  url: String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, ''),
+  token: String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw"),
 });
 // The absolute maximum number of recent telemetry events to keep for real-time calculations.
 const MAX_EVENTS_WINDOW = 10000;

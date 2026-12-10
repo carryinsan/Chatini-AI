@@ -12,22 +12,25 @@ export const config = { runtime: 'edge' };
  * - Evidence-first verification and bounded repair loops.
  * - SSE progress stream for a coder-style UI.
  *
- * Provider credentials are read exclusively from deployment environment variables.
- * Never place live provider keys in this source file or browser-delivered assets.
+ * IMPORTANT:
+ * The Groq credentials below are hardcoded exactly as requested. Hardcoding live
+ * credentials is unsafe for source control/public repositories; rotate these keys
+ * and move them to server-side secrets before production exposure.
  */
 
-const ENV = typeof process !== 'undefined' && process.env ? process.env : {};
+// ============================================================================
+// HARD-CODED GROQ KEYS — requested by the project owner
+// ============================================================================
 const GROQ_KEYS = [
-  ENV.GROQ_API_KEY,
-  ENV.GROQ_API_KEY_2,
-  ENV.GROQ_API_KEY_3,
-  ENV.GROQ_API_KEY_4,
-  ENV.GROQ_API_KEY_5,
-  ENV.GROQ_KEY_2,
-  ENV.GROQ_KEY_3,
-  ENV.GROQ_KEY_4,
-  ENV.GROQ_KEY_5
+  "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",
+  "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",
+  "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",
+  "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"
 ].filter(Boolean).map(k => k.replace(/[\r\n\s]/g, ''));
+
+const ENV = typeof process !== 'undefined' && process.env ? process.env : {};
+const ENV_GROQ_KEYS = [ENV.GROQ_API_KEY, ENV.GROQ_API_KEY_2, ENV.GROQ_API_KEY_3, ENV.GROQ_API_KEY_4, ENV.GROQ_API_KEY_5, ENV.GROQ_KEY_2, ENV.GROQ_KEY_3, ENV.GROQ_KEY_4, ENV.GROQ_KEY_5].filter(Boolean).map(k => String(k).replace(/[\r\n\s]/g, ''));
+for (const k of ENV_GROQ_KEYS) { if (!GROQ_KEYS.includes(k)) GROQ_KEYS.unshift(k); }
 
 const TAVILY_KEYS = [
   ENV.TAVILY_API_KEY,

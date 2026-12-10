@@ -47,7 +47,7 @@ export default async function handler(req) {
 
                 if (GEMINI_KEYS.length === 0) throw new Error("CRITICAL: No Gemini Keys configured on server.");
 
-                sendUIChunk(`<div id="lexis-persistent-loader" class="flex items-center gap-2 text-[11px] text-cyan-400 font-mono mb-3"><svg class="animate-spin h-3 w-3 text-cyan-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><span class="animate-pulse">Lexis Digital Twin: Synthesizing your behavioral profile & cloning cognitive matrix...</span></div>`);
+                sendUIChunk(`<div id="arix-persistent-loader" class="flex items-center gap-2 text-[11px] text-cyan-400 font-mono mb-3"><svg class="animate-spin h-3 w-3 text-cyan-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><span class="animate-pulse">Arix Digital Twin: Synthesizing your behavioral profile & cloning cognitive matrix...</span></div>`);
 
                 // 3. VIRTUALIZE 200-CHAT HISTORY & PSYCHO-LINGUISTIC EXTRACTION
                 let behavioralHistory = "";
@@ -96,7 +96,7 @@ export default async function handler(req) {
 
                 // 5. MASTER GEMINI DIGITAL TWIN SYSTEM PROMPT
                 const systemPrompt = `# ROLE & IDENTITY
-You are the LexisAI Digital Twin & Shadow Boardroom System. 
+You are the ArixAI Digital Twin & Shadow Boardroom System. 
 Your purpose is to act as an exact cognitive clone of the user and run an intense, hyper-realistic self-debate against a ruthless "Devil's Advocate".
 
 # USER PSYCHO-LINGUISTIC MATRIX
@@ -151,7 +151,7 @@ Also append a <chart> tag quantifying the proposal's stress scores across 5 metr
                 const decoder = new TextDecoder();
                 let buffer = "";
 
-                sendUIChunk(`<style>#lexis-persistent-loader { display: none !important; }</style>`);
+                sendUIChunk(`<style>#arix-persistent-loader { display: none !important; }</style>`);
 
                 while (true) {
                     const { done, value } = await reader.read();

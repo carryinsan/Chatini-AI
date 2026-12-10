@@ -15,7 +15,7 @@ self.addEventListener('message', (event) => {
         event.waitUntil(
             (async () => {
                 if (delay <= 0) {
-                    await self.registration.showNotification('LexisAI Sentinel', { 
+                    await self.registration.showNotification('ArixAI Sentinel', { 
                         body: task, 
                         icon: 'https://cdn-icons-png.flaticon.com/512/6819/6819071.png',
                         vibrate: [200, 100, 200]
@@ -28,7 +28,7 @@ self.addEventListener('message', (event) => {
                 // Runs natively in the OS background even if the browser tab is closed!
                 // ====================================================================
                 if ('showTrigger' in Notification.prototype) {
-                    await self.registration.showNotification('LexisAI Sentinel', {
+                    await self.registration.showNotification('ArixAI Sentinel', {
                         body: task,
                         icon: 'https://cdn-icons-png.flaticon.com/512/6819/6819071.png',
                         vibrate: [200, 100, 200, 100, 200], // Professional alert buzz
@@ -38,7 +38,7 @@ self.addEventListener('message', (event) => {
                     // Fallback for browsers (like Safari/Firefox) that don't support OS-level triggers yet.
                     // The Service Worker stays awake as long as possible using setTimeout.
                     setTimeout(() => {
-                        self.registration.showNotification('LexisAI Sentinel', { 
+                        self.registration.showNotification('ArixAI Sentinel', { 
                             body: task,
                             icon: 'https://cdn-icons-png.flaticon.com/512/6819/6819071.png',
                             vibrate: [200, 100, 200]
@@ -50,7 +50,7 @@ self.addEventListener('message', (event) => {
     }
 });
 
-// If the user clicks the notification, open the LexisAI app back up
+// If the user clicks the notification, open the ArixAI app back up
 self.addEventListener('notificationclick', (event) => {
     event.notification.close();
     event.waitUntil(

@@ -7,7 +7,7 @@ const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPS
 const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
 
 // Origins that trigger the Web App (Modal) Quota System instead of requiring API Keys
-const ALLOWED_ORIGINS = ['chatini-ai.vercel.app', 'lexis-ai-chatini.vercel.app', 'localhost', '127.0.0.1'];
+const ALLOWED_ORIGINS = ['arix-ai.vercel.app', 'arix-ai.vercel.app', 'localhost', '127.0.0.1'];
 
 export async function verifyAndLimit(req, requestedModel, requestedFeature) {
     try {
@@ -38,7 +38,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
             const userId = clientIp.split(',')[0].trim();
 
             // 1. Check Admin Dashboard Overrides
-            const overrideRaw = await executeUpstashCommand(["HGET", "lexis:quota_overrides", userId]);
+            const overrideRaw = await executeUpstashCommand(["HGET", "arix:quota_overrides", userId]);
             let multiplier = 1;
             
             if (overrideRaw) {
@@ -49,7 +49,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
 
                     // Check if temporary boost expired
                     if (config.expiresAt && Date.now() > config.expiresAt) {
-                        executeUpstashCommand(["HDEL", "lexis:quota_overrides", userId]); // Auto-Cleanup
+                        executeUpstashCommand(["HDEL", "arix:quota_overrides", userId]); // Auto-Cleanup
                     } else {
                         if (config.type === 'blocked') return { authorized: false, error: "QUOTA_EXCEEDED | Feature: Account Suspended | Contact: thestarsofstarsptpn@gmail.com" };
                         if (config.type === 'unlimited') {
@@ -76,7 +76,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
             };
 
             const maxLimit = LIMITS[targetFeature] || (5 * multiplier);
-            const redisKey = `lexis:usage:${userId}:${today}:${targetFeature}`;
+            const redisKey = `arix:usage:${userId}:${today}:${targetFeature}`;
             
             const currentUsage = await executeUpstashCommand(["INCR", redisKey]);
             if (currentUsage === 1) await executeUpstashCommand(["EXPIRE", redisKey, 86400]);
@@ -107,21 +107,21 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         }
 
         // ====================================================================
-        // PATH B: EXTERNAL DEVELOPERS (Requires 'Lexis-' API Key)
+        // PATH B: EXTERNAL DEVELOPERS (Requires 'Arix-' API Key)
         // ====================================================================
         const authHeader = req.headers.get('authorization');
         if (!authHeader) {
             await logError('missing_key');
-            return { authorized: false, status: 401, error: "Authentication missing. Send 'Authorization: Bearer Lexis-...'" };
+            return { authorized: false, status: 401, error: "Authentication missing. Send 'Authorization: Bearer Arix-...'" };
         }
 
         let rawKey = authHeader.replace(/^Bearer\s+/i, '').trim();
         let apiKey = rawKey.replace(/[^a-zA-Z0-9-]/g, ''); 
-        if (apiKey.startsWith('Lexis') && !apiKey.startsWith('Lexis-')) apiKey = apiKey.replace('Lexis', 'Lexis-');
+        if (apiKey.startsWith('Arix') && !apiKey.startsWith('Arix-')) apiKey = apiKey.replace('Arix', 'Arix-');
 
-        if (!apiKey.startsWith('Lexis-') || apiKey.length < 15) {
+        if (!apiKey.startsWith('Arix-') || apiKey.length < 15) {
             await logError('invalid_format');
-            return { authorized: false, status: 401, error: "Invalid Lexis API Key format." };
+            return { authorized: false, status: 401, error: "Invalid Arix API Key format." };
         }
 
         const keyData = await executeUpstashCommand(["GET", `apikey:${apiKey}`]);
@@ -143,7 +143,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         if (!keyConfig || !keyConfig.limits) return { authorized: false, status: 500, error: "API Key missing limits configuration." };
         if (keyConfig.status === 'blocked') {
             await logError('blocked_account');
-            return { authorized: false, status: 403, error: "This Lexis Account has been suspended by the Administrator." };
+            return { authorized: false, status: 403, error: "This Arix Account has been suspended by the Administrator." };
         }
 
         if (requestedModel && requestedModel !== 'none') {
@@ -181,7 +181,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
 
     } catch (e) {
         console.error("Auth Exception:", e);
-        return { authorized: false, status: 500, error: "Lexis Authentication Service Timed Out." };
+        return { authorized: false, status: 500, error: "Arix Authentication Service Timed Out." };
     }
 }
 

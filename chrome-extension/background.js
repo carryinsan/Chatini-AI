@@ -1,6 +1,6 @@
 // Chrome Extension Background Worker
 chrome.runtime.onInstalled.addListener(() => {
-  console.log("LexisAI Gods-Eye Extension active.");
+  console.log("ArixAI Gods-Eye Extension active.");
 });
 
 // Relay messages between Popup and Content Scripts securely
@@ -9,7 +9,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (tabs[0] && tabs[0].id) {
         chrome.tabs.sendMessage(tabs[0].id, {
-          action: "INJECT_LEXIS_CANVAS",
+          action: "INJECT_ARIX_CANVAS",
           payload: request.payload
         }, sendResponse);
       }

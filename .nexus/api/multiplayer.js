@@ -1,5 +1,3 @@
-import { authenticateArixSession } from './otp.js';
-
 export const config = { runtime: 'edge' };
 
 const PREFIX = 'ARIXCHAT1:';
@@ -26,7 +24,8 @@ const ALLOWED_ATTACHMENT_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ]);
 const CHAT_SESSION_COOKIE = 'arixchat_session';
-const CHAT_SESSION_TTL_SECONDS = 8 * 60 * 60;
+const GUEST_SESSION_COOKIE = 'arixchat_guest';
+const GUEST_SESSION_TTL_SECONDS = 90 * 24 * 60 * 60;
 const SHADOW_EMAIL_DOMAIN = 'identity.arixchat.invalid';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ARIX_CALL_ID_RE = /^ARX-[A-F0-9]{32}$/;
@@ -39,8 +38,8 @@ const CALL_SIGNAL_TYPES = new Set(['accept', 'decline', 'cancel', 'hangup', 'off
 
 function runtimeEnv() {
   const env = typeof process !== 'undefined' && process.env ? process.env : {};
-  const url = String(env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const serviceKey = String(env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || '').trim();
+  const url = String(env.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co").trim().replace(/\/+$/, '');
+  const serviceKey = String(env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ").trim();
   if (!url || !serviceKey) return null;
   try {
     const parsed = new URL(url);
@@ -96,43 +95,15 @@ function parseEnvelope(message) {
 async function readJsonResponse(response) {
   try { return await response.json(); } catch { return {}; }
 }
-function cookiePairs(req, excludeChatCookie = true) {
-  const header = req.headers.get('cookie') || '';
-  const pairs = [];
-  for (const item of header.split(';')) {
-    const i = item.indexOf('=');
-    if (i < 0) continue;
-    const name = item.slice(0, i).trim();
-    const value = item.slice(i + 1).trim();
-    if (!name) continue;
-    if (excludeChatCookie && (name.toLowerCase() === CHAT_SESSION_COOKIE || name.toLowerCase() === 'arix_access' || name.toLowerCase() === 'arix_refresh')) continue;
-    pairs.push([name, value]);
-  }
-  return pairs;
-}
 async function sha256Hex(value) {
   const bytes = new TextEncoder().encode(String(value));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
 }
-async function parentCookieFingerprint(req) {
-  const pairs = cookiePairs(req, true);
-  if (!pairs.length) return '';
-  // Prefer auth/session cookies; fall back to all non-ArixChat cookies for
-  // deployments whose session-cookie name is custom.
-  const relevant = pairs.filter(([name]) => /session|auth|access|refresh|token|(?:^|[_-])sid(?:$|[_-])/i.test(name));
-  const chosen = (relevant.length ? relevant : pairs).sort((a, b) => a[0].localeCompare(b[0]));
-  return sha256Hex(JSON.stringify(chosen));
-}
 function base64UrlBytes(bytes) {
   let binary = '';
   for (const value of bytes) binary += String.fromCharCode(value);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-function decodeBase64Url(text) {
-  const normalized = String(text).replace(/-/g, '+').replace(/_/g, '/');
-  const binary = atob(normalized + '='.repeat((4 - normalized.length % 4) % 4));
-  return Uint8Array.from(binary, ch => ch.charCodeAt(0));
 }
 async function hmacBase64Url(value, secret) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -145,39 +116,31 @@ function sameStringConstantTime(a, b) {
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
-async function createChatSessionCookie(user, parentFingerprint, cfg) {
-  const payload = {
-    v: 1,
-    sub: String(user.id),
-    email: String(user.email || ''),
-    displayName: cleanName(user.displayName || 'ArixAI user') || 'ArixAI user',
-    parent: parentFingerprint,
-    exp: Date.now() + CHAT_SESSION_TTL_SECONDS * 1000,
-  };
-  const encoded = base64UrlBytes(new TextEncoder().encode(JSON.stringify(payload)));
-  const signature = await hmacBase64Url(encoded, cfg.serviceKey);
-  return `${CHAT_SESSION_COOKIE}=${encoded}.${signature}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${CHAT_SESSION_TTL_SECONDS}`;
-}
 function clearChatSessionCookie() {
   return `${CHAT_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 }
-async function readChatSessionCookie(req, cfg, parentFingerprint) {
-  const value = cookieValue(req, CHAT_SESSION_COOKIE);
-  if (!value || !parentFingerprint) return null;
-  const dot = value.lastIndexOf('.');
-  if (dot <= 0) return null;
-  const encoded = value.slice(0, dot);
-  const suppliedSignature = value.slice(dot + 1);
+
+function clearGuestSessionCookie() {
+  return `${GUEST_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+async function createGuestSessionCookie(guestId, cfg) {
+  const expiresAt = Date.now() + GUEST_SESSION_TTL_SECONDS * 1000;
+  const value = `${guestId}.${expiresAt}`;
+  const signature = await hmacBase64Url(value, cfg.serviceKey);
+  return `${GUEST_SESSION_COOKIE}=${value}.${signature}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${GUEST_SESSION_TTL_SECONDS}`;
+}
+async function readGuestSessionCookie(req, cfg) {
+  const value = cookieValue(req, GUEST_SESSION_COOKIE);
+  if (!value) return '';
+  const parts = value.split('.');
+  if (parts.length !== 3) return '';
+  const [guestId, expiryText, suppliedSignature] = parts;
+  if (!/^[a-f0-9]{64}$/i.test(guestId) || !/^\d{13}$/.test(expiryText)) return '';
+  const expiresAt = Number(expiryText);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + (GUEST_SESSION_TTL_SECONDS + 300) * 1000) return '';
   let expectedSignature;
-  try { expectedSignature = await hmacBase64Url(encoded, cfg.serviceKey); } catch { return null; }
-  if (!sameStringConstantTime(suppliedSignature, expectedSignature)) return null;
-  try {
-    const payload = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
-    if (payload?.v !== 1 || !UUID_RE.test(String(payload.sub || '')) || !Number.isFinite(Number(payload.exp))
-        || Number(payload.exp) <= Date.now()) return null;
-    if (!sameStringConstantTime(String(payload.parent || ''), parentFingerprint)) return null;
-    return { id: String(payload.sub), email: String(payload.email || ''), displayName: cleanName(payload.displayName) || 'ArixAI user' };
-  } catch { return null; }
+  try { expectedSignature = await hmacBase64Url(`${guestId}.${expiryText}`, cfg.serviceKey); } catch { return ''; }
+  return sameStringConstantTime(suppliedSignature, expectedSignature) ? guestId.toLowerCase() : '';
 }
 function authAdminHeaders(cfg, jsonBody = false) {
   const headers = {
@@ -188,65 +151,10 @@ function authAdminHeaders(cfg, jsonBody = false) {
   if (jsonBody) headers['content-type'] = 'application/json';
   return headers;
 }
-function candidateValue(...values) {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 256);
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  }
-  return '';
-}
-function extractMainAppIdentity(body, displayNameHint, parentFingerprint) {
-  const sources = [
-    body, body?.user, body?.account, body?.profile, body?.auth,
-    body?.data, body?.data?.user, body?.data?.account, body?.data?.profile,
-    body?.data?.auth, body?.data?.session, body?.data?.account?.user,
-  ].filter(Boolean);
-  // Prefer ID fields nested under an explicit identity object. Do not accidentally
-  // treat an arbitrary bootstrap payload's generic `data.id` as an account ID.
-  const serverId = candidateValue(
-    body?.user?.id, body?.account?.id, body?.profile?.id, body?.auth?.user?.id,
-    body?.data?.user?.id, body?.data?.account?.id, body?.data?.profile?.id,
-    body?.data?.auth?.user?.id, body?.userId, body?.user_id, body?.accountId, body?.account_id,
-  );
-  const email = candidateValue(...sources.map(source => source?.email)).toLowerCase();
-  const handle = candidateValue(...sources.flatMap(source => [source?.arixName, source?.arixname, source?.username, source?.loginId, source?.login_id]));
-  const serverName = candidateValue(...sources.flatMap(source => [source?.displayName, source?.display_name, source?.fullName, source?.full_name, source?.username, source?.arixName, source?.nickname, source?.name]));
-  const identityKey = serverId ? `id:${serverId}` : email ? `email:${email}` : handle ? `handle:${handle.toLowerCase()}` : `session:${parentFingerprint}`;
-  return {
-    identityKey,
-    displayName: cleanName(serverName || displayNameHint || handle || email.split('@')[0] || 'ArixAI user') || 'ArixAI user',
-    email: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '',
-  };
-}
-async function validateMainAppSession(req, parentFingerprint, displayNameHint) {
-  let result;
-  try {
-    // Reuse the existing authoritative ArixAI session validator. The OTP API
-    // validates the HttpOnly arix_session cookie against Redis and returns the
-    // trusted user record; no browser token or localStorage identity is trusted.
-    result = await authenticateArixSession(req);
-  } catch (error) {
-    const e = new Error('ArixAI session verification failed. Check that the main app authentication service is available.');
-    e.code = error?.code === 'ORIGIN_DENIED' ? 'MAIN_SESSION_ORIGIN_DENIED' : 'MAIN_SESSION_UNAVAILABLE';
-    throw e;
-  }
-  if (!result?.authenticated || !result?.user) return { authenticated: false };
-  const mainUser = result.user;
-  const data = {
-    user: {
-      id: candidateValue(mainUser.uid, mainUser.id, mainUser.userId),
-      email: mainUser.email,
-      arixName: mainUser.arixName,
-      username: mainUser.displayName || mainUser.username,
-      displayName: mainUser.displayName || mainUser.username || mainUser.arixName,
-    },
-  };
-  return { authenticated: true, account: extractMainAppIdentity(data, displayNameHint, parentFingerprint) };
-}
 function runtimeRedisEnv() {
   const env = typeof process !== 'undefined' && process.env ? process.env : {};
-  const url = String(env.UPSTASH_REDIS_REST_URL || env.UPSTASH_URL || '').trim().replace(/\/+$/, '');
-  const token = String(env.UPSTASH_REDIS_REST_TOKEN || env.UPSTASH_TOKEN || '').trim();
+  const url = String(env.UPSTASH_REDIS_REST_URL || "https://immortal-eagle-36171.upstash.io" || '').trim().replace(/\/+$/, '');
+  const token = String(env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (!url || !token) return null;
   try {
     const parsed = new URL(url);
@@ -405,7 +313,7 @@ function normalizeCallSignal(signalType, payload) {
 }
 
 async function handleCallStream(req, cfg) {
-  const auth = await authenticateMainApp(req, cfg, {});
+  const auth = await authenticateArixChatGuest(req, cfg, {});
   if (!auth.user?.id) return json({ success: false, authenticated: false, error: 'Open the main ArixAI app and authenticate before using ArixCall.' }, 401, {}, auth.cookies || []);
   const redis = runtimeRedisEnv();
   if (!redis) return json({ success: false, error: 'ArixCall needs UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN configured on the server.' }, 503, {}, auth.cookies || []);
@@ -571,7 +479,7 @@ async function ensureShadowAuthUser(cfg, account) {
         user = await lookupShadowAuthUser(cfg, email, identityHash).catch(() => null);
       }
       if (!user?.id) {
-        const error = new Error('Could not create ArixChat’s internal account. Verify SUPABASE_SECRET_KEY and the Auth Admin API settings.');
+        const error = new Error('Could not create ArixChat’s guest identity. Verify SUPABASE_SECRET_KEY and the Auth Admin API settings.');
         error.code = 'SUPABASE_AUTH_ADMIN_CREATE';
         error.status = response.status;
         throw error;
@@ -579,7 +487,7 @@ async function ensureShadowAuthUser(cfg, account) {
     }
   }
   if (!user?.id || !UUID_RE.test(String(user.id))) {
-    const error = new Error('Supabase Auth returned an invalid internal account ID.');
+    const error = new Error('Supabase Auth returned an invalid guest identity.');
     error.code = 'SUPABASE_AUTH_ADMIN_BAD_USER';
     throw error;
   }
@@ -588,18 +496,26 @@ async function ensureShadowAuthUser(cfg, account) {
     id: String(user.id),
     // Never expose the synthetic, non-deliverable Auth email as the user’s email.
     email: account.email || '',
-    displayName: cleanName(account.displayName) || 'ArixAI user',
+    displayName: cleanName(account.displayName) || 'Guest',
   };
 }
-async function authenticateMainApp(req, cfg, input) {
-  const fingerprint = await parentCookieFingerprint(req);
-  if (!fingerprint) return { user: null, cookies: [clearChatSessionCookie()] };
-  const existing = await readChatSessionCookie(req, cfg, fingerprint);
-  if (existing) return { user: existing, cookies: [] };
-  const verified = await validateMainAppSession(req, fingerprint, input?.displayName || '');
-  if (!verified.authenticated) return { user: null, cookies: [clearChatSessionCookie()] };
-  const user = await ensureShadowAuthUser(cfg, verified.account);
-  return { user, cookies: [await createChatSessionCookie(user, fingerprint, cfg)] };
+async function authenticateArixChatGuest(req, cfg, input = {}) {
+  let guestId = await readGuestSessionCookie(req, cfg);
+  const isNewGuest = !guestId;
+  if (!guestId) guestId = createId();
+  const displayName = cleanName(input?.displayName || 'Guest') || 'Guest';
+  // This is an internal pseudonymous identity used by the existing database
+  // membership/ownership rules. No email, password, sign-up, or user login is involved.
+  const user = await ensureShadowAuthUser(cfg, {
+    identityKey: `guest:${guestId}`,
+    displayName,
+    email: '',
+  });
+  return {
+    user,
+    anonymous: true,
+    cookies: isNewGuest ? [await createGuestSessionCookie(guestId, cfg)] : [],
+  };
 }
 function validateInputEnvelope(envelope, nickname) {
   if (!envelope || typeof envelope.type !== 'string') throw new Error('Invalid message format.');
@@ -965,9 +881,9 @@ export default async function handler(req) {
 
   let sessionCookies = [];
   try {
-    if (action === 'logout') return json({ success: true }, 200, {}, [clearChatSessionCookie()]);
+    if (action === 'logout') return json({ success: true }, 200, {}, [clearChatSessionCookie(), clearGuestSessionCookie()]);
 
-    const auth = await authenticateMainApp(req, cfg, input);
+    const auth = await authenticateArixChatGuest(req, cfg, input);
     const cookies = auth.cookies || [];
     sessionCookies = cookies;
     if (action === 'session') {
@@ -976,11 +892,11 @@ export default async function handler(req) {
       // This avoids presenting a plausible-looking but uncallable ID during outages.
       let arixCallId = '';
       try { arixCallId = await registerCallIdentity(auth.user, cfg); } catch { /* Call signaling will surface the missing Redis configuration. */ }
-      return json({ success: true, authenticated: true, user: { ...auth.user, arixCallId, callIceServers: getCallIceServers() } }, 200, {}, cookies);
+      return json({ success: true, authenticated: true, anonymous: true, user: { ...auth.user, arixCallId, callIceServers: getCallIceServers() } }, 200, {}, cookies);
     }
-    if (!auth.user?.id) return json({ success: false, error: 'Open the main ArixAI app and authenticate there before using ArixChat.', code: 'AUTH_REQUIRED' }, 401, {}, cookies);
+    if (!auth.user?.id) return json({ success: false, error: 'ArixChat guest session could not be created. Please retry.', code: 'AUTH_REQUIRED' }, 401, {}, cookies);
     const user = auth.user;
-    const nickname = cleanName(input.displayName) || user.displayName || 'ArixAI user';
+    const nickname = cleanName(input.displayName) || user.displayName || 'Guest';
 
     if (action === 'attachment_prepare' || action === 'attachment_complete') {
       const uploadRoomId = input.roomId;

@@ -2,7 +2,7 @@ let selectedModel = 'oracle';
 let pageContext = null;
 
 // Domain URL for your deployed Vercel Backend
-const BACKEND_URL = "https://lexis-ai-chatini.vercel.app";
+const BACKEND_URL = "https://arix-ai.vercel.app";
 
 document.addEventListener('DOMContentLoaded', async () => {
   // Model Selector Logic
@@ -44,7 +44,7 @@ async function handlePageAnalysis() {
 
   btn.disabled = true;
   btn.innerText = "Analyzing Web Context...";
-  statusEl.innerText = "Routing to LexisAI Edge...";
+  statusEl.innerText = "Routing to ArixAI Edge...";
 
   let compiledPrompt = userText;
   if (pageContext) {

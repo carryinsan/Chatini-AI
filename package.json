@@ -1,5 +1,5 @@
 {
-  "name": "ai-browser-agent",
+  "name": "arix-ai",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -15,4 +15,3 @@
     "cors": "^2.8.5"
   }
 }
-

@@ -3,12 +3,12 @@ export const config = {
 };
 
 // ============================================================================
-// LEXIS-AI PROJECT MANAGEMENT ENGINE (V2 BULLETPROOF)
+// ARIX-AI PROJECT MANAGEMENT ENGINE (V2 BULLETPROOF)
 // Handles Workspace Projects, Analytics, Syncing, Forking, and Security
 // ============================================================================
 
-const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || '').replace(/\/$/, '');
-const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || '');
+const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
+const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
 
 const CORS_HEADERS = {
     'Access-Control-Allow-Origin': '*',

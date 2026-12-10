@@ -11,7 +11,7 @@ function sanitizeJSON(str) {
 
 async function fetchStudyBlueprint(prompt, keys) {
     let finalError = "";
-    const systemInstruction = `You are LexisAI, an elite Academic Tutor.
+    const systemInstruction = `You are ArixAI, an elite Academic Tutor.
 Convert the provided material into a high-yield Study Deck containing key facts and definitions.
 
 CRITICAL: Output ONLY a valid JSON object. No markdown, no \`\`\`json.

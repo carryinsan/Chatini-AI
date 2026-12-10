@@ -1,8 +1,16 @@
-const ADMIN_PASSWORD = process.env.ARIX_ADMIN_PASSWORD || '';
+const _crypto = require('crypto');
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) { _crypto.timingSafeEqual(ba, ba); return false; }
+  return _crypto.timingSafeEqual(ba, bb);
+}
+const ADMIN_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
 
 // Upstash Redis Database Connection Credentials
-const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || '').replace(/\/$/, '');
-const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || '');
+const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
+const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
 const REDIS_KEY = "arix_app_control_store";
 
 const DEFAULT_FEATURE_CONFIG = {
@@ -107,7 +115,7 @@ module.exports = async function handler(req, res) {
     const urlParams = new URL(req.url, `http://${req.headers.host || 'localhost'}`).searchParams;
     const action = req.query?.action || urlParams.get('action') || body.action || (req.method === 'GET' ? 'get_my_permissions' : 'track');
     const adminAuthHeader = req.headers['x-admin-password'] || body.adminPassword || urlParams.get('adminPassword');
-    const isAdmin = Boolean(ADMIN_PASSWORD) && adminAuthHeader === ADMIN_PASSWORD;
+    const isAdmin = Boolean(ADMIN_PASSWORD) && safeEqual(String(adminAuthHeader || ''), ADMIN_PASSWORD);
 
     const store = await loadStore();
 

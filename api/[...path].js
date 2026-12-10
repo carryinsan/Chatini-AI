@@ -1,9 +1,20 @@
 /**
- * One Vercel Hobby-compatible API entrypoint.
- * Legacy route modules live in the hidden .nexus/api directory and are dispatched here.
- * The original public URL remains /api/<route>; this consolidates deployment functions
- * rather than attempting to evade Vercel's function limits.
+ * One Vercel Hobby-compatible API entrypoint — hardened by Arix Shield.
+ * All route modules live in .nexus/api and are dispatched through this single gateway.
  */
+import {
+  getClientIp,
+  getSafeUrl,
+  getMaxBodyBytes,
+  stripPrototypePollution,
+  isTrustedOrigin,
+  checkRateLimit,
+  recordAuthOutcome,
+  inspectGatewayRequest,
+  applySecurityHeaders,
+  sanitizeErrorMessage
+} from '../lib/arix-shield/gateway-guard.js';
+
 const NODE_ROUTES = new Set(['agent', 'analytics', 'events', 'permissions', 'usertracker', '3d-assets']);
 const EXPRESS_ROUTES = new Set(['business', 'businesspro']);
 const PROXY_ROUTES = new Map([
@@ -60,19 +71,22 @@ const MODULES = {
 export const config = { api: { bodyParser: false } };
 export const maxDuration = 60;
 
-function getUrl(req) {
-  const proto = req.headers['x-forwarded-proto'] || 'https';
-  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
-  return new URL(req.url || '/', `${proto}://${host}`);
-}
-
-async function readBody(req) {
-  if (req._nexusRawBody) return req._nexusRawBody;
+async function readBody(req, maxBytes) {
+  if (req._nexusRawBody) {
+    if (req._nexusRawBody.length > maxBytes) {
+      throw Object.assign(new Error('Request body too large.'), { status: 413 });
+    }
+    return req._nexusRawBody;
+  }
+  const declaredLen = Number(req.headers?.['content-length'] || 0);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    throw Object.assign(new Error('Request body too large.'), { status: 413 });
+  }
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 45 * 1024 * 1024) throw Object.assign(new Error('Request body too large.'), { status: 413 });
+    if (size > maxBytes) throw Object.assign(new Error('Request body too large.'), { status: 413 });
     chunks.push(Buffer.from(chunk));
   }
   const body = Buffer.concat(chunks);
@@ -89,27 +103,32 @@ function toWebHeaders(nodeHeaders) {
   return headers;
 }
 
-async function toWebRequest(req) {
-  const url = getUrl(req);
+async function toWebRequest(req, url, maxBytes) {
   const method = String(req.method || 'GET').toUpperCase();
   const headers = toWebHeaders(req.headers);
   let body;
   if (method !== 'GET' && method !== 'HEAD') {
-    const raw = await readBody(req);
+    const raw = await readBody(req, maxBytes);
     if (raw.length) body = raw;
   }
   return new Request(url, { method, headers, body });
 }
 
-async function writeWebResponse(response, res) {
+async function writeWebResponse(response, res, secCtx) {
   res.statusCode = response.status;
-  response.headers.forEach((value, key) => res.setHeader(key, value));
+  response.headers.forEach((value, key) => {
+    const lk = key.toLowerCase();
+    // Prevent unsafe wildcard+credentials conflicts and preserve Arix Shield headers
+    if (lk === 'transfer-encoding' || lk === 'connection') return;
+    res.setHeader(key, value);
+  });
+  applySecurityHeaders(res, secCtx);
   if (!response.body) {
     res.end();
     return;
   }
 
-  // Preserve ReadableStream responses (notably visual-generation SSE progress).
+  // Preserve ReadableStream responses (notably SSE streaming & visual-generation progress).
   const reader = response.body.getReader();
   try {
     while (true) {
@@ -125,81 +144,145 @@ async function writeWebResponse(response, res) {
   res.end();
 }
 
-async function prepareNodeRequest(req) {
-  const url = getUrl(req);
+async function prepareNodeRequest(req, url, maxBytes) {
   req.query = Object.fromEntries(url.searchParams.entries());
   if (!req.body && !['GET', 'HEAD'].includes(String(req.method || '').toUpperCase())) {
-    const raw = await readBody(req);
+    const raw = await readBody(req, maxBytes);
     if (raw.length) {
       const contentType = String(req.headers['content-type'] || '');
       if (contentType.includes('application/json')) {
-        try { req.body = JSON.parse(raw.toString('utf8')); }
-        catch { throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 }); }
+        try {
+          req.body = stripPrototypePollution(JSON.parse(raw.toString('utf8')));
+        } catch {
+          throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 });
+        }
       } else {
         req.body = raw;
       }
-    } else req.body = {};
+    } else {
+      req.body = {};
+    }
   }
   return url;
 }
 
-function respondError(res, error) {
+function sendJson(res, status, payload, secCtx, extraHeaders = {}) {
   if (res.headersSent) return res.end();
-  const status = Number(error?.status) || 500;
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(JSON.stringify({ ok: false, error: error?.message || 'API request failed.' }));
+  for (const [k, v] of Object.entries(extraHeaders)) res.setHeader(k, v);
+  applySecurityHeaders(res, secCtx);
+  res.end(JSON.stringify(payload));
+}
+
+function respondError(res, error, secCtx) {
+  if (res.headersSent) return res.end();
+  const status = Number(error?.status) || 500;
+  sendJson(res, status, { ok: false, error: sanitizeErrorMessage(error, status) }, secCtx);
 }
 
 export default async function handler(req, res) {
+  let url;
+  const origin = String(req.headers?.origin || '');
+  let secCtx = { origin };
   try {
-    const url = getUrl(req);
+    url = getSafeUrl(req);
+    const method = String(req.method || 'GET').toUpperCase();
     const pathname = url.pathname.replace(/\/+$/, '');
     const relative = pathname.replace(/^\/api\/?/, '');
     const segments = relative.split('/').filter(Boolean);
     const route = (segments[0] || '').replace(/\.(?:js|cjs)$/i, '');
+    const ip = getClientIp(req);
+    const maxBytes = getMaxBodyBytes(route);
 
+    secCtx = { origin, reqUrl: url, isPublicCacheable: route === 'public-config' };
+
+    // Handle CORS preflight safely
+    if (method === 'OPTIONS') {
+      if (origin && !isTrustedOrigin(origin, url)) {
+        return sendJson(res, 403, { ok: false, error: 'Origin not allowed.' }, secCtx);
+      }
+      res.statusCode = 204;
+      applySecurityHeaders(res, secCtx);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Device-Id');
+      res.setHeader('Access-Control-Max-Age', '600');
+      return res.end();
+    }
+
+    // Rate limiting & brute-force lockout
+    const rate = checkRateLimit(ip, route);
+    secCtx.rateInfo = rate;
+    if (!rate.allowed) {
+      return sendJson(
+        res,
+        rate.status,
+        { ok: false, error: rate.reason },
+        secCtx,
+        { 'Retry-After': String(rate.retryAfter) }
+      );
+    }
+
+    // Pre-read compact route body for WAF inspection
+    let rawBodyText;
+    if (method !== 'GET' && method !== 'HEAD' && maxBytes <= 256 * 1024) {
+      const raw = await readBody(req, maxBytes);
+      if (raw.length) rawBodyText = raw.toString('utf8');
+    }
+
+    // Gateway WAF + path/header/method validation
+    const guard = inspectGatewayRequest({ method, url, headers: req.headers, route, rawBodyText });
+    if (guard.blocked) {
+      return sendJson(res, guard.status, { ok: false, error: guard.reason }, secCtx);
+    }
+
+    // Reality proxy routes (filtered headers + 25s timeout)
     const proxyBase = PROXY_ROUTES.get(pathname);
     if (proxyBase) {
       const headers = toWebHeaders(req.headers);
       headers.delete('host');
       headers.delete('content-length');
-      const method = String(req.method || 'GET').toUpperCase();
-      const init = { method, headers, redirect: 'manual' };
+      headers.delete('cookie');
+      headers.delete('x-forwarded-host');
+      const init = { method, headers, redirect: 'manual', signal: AbortSignal.timeout(25000) };
       if (method !== 'GET' && method !== 'HEAD') {
-        const raw = await readBody(req);
+        const raw = await readBody(req, 10 * 1024 * 1024);
         if (raw.length) init.body = raw;
       }
       const upstream = await fetch(`${proxyBase}${url.search}`, init);
-      return await writeWebResponse(upstream, res);
+      return await writeWebResponse(upstream, res, secCtx);
     }
 
     if (route === 'v1') {
-      res.statusCode = 410;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      return res.end(JSON.stringify({ ok: false, error: 'This legacy /api/v1 demo gateway was retired because it returned placeholder data. Use the production ArixAI capability APIs instead.' }));
+      return sendJson(
+        res,
+        410,
+        { ok: false, error: 'This legacy /api/v1 demo gateway was retired. Use the production ArixAI capability APIs instead.' },
+        secCtx
+      );
     }
 
     const loadModule = MODULES[route];
     if (!loadModule) {
-      res.statusCode = 404;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      return res.end(JSON.stringify({ ok: false, error: 'API route not found.' }));
+      return sendJson(res, 404, { ok: false, error: 'API route not found.' }, secCtx);
     }
 
     const mod = await loadModule();
 
     if (EXPRESS_ROUTES.has(route)) {
+      applySecurityHeaders(res, secCtx);
       return mod.default(req, res);
     }
 
     if (route === 'usertracker' || NODE_ROUTES.has(route)) {
-      await prepareNodeRequest(req);
-      return mod.default(req, res);
+      await prepareNodeRequest(req, url, maxBytes);
+      applySecurityHeaders(res, secCtx);
+      const out = await mod.default(req, res);
+      recordAuthOutcome(ip, route, res.statusCode || 200);
+      return out;
     }
 
-    const webRequest = await toWebRequest(req);
+    const webRequest = await toWebRequest(req, url, maxBytes);
     let result;
     if (route === 'image' || route === 'workspace') {
       const methodHandler = mod[webRequest.method];
@@ -209,13 +292,14 @@ export default async function handler(req, res) {
     } else {
       result = await mod.default(webRequest);
     }
+
     if (!(result instanceof Response)) {
-      res.statusCode = 500;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      return res.end(JSON.stringify({ ok: false, error: 'API handler returned an invalid response.' }));
+      return sendJson(res, 500, { ok: false, error: 'API handler returned an invalid response.' }, secCtx);
     }
-    return await writeWebResponse(result, res);
+
+    recordAuthOutcome(ip, route, result.status);
+    return await writeWebResponse(result, res, secCtx);
   } catch (error) {
-    return respondError(res, error);
+    return respondError(res, error, secCtx);
   }
 }

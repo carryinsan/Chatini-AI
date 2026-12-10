@@ -1,3 +1,17 @@
+
+function safeEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const enc = new TextEncoder();
+    const ba = enc.encode(a);
+    const bb = enc.encode(b);
+    const len = Math.max(ba.length, bb.length);
+    let diff = ba.length ^ bb.length;
+    for (let i = 0; i < len; i++) {
+        diff |= (ba[i] || 0) ^ (bb[i] || 0);
+    }
+    return diff === 0;
+}
+
 export const config = {
     runtime: 'edge',
 };
@@ -9,9 +23,9 @@ export default async function handler(req) {
         const { secretKey } = await req.json();
         
         // Hardcoded Master Password
-        const MASTER_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "Lexis-Admin-2026!");
+        const MASTER_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
         
-        if (secretKey !== MASTER_PASSWORD) {
+        if (!safeEqual(secretKey, MASTER_PASSWORD)) {
             return new Response(JSON.stringify({ error: "Unauthorized. Invalid Master Key." }), { status: 401 });
         }
 

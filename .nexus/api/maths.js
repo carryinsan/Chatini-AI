@@ -3,7 +3,7 @@ export const config = {
 };
 
 // ============================================================================
-// LEXIS-AI MATHEMATICS ENGINE (v2.0)
+// ARIX-AI MATHEMATICS ENGINE (v2.0)
 // Autonomous LaTeX to JavaScript Transpiler & Cartesian Graphing Architecture
 // ============================================================================
 
@@ -68,7 +68,7 @@ function sanitizeJSON(str) {
         let clean = match[0].replace(/,\s*([\]}])/g, '$1');
         return JSON.parse(clean);
     } catch (e) {
-        console.error("[LexisAI] JSON Parsing Alert, using heuristic recovery.");
+        console.error("[ArixAI] JSON Parsing Alert, using heuristic recovery.");
         return null;
     }
 }
@@ -145,7 +145,7 @@ function validateAndRepairPayload(payload) {
 async function fetchMathematicalBlueprint(prompt, keys, sendLog) {
     let finalError = "";
 
-    const systemInstruction = `You are LexisAI's Elite Mathematical Programming Agent.
+    const systemInstruction = `You are ArixAI's Elite Mathematical Programming Agent.
 Your job is to read a user's math query and convert it into a STRICT JSON blueprint for a 2D HTML5 Canvas graph.
 
 CRITICAL RULES:
@@ -251,7 +251,7 @@ export default async function handler(req) {
                     return sendErrorFallback("Missing API keys. Engaging Offline Math Engine.", "default");
                 }
 
-                sendLog("> Initializing LexisAI Mathematical Processor...");
+                sendLog("> Initializing ArixAI Mathematical Processor...");
                 sendLog(`> Analyzing query: "${query.substring(0, 50)}..."`);
                 sendLog("> Compiling abstract algebra into executable JavaScript...");
 

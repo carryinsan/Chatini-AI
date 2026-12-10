@@ -158,7 +158,7 @@
             <i class="ph-fill ph-link text-3xl text-indigo-400"></i>
             <div>
                 <strong class="text-white text-lg block mb-1">Global Endpoint Base URLs</strong>
-                <p class="text-sm text-indigo-200">You may POST requests to either <code class="bg-black border border-indigo-500/30 px-2 py-0.5 rounded text-sky-300 font-mono">https://chatini-ai.vercel.app</code> or <code class="bg-black border border-indigo-500/30 px-2 py-0.5 rounded text-sky-300 font-mono">https://Arix-ai-chatini.vercel.app</code></p>
+                <p class="text-sm text-indigo-200">You may POST requests to either <code class="bg-black border border-indigo-500/30 px-2 py-0.5 rounded text-sky-300 font-mono">https://arix-ai.vercel.app</code> or <code class="bg-black border border-indigo-500/30 px-2 py-0.5 rounded text-sky-300 font-mono">https://arix-ai.vercel.app</code></p>
             </div>
         </div>
 
@@ -174,7 +174,7 @@
                     <p class="text-sm font-bold text-white mb-3">Copy & Paste this flawless Javascript Frontend Parser:</p>
                     <p class="text-sm text-gray-400 mb-4">This code specifically reads the "Arix Mega-Payload", completely ignores the JSON brackets, and cleanly types the beautiful text onto your app's screen.</p>
 <pre class="code-block"><code class="text-emerald-300">async function sendToArixAI(userText) {
-    const response = await fetch('https://chatini-ai.vercel.app/api/chat', {
+    const response = await fetch('https://arix-ai.vercel.app/api/chat', {
         method: 'POST',
         headers: {
             'Authorization': 'Bearer Arix-YOUR_RAW_API_KEY_HERE', // Attach 'Arix-' before the raw key
@@ -272,7 +272,7 @@
                         </div>
                         <div class="p-6">
                             <p class="text-sm text-gray-400 mb-4">Streams standard SSE text responses. Requires a message array and a modelId.</p>
-                            <pre class="code-block"><code>const res = await fetch('https://chatini-ai.vercel.app/api/chat', {
+                            <pre class="code-block"><code>const res = await fetch('https://arix-ai.vercel.app/api/chat', {
   method: 'POST',
   headers: { 'Authorization': 'Bearer Arix-YOUR_KEY', 'Content-Type': 'application/json' },
   body: JSON.stringify({
@@ -291,7 +291,7 @@
                         </div>
                         <div class="p-6">
                             <p class="text-sm text-gray-400 mb-4">Generates images using Gemini 2.5 Flash Image. Supports modifiers: <code>--ar 16:9</code>, <code>--style cinematic</code>, <code>--style anime</code>, <code>--style 3d</code>.</p>
-                            <pre class="code-block"><code>const res = await fetch('https://chatini-ai.vercel.app/api/image', {
+                            <pre class="code-block"><code>const res = await fetch('https://arix-ai.vercel.app/api/image', {
   method: 'POST',
   headers: { 'Authorization': 'Bearer Arix-YOUR_KEY', 'Content-Type': 'application/json' },
   body: JSON.stringify({ prompt: "A cyberpunk city in the rain --ar 16:9 --style cinematic" })

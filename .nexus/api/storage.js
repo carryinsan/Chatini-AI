@@ -52,10 +52,10 @@ const ENV = Object.freeze({
 });
 
 const APP_ORIGINS = new Set([
-    'https://lexis-ai-chatini.vercel.app',
-    'https://lexis-ai-chatini.vercel.app/app.html',
-    'https://lexis-ai-chatini.vercel.app/app123.html',
-    'https://chatini-ai.vercel.app',
+    'https://arix-ai.vercel.app',
+    '/app.html',
+    '/app123.html',
+    'https://arix-ai.vercel.app',
     'http://localhost:3000',
     'http://localhost:5173',
     'http://127.0.0.1:3000',

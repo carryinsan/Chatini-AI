@@ -105,7 +105,7 @@ export default async function handler(req) {
         // 4. System prompt
         // ------------------------------------------------------------
         const systemPrompt = `
-You are LexisAI's background memory extractor.
+You are ArixAI's background memory extractor.
 
 Analyze the provided chat history and the user's current profile.
 

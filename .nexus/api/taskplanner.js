@@ -2,7 +2,7 @@ export const config = {
     runtime: 'edge',
 };
 
-// Recognized Lexis Pulse Categories
+// Recognized Arix Pulse Categories
 const ALLOWED_TYPES = new Set(['DO', 'DECIDE', 'REMEMBER', 'REPLY']);
 const CONFIDENCE_THRESHOLD = 0.85;
 
@@ -114,7 +114,7 @@ export default async function handler(req) {
             process.env.GROQ_KEY_2
         ].filter(Boolean).map(k => k.replace(/[\r\n\s]/g, ''));
 
-        const systemPrompt = `You are Lexis Pulse, an intelligent, high-precision background extraction engine.
+        const systemPrompt = `You are Arix Pulse, an intelligent, high-precision background extraction engine.
 Analyze the user's message for explicit tasks, decisions, facts to remember, or replies needed.
 
 CURRENT REFERENCE TIME (CRITICAL GROUNDING):

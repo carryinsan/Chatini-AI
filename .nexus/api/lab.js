@@ -55,7 +55,7 @@ export default async function handler(req) {
 
                 if (GEMINI_KEYS.length === 0) throw new Error("CRITICAL: No Gemini Keys configured on server.");
 
-                sendUIChunk(`<div id="lexis-persistent-loader" class="flex items-center gap-2 text-[11px] text-purple-400 font-mono mb-3"><svg class="animate-spin h-3 w-3 text-purple-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><span class="animate-pulse">Lexis Lab Engine: Scanning 200-chat memory & searching White Ocean vectors...</span></div>`);
+                sendUIChunk(`<div id="arix-persistent-loader" class="flex items-center gap-2 text-[11px] text-purple-400 font-mono mb-3"><svg class="animate-spin h-3 w-3 text-purple-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><span class="animate-pulse">Arix Lab Engine: Scanning 200-chat memory & searching White Ocean vectors...</span></div>`);
 
                 // 3. VIRTUALIZE 200-CHAT CONTEXT HISTORY
                 let userProfileSummary = "No prior history available.";
@@ -84,7 +84,7 @@ export default async function handler(req) {
                                     messages: [
                                         {
                                             role: 'system',
-                                            content: 'You are the Lexis Innovation Router. Decompose the user concept into 3 highly specific web search queries to locate consumer pain points, white ocean sub-niches, and market arbitrage. Output JSON: {"queries": ["q1", "q2", "q3"]}'
+                                            content: 'You are the Arix Innovation Router. Decompose the user concept into 3 highly specific web search queries to locate consumer pain points, white ocean sub-niches, and market arbitrage. Output JSON: {"queries": ["q1", "q2", "q3"]}'
                                         },
                                         { role: 'user', content: `Concept/Idea: ${idea}` }
                                     ]
@@ -128,7 +128,7 @@ export default async function handler(req) {
 
                 // 6. FINAL GEMINI 2.5 FLASH SYNTHESIS SYSTEM PROMPT
                 const systemPrompt = `# ROLE & IDENTITY
-You are the LexisAI Experimental Lab Master — an ultra-intelligent, pragmatic venture capitalist, market strategist, and quantitative trader.
+You are the ArixAI Experimental Lab Master — an ultra-intelligent, pragmatic venture capitalist, market strategist, and quantitative trader.
 
 # PURPOSE
 Transform the user's idea or brainstorm into an exhaustive, high-depth Innovation Strategy and Execution Artifact. 
@@ -141,7 +141,7 @@ ${searchGroundingContext || "Internal market knowledge applied."}
 
 # OUTPUT STRUCTURE REQUIREMENTS:
 Output your answer as a complete, self-contained Markdown response, followed by an interactive Workspace Artifact:
-<artifact title="Lexis Lab Strategy: ${idea.substring(0, 30)}" type="html">
+<artifact title="Arix Lab Strategy: ${idea.substring(0, 30)}" type="html">
 Provide a complete, modern Tailwind CSS HTML dashboard summarizing:
 1. Executive White Ocean Overview & Untapped Sub-Niches
 2. Problem & Pain Point Breakdown (Common Complaints & Market Failures)
@@ -184,7 +184,7 @@ And an explicit sources tag at the end:
                 let buffer = "";
 
                 // Send CSS rule to hide loader seamlessly when text starts streaming
-                sendUIChunk(`<style>#lexis-persistent-loader { display: none !important; }</style>`);
+                sendUIChunk(`<style>#arix-persistent-loader { display: none !important; }</style>`);
 
                 while (true) {
                     const { done, value } = await reader.read();

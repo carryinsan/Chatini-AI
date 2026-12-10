@@ -11,7 +11,7 @@ function sanitizeJSON(str) {
 
 async function fetchBrainMapBlueprint(prompt, keys) {
     let finalError = "";
-    const systemInstruction = `You are LexisAI's Neural Core.
+    const systemInstruction = `You are ArixAI's Neural Core.
 Analyze the chat history and extract facts, projects, preferences, and skills into a 2D knowledge graph structure.
 
 CRITICAL: Output ONLY a valid JSON object. No markdown, no \`\`\`json.
@@ -19,11 +19,11 @@ SCHEMA:
 {
   "nodes": [
     { "id": "python", "label": "Python", "group": "skill" },
-    { "id": "lexis", "label": "Building LexisAI", "group": "project" },
+    { "id": "arix", "label": "Building ArixAI", "group": "project" },
     { "id": "darkmode", "label": "Prefers Dark Mode", "group": "preference" }
   ],
   "links": [
-    { "source": "lexis", "target": "python", "label": "uses" }
+    { "source": "arix", "target": "python", "label": "uses" }
   ]
 }`;
 
