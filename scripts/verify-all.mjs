@@ -355,7 +355,7 @@ if (fs.existsSync(v5ModPath)) {
 
 // 12. V7 Release Metadata, 19 Bug Regressions, 3 Screenshot UI Fixes & 11 V7 Flagship Unit Tests
 const pkgJson = JSON.parse(read('package.json'));
-assert(pkgJson.version === '8.0.0', 'Bug #19: package.json version matches V7 (7.0.0)');
+assert(pkgJson.version === '9.0.0', 'Bug #19: package.json version matches V7 (7.0.0)');
 
 // Bug #1: Consistent privacy enforcement across persistProfile, saveProfileSafe & cloudEnabled
 assert(appHtml.includes("localStorage.removeItem('Arix_user_profile')"), 'Bug #1: Disabling local_persistence deletes stored local profile');
@@ -531,6 +531,89 @@ assert(appHtml.includes('getWorkspaceExport:') && appHtml.includes('markSessionS
   assert(cap2.profile.v8_personal_vault.identity.location === 'Mumbai' && cap2.profile.v8_personal_vault.history.length >= 1, 'V8: Personal memory updates contradictions cleanly with history');
   ArixV8Core.removePersonalVaultItem(cap2.profile, 'identity', 'location');
   assert(cap2.profile.v8_personal_vault.identity.location === '', 'V8: Undo/remove personal memory item clears field cleanly');
+}
+
+
+// ============================================================================
+// ARIXAI ORACLE 9.0 VERIFICATION SUITE (ARIX SEARCH ONLY — ZERO NEW API KEYS)
+// ============================================================================
+{
+  const oracleMod = await import('../lib/oracle-engine.js');
+  assert(oracleMod.RESEARCH_DIMENSIONS_16.length === 16, 'Oracle 9.0: Exactly 16 research dimensions defined');
+
+  // Unified budget system
+  const bQuick = oracleMod.getResearchBudget('quick');
+  const bDeep = oracleMod.getResearchBudget('deep');
+  const bExh = oracleMod.getResearchBudget('exhaustive');
+  assert(bQuick.initialQueries <= 6 && bDeep.maxRounds === 3 && bExh.initialQueries >= 40, 'Oracle 9.0: Unified coherent budget system calibrated per mode');
+
+  // Selective dimension activation (ancient history must NOT force market share / economic / industry)
+  const histClass = oracleMod.classifyResearchTopic('Origins and fall of the Roman Empire in ancient history');
+  assert(histClass.domain === 'historical', 'Oracle 9.0: Classifies ancient history domain accurately');
+  assert(!histClass.activeDimensions.some(d => d.key === 'industry' || d.key === 'economic'), 'Oracle 9.0: Ancient history selectively excludes contemporary industry/economic dimensions');
+  assert(histClass.weights.freshness <= 0.05, 'Oracle 9.0: Freshness weight minimized for historical research');
+
+  // Syntax preservation + Query Critic rejecting cosmetic duplicates
+  const preserved = oracleMod.preserveQuerySyntax('"AI agents" (architecture OR memory) -marketing site:arxiv.org');
+  assert(preserved.includes('"AI agents"') && preserved.includes('-marketing') && preserved.includes('site:arxiv.org'), 'Oracle 9.0: Preserves quotation marks, parens, colons, and minus operators');
+  const techClass = oracleMod.classifyResearchTopic('AI Agents enterprise architecture and security');
+  const criticRes = oracleMod.validateAndCriticQueryBank([
+    { category: 'technical', exact_query: 'AI agents multi-agent orchestration architecture' },
+    { category: 'technical', exact_query: 'AI agents multi-agent orchestration architecture' },
+    { category: 'critical', exact_query: 'AI agents documented failure modes empirical evidence' }
+  ], techClass, 20);
+  assert(criticRes.queries.length === 2 && criticRes.rejected.length === 1, 'Oracle 9.0: Query Critic rejects cosmetic duplicates and assigns unique Q001.. IDs');
+
+  // SSRF protection & URL canonicalization
+  assert(oracleMod.isSafeExternalUrl('https://arxiv.org/abs/2401.00001') === true, 'Oracle 9.0: Allows valid external HTTPS URLs');
+  assert(oracleMod.isSafeExternalUrl('http://169.254.169.254/latest/meta-data') === false, 'Oracle 9.0: Blocks cloud metadata SSRF');
+  assert(oracleMod.isSafeExternalUrl('http://192.168.1.1/admin') === false, 'Oracle 9.0: Blocks RFC1918 private network SSRF');
+  assert(oracleMod.canonicalizeUrl('https://www.Example.com/paper/?utm_source=x&fbclid=1&id=5#top') === 'https://example.com/paper?id=5', 'Oracle 9.0: Strips tracking parameters & canonicalizes URLs');
+
+  // Multi-level deduplication, provenance retention & syndication/source-independence graph
+  const reg = new oracleMod.SourceRegistry('AI Agents', techClass);
+  const s1 = reg.addSearchResult({ url: 'https://arxiv.org/abs/2501.12345', title: 'Empirical Reliability of AI Agents', snippet: 'Benchmark study showing 62% task completion across 400 enterprise workflows.' }, 'Q001', 1);
+  reg.addSearchResult({ url: 'https://arxiv.org/abs/2501.12345?utm_medium=social', title: 'Empirical Reliability of AI Agents', snippet: 'Duplicate tracking URL' }, 'Q002', 2);
+  assert(reg.getAll().length === 1 && s1.discoveredByQueries.length === 2 && s1.source_id === 'S001', 'Oracle 9.0: Deduplicates canonical URLs while retaining all discovery query relationships');
+  s1.fullText = 'Empirical Reliability of AI Agents benchmark study showing 62% task completion across 400 enterprise workflows with detailed failure taxonomy and latency metrics.';
+  s1.extractionStatus = 'full';
+  const s2 = reg.addSearchResult({ url: 'https://news-mirror.example.org/ai-agents-copy', title: 'AI Agents Study Copy', snippet: 'Syndicated copy' }, 'Q003', 2);
+  s2.fullText = 'Empirical Reliability of AI Agents benchmark study showing 62% task completion across 400 enterprise workflows with detailed failure taxonomy and latency metrics.';
+  s2.extractionStatus = 'full';
+  reg.detectSourceDependencies();
+  assert(s2.syndicatedFromId === 'S001' && s2.independentRootId === 'S001', 'Oracle 9.0: Detects syndicated copies and links them to one independent root');
+
+  // Claim status must NOT inflate corroborated from 1 independent root + 1 syndicated copy
+  const claimSingleRoot = {
+    claim_id: 'C001',
+    claim: 'Agents achieve 62% task completion',
+    importance: 'high',
+    evidence: [
+      { source_id: 'S001', passage: '62% task completion', relationship: 'supports' },
+      { source_id: 'S002', passage: '62% task completion', relationship: 'supports' }
+    ],
+    contradicting_evidence: []
+  };
+  assert(oracleMod.evaluateClaimStatus(claimSingleRoot, reg) === 'primary_supported', 'Oracle 9.0: Syndicated copy does not falsely inflate claim to corroborated');
+
+  // Deterministic Audit A catches unregistered citations and NEVER fakes PASSED
+  const badAudit = oracleMod.runDeterministicAudit({ report: 'According to [S999], this is true.', sources: reg.getAll(), claims: [claimSingleRoot] });
+  assert(badAudit.status === 'FAILED' && badAudit.checks.unregisteredCitations.includes('S999'), 'Oracle 9.0: Audit A deterministically fails unregistered citations');
+  const goodAudit = oracleMod.runDeterministicAudit({ report: 'Benchmark testing shows 62% task completion [S001].', sources: reg.getAll(), claims: [claimSingleRoot] });
+  assert(goodAudit.status === 'PASSED' && goodAudit.checks.validCitations === 1, 'Oracle 9.0: Audit A passes verified citations cleanly');
+
+  // Verify .nexus/api/research.js strictly uses Arix Search ONLY (zero third-party search providers)
+  const resSrc = fs.readFileSync('.nexus/api/research.js', 'utf8');
+  assert(resSrc.includes('web-crawler-pink.vercel.app/api/crawler') && resSrc.includes('arix-web-crawler-chi.vercel.app'), 'Oracle 9.0: Uses existing Arix Search & Arix Rust Crawler endpoints');
+  assert(!/api\.tavily\.com|api\.search\.brave\.com|serpapi\.com|api\.openalex\.org|semanticscholar\.org/i.test(resSrc), 'Oracle 9.0: Strictly zero third-party search providers in research.js');
+  assert(resSrc.includes('UNTRUSTED_WEB_DOCUMENT') && resSrc.includes("status: 'NOT_RUN'") && resSrc.includes('GROQ_RESEARCH_MODEL'), 'Oracle 9.0: Includes prompt-injection delimiters, explicit NOT_RUN audit, and Groq synthesis fallback');
+  assert(resSrc.includes("pathParts[1] === 'cancel'") && resSrc.includes("pathParts[1] === 'resume'") && resSrc.includes("sub === 'events'"), 'Oracle 9.0: Exposes job management routes (GET job, events, cancel, resume)');
+
+  // Verify XSS-safe Oracle UI
+  const orcUiSrc = fs.readFileSync('lib/arix-oracle-ui.js', 'utf8');
+  assert(!/\.innerHTML\s*[+]?=/.test(orcUiSrc), 'Oracle 9.0: Live terminal & 4-tab evidence dashboard strictly avoids innerHTML');
+  const appHtml9 = fs.readFileSync('app.html', 'utf8');
+  assert(appHtml9.includes('./lib/arix-oracle-ui.js') && appHtml9.includes('createOracleLiveTerminal'), 'Oracle 9.0: app.html wires XSS-safe Oracle 9.0 live terminal & continuation');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
