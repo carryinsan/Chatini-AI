@@ -8363,7 +8363,10 @@ if (
                                 if (buffer && buffer.trim()) processSseLine(buffer.trim());
                                 break;
                             }
-                            if (stepFinished) break;
+                            if (stepFinished) {
+                                try { reader.cancel().catch(() => {}); } catch (_) {}
+                                break;
+                            }
                         }
 
                         if (stepFinished || stepCheckpointedUrl) {
@@ -11865,6 +11868,10 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('unhandledrejection', (event) => {
         const reason = event?.reason;
         const message = reason?.message || String(reason || '');
+        if (/BodyStreamBuffer was aborted|AbortError/i.test(message)) {
+            try { event.preventDefault(); } catch (_) {}
+            return;
+        }
         console.warn('[ArixAI Failsafe] Unhandled promise rejection:', message);
         // Prevent one rejected auxiliary task from surfacing as a broken page state.
         try { event.preventDefault(); } catch (_) {}

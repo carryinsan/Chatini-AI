@@ -320,11 +320,13 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
   const geminiKeys = rotateKeys(getGeminiKeys(), keyOffset);
   const groqKeys = rotateKeys(getGroqKeys(), keyOffset);
 
-  for (const model of [GEMINI_RESEARCH_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL]) {
+  for (const model of [GEMINI_RESEARCH_MODEL, GEMINI_LITE_MODEL, GEMINI_FALLBACK_MODEL]) {
+    let keyTries = 0;
     for (const key of geminiKeys) {
-      if (remainingMs(deadline) < 2000 || signal?.aborted) break;
+      if (remainingMs(deadline) < 1800 || signal?.aborted || keyTries >= 2) break;
       const kTag = `g:${model}:${key.slice(-8)}`;
       if (isKeyCoolingDown(kTag)) continue;
+      keyTries++;
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
         const genCfg = { temperature, responseMimeType: 'application/json', maxOutputTokens: maxTokens };
@@ -339,10 +341,10 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
             contents: [{ role: 'user', parts: [{ text: user }] }],
             generationConfig: genCfg
           })
-        }, 12000, deadline, signal);
+        }, 9000, deadline, signal);
         if (!res.ok) {
-          if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 400) {
-            markKeyCooldown(kTag, res.status === 429 ? 45_000 : 120_000);
+          if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 400 || res.status === 404) {
+            markKeyCooldown(kTag, res.status === 429 ? 25_000 : 120_000);
           }
           continue;
         }
@@ -355,10 +357,12 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
   }
 
   for (const groqModel of [GROQ_RESEARCH_MODEL, GROQ_FAST_MODEL]) {
+    let keyTries = 0;
     for (const key of groqKeys) {
-      if (remainingMs(deadline) < 1800 || signal?.aborted) break;
+      if (remainingMs(deadline) < 1600 || signal?.aborted || keyTries >= 2) break;
       const kTag = `q:${groqModel}:${key.slice(-8)}`;
       if (isKeyCoolingDown(kTag)) continue;
+      keyTries++;
       try {
         const res = await fetchCoordinated('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
@@ -370,13 +374,13 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
             max_tokens: Math.min(6000, maxTokens),
             messages: [
               { role: 'system', content: system },
-              { role: 'user', content: user.slice(0, 18000) }
+              { role: 'user', content: user.slice(0, 16000) }
             ]
           })
-        }, 12000, deadline, signal);
+        }, 9000, deadline, signal);
         if (!res.ok) {
-          if (res.status === 429 || res.status === 401 || res.status === 403) {
-            markKeyCooldown(kTag, res.status === 429 ? 45_000 : 120_000);
+          if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 404) {
+            markKeyCooldown(kTag, res.status === 429 ? 25_000 : 120_000);
           }
           continue;
         }
@@ -390,77 +394,90 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
   return null;
 }
 
-async function callModelText({ system, user, deadline, signal, temperature = 0.25, maxTokens = 8192, keyOffset = 0 }) {
+async function callModelText({ system, user, deadline, signal, temperature = 0.25, maxTokens = 8192, keyOffset = 0, preferGroq = false, ignoreRateLimitCooldown = false, perAttemptMs = 10500 }) {
   const geminiKeys = rotateKeys(getGeminiKeys(), keyOffset);
   const groqKeys = rotateKeys(getGroqKeys(), keyOffset);
 
-  for (const model of [GEMINI_RESEARCH_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL]) {
-    for (const key of geminiKeys) {
-      if (remainingMs(deadline) < 2200 || signal?.aborted) break;
-      const kTag = `g:${model}:${key.slice(-8)}`;
-      if (isKeyCoolingDown(kTag)) continue;
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-        const genCfg = { temperature, maxOutputTokens: maxTokens };
-        if (/gemini-2\.5/i.test(model)) {
-          genCfg.thinkingConfig = { thinkingBudget: 0 };
-        }
-        const res = await fetchCoordinated(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: system }] },
-            contents: [{ role: 'user', parts: [{ text: user }] }],
-            generationConfig: genCfg
-          })
-        }, 18000, deadline, signal);
-        if (!res.ok) {
-          if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 400) {
-            markKeyCooldown(kTag, res.status === 429 ? 45_000 : 120_000);
+  const tryGemini = async () => {
+    for (const model of [GEMINI_RESEARCH_MODEL, GEMINI_LITE_MODEL, GEMINI_FALLBACK_MODEL]) {
+      let keyTries = 0;
+      for (const key of geminiKeys) {
+        if (remainingMs(deadline) < 2000 || signal?.aborted || keyTries >= 2) break;
+        const kTag = `g:${model}:${key.slice(-8)}`;
+        if (!ignoreRateLimitCooldown && isKeyCoolingDown(kTag)) continue;
+        keyTries++;
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+          const genCfg = { temperature, maxOutputTokens: maxTokens };
+          if (/gemini-2\.5/i.test(model)) {
+            genCfg.thinkingConfig = { thinkingBudget: 0 };
           }
-          continue;
-        }
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
-        if (text && text.trim().length > 80) return text.trim();
-      } catch {}
+          const res = await fetchCoordinated(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: system }] },
+              contents: [{ role: 'user', parts: [{ text: user }] }],
+              generationConfig: genCfg
+            })
+          }, perAttemptMs, deadline, signal);
+          if (!res.ok) {
+            if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 400 || res.status === 404) {
+              markKeyCooldown(kTag, res.status === 429 ? 25_000 : 120_000);
+            }
+            continue;
+          }
+          const data = await res.json();
+          const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+          if (text && text.trim().length > 80) return text.trim();
+        } catch {}
+      }
     }
-  }
+    return null;
+  };
 
-  for (const groqModel of [GROQ_RESEARCH_MODEL, GROQ_FAST_MODEL]) {
-    for (const key of groqKeys) {
-      if (remainingMs(deadline) < 1800 || signal?.aborted) break;
-      const kTag = `q:${groqModel}:${key.slice(-8)}`;
-      if (isKeyCoolingDown(kTag)) continue;
-      try {
-        // Bound payload for Groq TPM limits while preserving the full user prompt at the top
-        const boundedUser = user.length > 22000 ? user.slice(0, 22000) : user;
-        const res = await fetchCoordinated('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({
-            model: groqModel,
-            temperature,
-            max_tokens: Math.min(groqModel === GROQ_FAST_MODEL ? 4096 : 6144, maxTokens),
-            messages: [
-              { role: 'system', content: system },
-              { role: 'user', content: boundedUser }
-            ]
-          })
-        }, 16000, deadline, signal);
-        if (!res.ok) {
-          if (res.status === 429 || res.status === 401 || res.status === 403) {
-            markKeyCooldown(kTag, res.status === 429 ? 45_000 : 120_000);
+  const tryGroq = async () => {
+    for (const groqModel of [GROQ_RESEARCH_MODEL, GROQ_FAST_MODEL]) {
+      let keyTries = 0;
+      for (const key of groqKeys) {
+        if (remainingMs(deadline) < 1800 || signal?.aborted || keyTries >= 2) break;
+        const kTag = `q:${groqModel}:${key.slice(-8)}`;
+        if (!ignoreRateLimitCooldown && isKeyCoolingDown(kTag)) continue;
+        keyTries++;
+        try {
+          const boundedUser = user.length > 18000 ? user.slice(0, 18000) : user;
+          const res = await fetchCoordinated('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+            body: JSON.stringify({
+              model: groqModel,
+              temperature,
+              max_tokens: Math.min(groqModel === GROQ_FAST_MODEL ? 4096 : 6144, maxTokens),
+              messages: [
+                { role: 'system', content: system },
+                { role: 'user', content: boundedUser }
+              ]
+            })
+          }, perAttemptMs, deadline, signal);
+          if (!res.ok) {
+            if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 404) {
+              markKeyCooldown(kTag, res.status === 429 ? 25_000 : 120_000);
+            }
+            continue;
           }
-          continue;
-        }
-        const data = await res.json();
-        const text = data?.choices?.[0]?.message?.content || '';
-        if (text && text.trim().length > 80) return text.trim();
-      } catch {}
+          const data = await res.json();
+          const text = data?.choices?.[0]?.message?.content || '';
+          if (text && text.trim().length > 80) return text.trim();
+        } catch {}
+      }
     }
+    return null;
+  };
+
+  if (preferGroq && groqKeys.length > 0) {
+    return (await tryGroq()) || (await tryGemini());
   }
-  return null;
+  return (await tryGemini()) || (await tryGroq());
 }
 
 // ============================================================================
@@ -1448,7 +1465,7 @@ async function planMultiWriterSections({ fullOriginalPrompt, coreSearchTopic, pl
     return { sections: buildDeterministicBlueprint(), mode: 'deterministic_blueprint' };
   }
 
-  const archDeadline = Math.min(deadline - 6000, Date.now() + 7000);
+  const archDeadline = Math.min(deadline - 20_000, Date.now() + 4500);
   const system = `You are the Lead Report Architect for a 4-Writer Parallel Research Team.
 Your job is to create a STRICT MECE (Mutually Exclusive, Collectively Exhaustive) 4-part partition of the user's prompt so 4 parallel Specialist Writer AIs each write a COMPLETELY DIFFERENT part of the final report — with ZERO overlap and ZERO missed user question, detail, or constraint!
 
@@ -1612,7 +1629,11 @@ async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classi
     roles: []
   };
 
-  if (remainingMs(deadline) >= 9000 && !signal?.aborted) {
+  const writersDeadline = Math.min(deadline - 10_500, Date.now() + 24_000);
+  const geminiKeyCount = getGeminiKeys().length;
+  const groqKeyCount = getGroqKeys().length;
+
+  if (remainingMs(writersDeadline) >= 5500 && !signal?.aborted) {
     const blueprint = await planMultiWriterSections({
       fullOriginalPrompt,
       coreSearchTopic,
@@ -1641,7 +1662,8 @@ async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classi
     const otherHeadingsList = sectionsPlan.map((s, i) => `${i + 1}. ## ${s.heading} (${s.writer_role})`).join('\n');
 
     const writeSection = async (sec, idx) => {
-      if (remainingMs(deadline) < 2500 || signal?.aborted) return null;
+      if (idx > 0) await sleepMs(idx * 120);
+      if (remainingMs(writersDeadline) < 2500 || signal?.aborted) return null;
 
       const secTokens = new Set(`${sec.heading} ${sec.prompt_deliverables} ${sec.writing_instructions}`.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length > 3));
       const rankedExcerpts = [...excerptCandidates]
@@ -1679,7 +1701,7 @@ STRICT RULES — NEVER VIOLATE:
 
       const writerUser = `=== USER'S EXACT ORIGINAL PROMPT (FULL CONTEXT) ===
 """
-${fullOriginalPrompt.slice(0, 9000)}
+${fullOriginalPrompt.slice(0, 4800)}
 """
 
 === YOUR EXCLUSIVE PART (${sec.section_id} — ${sec.writer_role}) ===
@@ -1692,37 +1714,42 @@ WRITING INSTRUCTIONS: ${sec.writing_instructions}
 ${otherWritersExclusion}${sec.forbidden_topics ? `\nAdditional exclusions: ${sec.forbidden_topics}` : ''}
 
 VERIFIED CLAIMS (${claims.length}):
-${claimsBlock.slice(0, 7000) || 'Synthesize directly from the verified source excerpts below and the user-provided facts in the prompt.'}
+${claimsBlock.slice(0, 3200) || 'Synthesize directly from the verified source excerpts below and the user-provided facts in the prompt.'}
 
 MOST RELEVANT SOURCE EXCERPTS FOR YOUR SECTION:
-${rankedExcerpts || topExcerpts.slice(0, 6000)}
+${rankedExcerpts.slice(0, 4200) || topExcerpts.slice(0, 3600)}
 
 UNRESOLVED EVIDENCE GAPS (flag honestly if relevant to your section):
-${gaps.slice(0, 6).map(g => `- ${g.description}`).join('\n') || 'None recorded.'}
+${gaps.slice(0, 4).map(g => `- ${g.description}`).join('\n') || 'None recorded.'}
 
 SOURCE REGISTRY (valid IDs only):
-${sourceList.slice(0, 5000)}`;
+${sourceList.slice(0, 2200)}`;
 
+      const preferGroqForWriter = groqKeyCount > 0 && (geminiKeyCount === 0 || (geminiKeyCount <= 2 && idx >= 2));
       let sectionText = await callModelText({
         system: writerSystem,
         user: writerUser,
-        deadline,
+        deadline: writersDeadline,
         signal,
         temperature: 0.22,
-        maxTokens: 3200,
-        keyOffset: idx
+        maxTokens: 2400,
+        keyOffset: idx,
+        preferGroq: preferGroqForWriter,
+        perAttemptMs: 9500
       });
 
-      if (!sectionText && remainingMs(deadline) > 4500 && !signal?.aborted) {
-        const compactWriterUser = `USER PROMPT:\n${fullOriginalPrompt.slice(0, 5500)}\n\nWRITE ONLY SECTION: ## ${sec.heading}\nGOAL: ${sec.prompt_deliverables}\nDirectly answer the user's prompt using the sources below (do NOT just summarize sources). Cite [S###].\n\nSOURCES:\n${rankedExcerpts.slice(0, 4500)}`;
+      if (!sectionText && remainingMs(writersDeadline) > 3500 && !signal?.aborted) {
+        const compactWriterUser = `USER PROMPT:\n${fullOriginalPrompt.slice(0, 3200)}\n\nWRITE ONLY SECTION: ## ${sec.heading}\nGOAL: ${sec.prompt_deliverables}\nDirectly answer the user's prompt using the sources below (do NOT just summarize sources). Cite [S###].\n\nSOURCES:\n${rankedExcerpts.slice(0, 2800)}`;
         sectionText = await callModelText({
           system: writerSystem,
           user: compactWriterUser,
-          deadline,
+          deadline: writersDeadline,
           signal,
           temperature: 0.2,
-          maxTokens: 2400,
-          keyOffset: idx + 2
+          maxTokens: 2000,
+          keyOffset: idx + 2,
+          preferGroq: !preferGroqForWriter && groqKeyCount > 0,
+          perAttemptMs: 7500
         });
       }
 
@@ -1742,7 +1769,7 @@ ${sourceList.slice(0, 5000)}`;
           fullOriginalPrompt,
           claimsBlock,
           sourceList,
-          deadline,
+          deadline: Math.min(deadline, Date.now() + 6000),
           signal
         });
         writerTeamMeta.editorVerified = integrated.editorVerified;
@@ -1832,6 +1859,29 @@ RETRIEVED SOURCES:
 ${topSources.slice(0, 10).map(s => `[${s.source_id}] ${s.title} (${s.domain}): ${(s.snippet || '').slice(0, 220)}`).join('\n')}`;
     report = await callModelText({ system: 'You are ArixAI Research Report Writer. Answer the user prompt directly, thoroughly, and accurately using the provided data and sources.', user: userTier3, deadline: emergencyDeadline, signal, temperature: 0.2, maxTokens: 3200 });
     if (report) return { report, writerTeam: { ...writerTeamMeta, succeededWriters: 1, fallbackSingleWriter: true } };
+  }
+
+  // Tier 4: Cross-Provider Cooldown-Bypass Emergency Synthesis (never fail silently due to earlier 429 cooldowns)
+  if (!signal?.aborted && remainingMs(deadline) >= 2200) {
+    const emergencyUser = `Answer the user's prompt directly, thoroughly, and structurally using the retrieved sources [S###] below. Organize into clear ## sections covering every angle of the prompt.
+
+USER PROMPT:
+${String(rawUserPrompt || coreSearchTopic).slice(0, 4500)}
+
+TOP VERIFIED SOURCES:
+${topSources.slice(0, 14).map(s => `[${s.source_id}] ${s.title} (${s.domain}): ${(s.snippet || '').slice(0, 180)}`).join('\n')}`;
+    report = await callModelText({
+      system: 'You are ArixAI Research Report Writer. Write a clear, comprehensive, well-structured Markdown report that directly answers the user prompt using the cited [S###] sources.',
+      user: emergencyUser,
+      deadline,
+      signal,
+      temperature: 0.2,
+      maxTokens: 2800,
+      preferGroq: groqKeyCount > 0,
+      ignoreRateLimitCooldown: true,
+      perAttemptMs: 6500
+    });
+    if (report) return { report, writerTeam: { ...writerTeamMeta, succeededWriters: 1, fallbackEmergencyBypass: true } };
   }
 
   // Deterministic zero-hallucination fallback (only if every LLM provider/key is completely unreachable)
@@ -2717,7 +2767,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
 
   // Stage 9: Multi-Writer Parallel Report Synthesis (STRICTLY CLAMPED INSIDE HARD_STEP_DEADLINE — NEVER HITS VERCEL 60s KILL!)
   const synthesisDeadline = HARD_STEP_DEADLINE;
-  const reportOnlyDeadline = Math.max(Date.now() + 8_000, HARD_STEP_DEADLINE - 5_500);
+  const reportOnlyDeadline = Math.max(Date.now() + 12_000, HARD_STEP_DEADLINE - 4_000);
   logEvent(PIPELINE_STAGES_10[8], 'Writing your research report', `Coordinating 4 parallel AI writers to answer every part of your prompt directly from ${claims.length} verified findings and ${fullDiscoveryPool.length} clean sources...`, 'running');
   const synthResult = await synthesizeVerifiedReport({
     rawUserPrompt: job.originalQuery,
