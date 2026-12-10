@@ -2396,7 +2396,8 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       jobId: job.jobId,
       stage: 'discovery',
       stepCount,
-      nextStepUrl: `/api/research/${job.jobId}/step`,
+      nextStepUrl: '/api/research',
+      stepAction: 'step',
       clientCheckpoint: buildCompactClientCheckpoint(job.checkpoint, false),
       uniqueSources: registry.getAll().length,
       remainingPendingQueries
@@ -2442,7 +2443,8 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       jobId: job.jobId,
       stage: 'extract',
       stepCount,
-      nextStepUrl: `/api/research/${job.jobId}/step`,
+      nextStepUrl: '/api/research',
+      stepAction: 'step',
       clientCheckpoint: buildCompactClientCheckpoint(job.checkpoint, false),
       uniqueSources: registry.getAll().length
     });
@@ -2705,7 +2707,8 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       jobId: job.jobId,
       stage: 'synthesize',
       stepCount,
-      nextStepUrl: `/api/research/${job.jobId}/step`,
+      nextStepUrl: '/api/research',
+      stepAction: 'step',
       clientCheckpoint: buildCompactClientCheckpoint(job.checkpoint, true),
       uniqueSources: fullDiscoveryPool.length
     });
@@ -2921,6 +2924,22 @@ export default async function handler(req) {
     body = {};
   }
 
+  // Single-segment Vercel-safe cancel: POST /api/research { action: 'cancel', jobId }
+  if (String(body.action || '').toLowerCase() === 'cancel' && body.jobId) {
+    const cancelJobId = String(body.jobId).trim();
+    const ctrl = ACTIVE_CONTROLLERS.get(cancelJobId);
+    if (ctrl) ctrl.abort();
+    const cJob = await loadJobCheckpoint(cancelJobId);
+    if (cJob) {
+      cJob.status = 'cancelled';
+      await saveJobCheckpoint(cJob);
+    }
+    return new Response(JSON.stringify({ ok: true, jobId: cancelJobId, status: 'cancelled' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
   let previousDossier = body.previousDossier || null;
   let continuationAction = String(body.continuationAction || '').trim();
   let continuationInstruction = String(body.continuationInstruction || '').trim();
@@ -2928,15 +2947,25 @@ export default async function handler(req) {
   let resumeCheckpoint = null;
   let existingJob = null;
 
-  // Handle POST /api/research/:jobId/step (true durable cursor continuation) or /resume
-  if (pathParts.length === 2 && (pathParts[1] === 'step' || pathParts[1] === 'resume')) {
-    const prevJob = await loadJobCheckpoint(pathParts[0]);
+  // Handle BOTH single-segment POST /api/research { action: 'step', jobId, clientCheckpoint } (zero-404 on Vercel!)
+  // AND legacy POST /api/research/:jobId/step or /resume
+  const isBodyStep = String(body.action || '').toLowerCase() === 'step' || Boolean(body.clientCheckpoint && typeof body.clientCheckpoint === 'object');
+  const isPathStep = pathParts.length === 2 && (pathParts[1] === 'step' || pathParts[1] === 'resume');
+  if (isBodyStep || isPathStep) {
+    const stepTargetJobId = isPathStep ? pathParts[0] : String(body.jobId || '').trim();
+    const isStepMode = isBodyStep || (isPathStep && pathParts[1] === 'step');
+    const prevJob = stepTargetJobId ? await loadJobCheckpoint(stepTargetJobId) : null;
     if (prevJob) {
-      if (pathParts[1] === 'step' && prevJob.checkpoint) {
+      if (isStepMode && prevJob.checkpoint) {
         existingJob = prevJob;
         resumeCheckpoint = prevJob.checkpoint;
-        originalQuery = prevJob.originalQuery || prevJob.query;
-        body.mode = prevJob.mode;
+        originalQuery = originalQuery || prevJob.originalQuery || prevJob.query;
+        body.mode = body.mode || prevJob.mode;
+      } else if (isStepMode && body.clientCheckpoint && typeof body.clientCheckpoint === 'object') {
+        existingJob = prevJob;
+        resumeCheckpoint = body.clientCheckpoint;
+        originalQuery = originalQuery || prevJob.originalQuery || prevJob.query || String(body.clientCheckpoint.coreSearchTopic || '').trim();
+        body.mode = body.mode || prevJob.mode;
       } else if (prevJob.dossier) {
         previousDossier = prevJob.dossier;
         continuationAction = continuationAction || 'investigate_gaps';
@@ -2944,7 +2973,7 @@ export default async function handler(req) {
         originalQuery = originalQuery || prevJob.originalQuery || prevJob.query;
         body.mode = body.mode || prevJob.mode;
       }
-    } else if (pathParts[1] === 'step' && body.clientCheckpoint && typeof body.clientCheckpoint === 'object') {
+    } else if (isStepMode && body.clientCheckpoint && typeof body.clientCheckpoint === 'object') {
       // Stateless Vercel cold-start fallback: hydrate exact cursor from clientCheckpoint even without Redis!
       resumeCheckpoint = body.clientCheckpoint;
       originalQuery = originalQuery || String(body.clientCheckpoint.coreSearchTopic || '').trim();

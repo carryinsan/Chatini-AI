@@ -8268,6 +8268,7 @@ if (
                 }
                 let stepCheckpointedUrl = null;
                 let stepClientCheckpoint = null;
+                let stepJobId = null;
                 let stepFinished = false;
                 let stepSucceeded = false;
                 let lastStepErr = null;
@@ -8285,7 +8286,10 @@ if (
                             body: JSON.stringify(nextBody)
                         });
                         const hdrJobId = res.headers.get('X-Oracle-Job-Id');
-                        if (hdrJobId && oracleTerm) oracleTerm.setJobId(hdrJobId);
+                        if (hdrJobId) {
+                            stepJobId = hdrJobId;
+                            if (oracleTerm) oracleTerm.setJobId(hdrJobId);
+                        }
 
                         // If payload was ever too large (413), trim fullText from clientCheckpoint and retry cleanly
                         if (res.status === 413 && nextBody?.clientCheckpoint?.sources) {
@@ -8313,7 +8317,10 @@ if (
                             if (!dataStr) return;
                             try {
                                 const data = JSON.parse(dataStr);
-                                if (data.jobId && oracleTerm) oracleTerm.setJobId(data.jobId);
+                                if (data.jobId) {
+                                    stepJobId = data.jobId;
+                                    if (oracleTerm) oracleTerm.setJobId(data.jobId);
+                                }
                                 if (data.log) {
                                     if (oracleTerm) oracleTerm.appendLog(data.log, data.status || 'info', data.phaseLabel || '');
                                     els.canvas.scrollTop = els.canvas.scrollHeight;
@@ -8381,8 +8388,11 @@ if (
                     throw lastStepErr || new Error('Research step failed after retries');
                 }
                 if (stepFinished || !stepCheckpointedUrl) break;
-                nextUrl = stepCheckpointedUrl;
+                // Always POST to single-segment '/api/research' (never multi-segment /:jobId/step which 404s on Vercel!)
+                nextUrl = '/api/research';
                 nextBody = {
+                    action: 'step',
+                    jobId: stepJobId || undefined,
                     mode: oracleMode,
                     originalQuery: originalTopic,
                     query: originalTopic,
