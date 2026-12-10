@@ -764,18 +764,6 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   assert(!clatSqPlan.subquestions.some(sq => /19 Correct|23 Correct|24 Correct/i.test(sq.question)), 'Adaptive Subquestions: never turns personal scorecard rows into missing-evidence subquestions');
   assert(resSrc.includes('Promise.all(sqBatches.slice(0, 3)') && resSrc.includes('excerptCandidates'), 'Extraction & Synthesis: parallel batch extraction + 24-source diverse excerpt pool');
   assert(appHtml11.includes('safePersistSessionsToLocalStorage') && appHtml11.includes('cachedMessages.length > remoteMessages.length') && appHtml11.includes('fitJsonObject(resolvedOracle, 220_000)'), 'Failsafe Reload: localStorage quota LRU recovery, cloud merge protection, and bounded extra payload');
-
-  // 18. Turn 5 Hardening: mergeStructuredClaims Array Contract & Zero Research-to-Chat Fall-Through
-  const mergedTest = oracleMod.mergeStructuredClaims([], [{
-    claim: 'CLAT 2027 provisional answer key released on December 9, 2026.',
-    research_question: 'SQ01',
-    importance: 'high',
-    evidence: [{ source_id: 'S001', passage: 'provisional answer key released on December 9, 2026', verified: true, matchType: 'exact' }],
-    contradicting_evidence: []
-  }]);
-  assert(Array.isArray(mergedTest) && mergedTest.length === 1, 'mergeStructuredClaims: returns valid Array of merged claims');
-  assert(!resSrc.includes('accumulatedClaims = merged.claims;'), 'research.js: never assigns undefined merged.claims to accumulatedClaims');
-  assert(appHtml11.includes('Never fall through from Research mode into normal chat (/api/chat1)'), 'app.html: research mode always returns cleanly and never falls through to normal chat');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

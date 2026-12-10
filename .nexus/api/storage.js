@@ -799,7 +799,7 @@ async function handleSync(req, uid, body) {
         });
     } catch (rpcErr) {
         console.error('[ArixAI storage] Principal arix_storage_sync RPC failed:', rpcErr?.message || rpcErr);
-        return fail(req, 'Cloud synchronization write failed. Local changes were preserved for retry.', 502, 'SYNC_RPC_FAILED');
+        return fail(req, 502, 'SYNC_RPC_FAILED', 'Cloud synchronization write failed. Local changes were preserved for retry.');
     }
 
     // 1. Process explicit user-owned deletes (strictly scoped by authenticated user_id)

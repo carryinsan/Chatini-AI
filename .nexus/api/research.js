@@ -783,8 +783,8 @@ ${String(originalQuery || coreSearchTopic).slice(0, 1400)}
 """
 CORE SEARCH TOPIC: "${coreSearchTopic}"
 DETECTED INTENT: ${intentProfile.intentLabel} (${intentProfile.intentType})
-${intentProfile.directQuestions.length ? `EXPLICIT USER QUESTIONS:\n${intentProfile.directQuestions.map(q => `- ${q}`).join('\n')}` : ''}
-${intentProfile.comparedEntities.length ? `COMPARED ENTITIES: ${intentProfile.comparedEntities.join(' vs ')}` : ''}
+${(intentProfile?.directQuestions || []).length ? `EXPLICIT USER QUESTIONS:\n${intentProfile.directQuestions.map(q => `- ${q}`).join('\n')}` : ''}
+${(intentProfile?.comparedEntities || []).length ? `COMPARED ENTITIES: ${intentProfile.comparedEntities.join(' vs ')}` : ''}
 ${continuationInstruction ? `CONTINUATION FOCUS: "${continuationInstruction}"` : ''}
 DOMAIN: ${classification.domain} | TIMEFRAME: ${classification.timeframe}
 TARGET SUBQUESTIONS:
@@ -927,7 +927,9 @@ Generate ${Math.min(18, Math.max(8, Math.floor(budget.initialQueries * 0.5)))} h
 // EVIDENCE INTELLIGENCE 4.0 — SUBQUESTION-SPECIFIC RETRIEVAL + ATOMIC CLAIMS
 // ============================================================================
 async function extractStructuredClaimsBatched({ query, coreSearchTopic, subquestions, sources, registry, budget, deadline, signal }) {
-  const readableSources = sources.filter(s =>
+  const safeSources = Array.isArray(sources) ? sources : [];
+  const safeSubquestions = Array.isArray(subquestions) ? subquestions : [];
+  const readableSources = safeSources.filter(s =>
     (s.extractionStatus === 'full' || s.extractionStatus === 'partial' || s.extractionStatus === 'snippet_only' || (s.snippet && s.snippet.length >= 60)) &&
     (s.fullText || s.snippet)
   );
@@ -950,19 +952,19 @@ async function extractStructuredClaimsBatched({ query, coreSearchTopic, subquest
       const stored = await loadDocumentFromStore(s.documentStoreKey);
       if (stored) {
         s.fullText = stored.fullText;
-        s.chunks = stored.chunks;
+        s.chunks = Array.isArray(stored.chunks) ? stored.chunks : [];
       }
     }
   }
 
   // Subquestion-specific hybrid chunk retrieval (Oracle 11.0 — avoids diluting focus across 20 subquestions!)
-  const chunksBySq = retrieveChunksPerSubquestion(readableSources, subquestions, 5);
+  const chunksBySq = retrieveChunksPerSubquestion(readableSources, safeSubquestions, 5);
 
   // Group subquestions into compact batches of 3-4 so each LLM call has crisp, focused evidence
   const sqBatches = [];
   const batchSize = 3;
-  for (let i = 0; i < subquestions.length; i += batchSize) {
-    const sqSlice = subquestions.slice(i, i + batchSize);
+  for (let i = 0; i < safeSubquestions.length; i += batchSize) {
+    const sqSlice = safeSubquestions.slice(i, i + batchSize);
     const batchChunks = [];
     const seenChunkKeys = new Set();
     for (const sq of sqSlice) {
@@ -988,7 +990,7 @@ async function extractStructuredClaimsBatched({ query, coreSearchTopic, subquest
       section: 'Excerpt',
       text: (s.fullText || s.snippet || '').slice(0, 1200)
     }));
-    sqBatches.push({ subquestions: subquestions.slice(0, 6), chunks: fallbackChunks });
+    sqBatches.push({ subquestions: safeSubquestions.slice(0, 6), chunks: fallbackChunks });
   }
 
   let accumulatedClaims = [];
@@ -996,7 +998,7 @@ async function extractStructuredClaimsBatched({ query, coreSearchTopic, subquest
   const discoveredEntities = new Set();
   let passagesVerified = 0;
   let passagesRejected = 0;
-  const validSqIds = new Set(subquestions.map(sq => sq.id));
+  const validSqIds = new Set(safeSubquestions.map(sq => sq.id));
 
   const runBatch = async (batch) => {
     if (remainingMs(deadline) < 1800 || signal?.aborted) return null;
@@ -1122,12 +1124,14 @@ Return JSON:
     }
 
     const merged = mergeStructuredClaims(accumulatedClaims, verifiedBatchClaims, registry);
-    accumulatedClaims = Array.isArray(merged) ? merged : (Array.isArray(merged?.claims) ? merged.claims : accumulatedClaims);
+    accumulatedClaims = Array.isArray(merged)
+      ? merged
+      : (Array.isArray(merged?.claims) ? merged.claims : accumulatedClaims);
     totalNewPassagesAdded += Number(merged?.newPassagesAdded || 0);
   }
 
   return {
-    claims: accumulatedClaims,
+    claims: Array.isArray(accumulatedClaims) ? accumulatedClaims : [],
     discoveredEntities: Array.from(discoveredEntities).slice(0, 14),
     passagesVerified,
     passagesRejected,
@@ -1139,16 +1143,19 @@ Return JSON:
 // REPORT SYNTHESIS ENGINE 4.0 (ADAPTIVE USER-QUERY-FIRST + PROTECTED BUDGET)
 // ============================================================================
 async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classification, plan, sources, claims, coverageMatrix, gaps, deadline, signal }) {
-  const topSources = sources.slice(0, 60);
-  const claimsBlock = claims.map(c => {
+  const safeSources = Array.isArray(sources) ? sources : [];
+  const safeClaims = Array.isArray(claims) ? claims : [];
+  const safeGaps = Array.isArray(gaps) ? gaps : [];
+  const topSources = safeSources.slice(0, 60);
+  const claimsBlock = safeClaims.map(c => {
     const qParts = Object.entries(c.qualifiers || {}).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join(', ');
     const sup = (c.evidence || []).map(e =>
-      `[${e.source_id}] (${e.relationship}, ${e.matchType || 'verified'}${e.isVerifiedQuote ? ', EXACT_QUOTE' : ', PARAPHRASE_ONLY'}): "${e.passage.slice(0, 220)}"`
+      `[${e.source_id}] (${e.relationship}, ${e.matchType || 'verified'}${e.isVerifiedQuote ? ', EXACT_QUOTE' : ', PARAPHRASE_ONLY'}): "${String(e?.passage || '').slice(0, 220)}"`
     ).join(' | ');
     const con = (c.contradicting_evidence || []).map(e =>
-      `[${e.source_id}] (contradicts, ${e.matchType || 'verified'}): "${e.passage.slice(0, 200)}"`
+      `[${e.source_id}] (contradicts, ${e.matchType || 'verified'}): "${String(e?.passage || '').slice(0, 200)}"`
     ).join(' | ');
-    return `- ${c.claim_id} [${c.status.toUpperCase()} | ${c.importance} | ${c.research_question}${qParts ? ` | ${qParts}` : ''}]: ${c.claim}\n  Support: ${sup || 'None'}${con ? `\n  Contradictions: ${con}` : ''}`;
+    return `- ${c.claim_id} [${String(c.status || 'unresolved').toUpperCase()} | ${c.importance || 'medium'} | ${c.research_question || 'SQ01'}${qParts ? ` | ${qParts}` : ''}]: ${c.claim}\n  Support: ${sup || 'None'}${con ? `\n  Contradictions: ${con}` : ''}`;
   }).join('\n');
 
   const covBlock = (coverageMatrix || []).map(r =>
@@ -1201,8 +1208,8 @@ ${String(rawUserPrompt || coreSearchTopic).slice(0, 8000)}
 CORE TOPIC: "${coreSearchTopic}"
 RESEARCH APPROACH: ${intentProfile.intentLabel}
 ADAPTIVE GUIDANCE: ${intentProfile.reportBlueprintHint}
-${intentProfile.directQuestions.length ? `EXPLICIT QUESTIONS TO ANSWER:\n${intentProfile.directQuestions.map(q => `- ${q}`).join('\n')}` : ''}
-${intentProfile.comparedEntities.length ? `ENTITIES TO COMPARE: ${intentProfile.comparedEntities.join(' vs ')}` : ''}
+${(intentProfile?.directQuestions || []).length ? `EXPLICIT QUESTIONS TO ANSWER:\n${intentProfile.directQuestions.map(q => `- ${q}`).join('\n')}` : ''}
+${(intentProfile?.comparedEntities || []).length ? `ENTITIES TO COMPARE: ${intentProfile.comparedEntities.join(' vs ')}` : ''}
 ${adaptiveOutline ? `SUGGESTED ORGANIC OUTLINE (adapt freely as evidence dictates):\n${adaptiveOutline}` : ''}
 DOMAIN: ${classification.domain} | SCOPE: ${plan.scope}
 
@@ -1238,8 +1245,8 @@ ${sourceList}`;
   if (conflicts) {
     sections.push(`## Disagreements & Counter-Evidence\n\n${conflicts}`);
   }
-  if (gaps.length) {
-    sections.push(`## Open Questions & Evidence Gaps\n\n${gaps.map(g => `- ${g.description}`).join('\n')}`);
+  if (safeGaps.length) {
+    sections.push(`## Open Questions & Evidence Gaps\n\n${safeGaps.map(g => `- ${g.description}`).join('\n')}`);
   }
   return sections.join('\n\n');
 }
@@ -1378,9 +1385,9 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
         const stored = await loadDocumentFromStore(s.documentStoreKey);
         if (stored) {
           s.fullText = stored.fullText;
-          s.chunks = stored.chunks;
-          s.fullTextCharLength = stored.charLength;
-          s.chunkCount = stored.chunks.length;
+          s.chunks = Array.isArray(stored.chunks) ? stored.chunks : [];
+          s.fullTextCharLength = stored.charLength || String(stored.fullText || '').length;
+          s.chunkCount = s.chunks.length;
         }
       }
     }
@@ -1394,7 +1401,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     logEvent(
       PIPELINE_STAGES_10[0],
       'Understanding your topic',
-      `Starting ${budget.mode} research on "${coreSearchTopic}" across ${classification.activeDimensions.length} research lenses.`,
+      `Starting ${budget.mode} research on "${coreSearchTopic}" across ${(classification?.activeDimensions || []).length} research lenses.`,
       'done',
       { mode: budget.mode, domain: classification.domain, coreSearchTopic, activeLenses: classification.activeDimensions.map(d => d.key) }
     );
@@ -1680,14 +1687,15 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       signal
     });
 
-    totalPassagesVerified += extracted.passagesVerified || 0;
-    totalPassagesRejected += extracted.passagesRejected || 0;
-    for (const ent of (extracted.discoveredEntities || [])) allDiscoveredEntities.add(ent);
+    totalPassagesVerified += Number(extracted?.passagesVerified || 0);
+    totalPassagesRejected += Number(extracted?.passagesRejected || 0);
+    for (const ent of (Array.isArray(extracted?.discoveredEntities) ? extracted.discoveredEntities : [])) allDiscoveredEntities.add(ent);
 
-    let newPassagesAdded = extracted.newPassagesAdded || 0;
-    if (extracted.claims.length) {
-      const merged = mergeStructuredClaims(claims, extracted.claims, registry);
-      claims = Array.isArray(merged) ? merged : (merged.claims || claims);
+    let newPassagesAdded = Number(extracted?.newPassagesAdded || 0);
+    const extractedClaims = Array.isArray(extracted?.claims) ? extracted.claims : [];
+    if (extractedClaims.length) {
+      const merged = mergeStructuredClaims(claims, extractedClaims, registry);
+      claims = Array.isArray(merged) ? merged : (Array.isArray(merged?.claims) ? merged.claims : claims);
       newPassagesAdded = Math.max(newPassagesAdded, Number(merged?.newPassagesAdded || 0));
     }
     const newClaimsAdded = Math.max(0, claims.length - beforeClaimCount);
@@ -1714,6 +1722,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       duplicateRatio: rounds.length ? (rounds[rounds.length - 1].duplicateRatio || 0) : 0,
       remainingMs: remainingMs(workCutoff),
       newClaimsAdded: round === 1 ? Math.max(1, newClaimsAdded) : newClaimsAdded,
+      newEvidencePassages: round === 1 ? Math.max(1, newPassagesAdded) : newPassagesAdded,
       newPassagesAdded: round === 1 ? Math.max(1, newPassagesAdded) : newPassagesAdded
     });
 
@@ -1748,7 +1757,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     const validatedFollowUps = validateAndCriticQueryBank(followUpCandidates, classification, 8, {
       subquestions: plan.subquestions,
       enforceQuotas: false
-    }).queries;
+    })?.queries || [];
     if (!validatedFollowUps.length) {
       stoppedReason = 'no_new_followup_queries';
       break;
