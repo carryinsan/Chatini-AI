@@ -283,9 +283,15 @@ async function parallelMap(items, worker, concurrency = 6, signal = null) {
 // ============================================================================
 // LLM CALLERS — GEMINI PRIMARY + GROQ FALLBACK
 // ============================================================================
-async function callModelJson({ system, user, deadline, signal, temperature = 0.15, maxTokens = 6144 }) {
-  const geminiKeys = getGeminiKeys();
-  const groqKeys = getGroqKeys();
+function rotateKeys(keys, offset = 0) {
+  if (!Array.isArray(keys) || keys.length <= 1 || !offset) return keys || [];
+  const shift = ((offset % keys.length) + keys.length) % keys.length;
+  return keys.slice(shift).concat(keys.slice(0, shift));
+}
+
+async function callModelJson({ system, user, deadline, signal, temperature = 0.15, maxTokens = 6144, keyOffset = 0 }) {
+  const geminiKeys = rotateKeys(getGeminiKeys(), keyOffset);
+  const groqKeys = rotateKeys(getGroqKeys(), keyOffset);
 
   for (const model of [GEMINI_RESEARCH_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL]) {
     for (const key of geminiKeys) {
@@ -343,9 +349,9 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
   return null;
 }
 
-async function callModelText({ system, user, deadline, signal, temperature = 0.25, maxTokens = 8192 }) {
-  const geminiKeys = getGeminiKeys();
-  const groqKeys = getGroqKeys();
+async function callModelText({ system, user, deadline, signal, temperature = 0.25, maxTokens = 8192, keyOffset = 0 }) {
+  const geminiKeys = rotateKeys(getGeminiKeys(), keyOffset);
+  const groqKeys = rotateKeys(getGroqKeys(), keyOffset);
 
   for (const model of [GEMINI_RESEARCH_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL]) {
     for (const key of geminiKeys) {
@@ -716,24 +722,28 @@ async function crawlDocumentsBatch(sources, deadline, signal, concurrency = 5) {
 // ============================================================================
 // QUERY INTELLIGENCE 4.0 — PLANNER + INDEPENDENT SEMANTIC QUERY REVIEWER
 // ============================================================================
-async function reviewQueryBankWithLLM({ coreSearchTopic, subquestions, queryBank, deadline, signal }) {
-  if (!queryBank.length || remainingMs(deadline) < 7500 || signal?.aborted) {
+async function reviewQueryBankWithLLM({ originalQuery, coreSearchTopic, subquestions, queryBank, deadline, signal }) {
+  if (!queryBank.length || remainingMs(deadline) < 6000 || signal?.aborted) {
     return { queries: queryBank, reviewed: false, improvedCount: 0 };
   }
 
-  const sampleList = queryBank.slice(0, 32).map(q =>
-    `${q.query_id} [${q.query_class} | ${q.subquestion_id} | w${q.wave}]: ${q.exact_query}`
+  const sampleList = queryBank.slice(0, 40).map(q =>
+    `${q.query_id} [${q.preset_label || q.query_class} | ${q.subquestion_id} | w${q.wave}]: ${q.exact_query}`
   ).join('\n');
 
   const system = `You are ArixAI Research Independent Semantic Query Reviewer.
-Audit the candidate search queries for a research investigation on "${coreSearchTopic}".
+Audit the candidate search queries against what the user ACTUALLY wants answered in their prompt.
 Rules:
-1. Flag ONLY queries that are redundant, overly generic, off-topic, exceed 14 words, or collapse distinct concepts (e.g., merging two separate entities or metrics into one vague phrase).
-2. For each flagged query_id, propose a sharper, cleaner, search-engine-ready replacement exact_query (4-11 words) that stays strictly on topic.
-3. Preserve quoted phrases, site: operators, and counter-evidence / limitations queries. NEVER remove critical/counter-evidence queries.
+1. Flag ONLY queries that are rigid/generic academic filler (e.g. "definition scope conceptual boundaries", "theoretical foundations", "real-world case studies" when not asked for), redundant, off-topic, or exceed 14 words.
+2. For each flagged query_id, propose a sharper, high-value, search-engine-ready replacement exact_query (4-11 words) aligned directly to the user's exact questions, entities, constraints, or data needs.
+3. Preserve quoted phrases, site: operators, and counter-evidence / limitations queries relevant to the user's prompt.
 Return strict JSON: { "improvements": [{ "query_id": "Q005", "improved_query": "...", "reason": "..." }] }`;
 
-  const user = `CORE SEARCH TOPIC: "${coreSearchTopic}"
+  const user = `USER'S ORIGINAL PROMPT:
+"""
+${String(originalQuery || coreSearchTopic).slice(0, 3500)}
+"""
+CORE TOPIC: "${coreSearchTopic}"
 SUBQUESTIONS (${subquestions.length}):
 ${subquestions.slice(0, 12).map(sq => `- ${sq.id}: ${sq.question}`).join('\n')}
 
@@ -789,47 +799,49 @@ async function generateMultiDimensionalPlan({ originalQuery, coreSearchTopic, co
       semanticReview: { reviewed: false, improvedCount: 0 }
     };
   }
-  // Hard cap LLM planner at 8.5s so Stage 4 search ALWAYS has a full discovery window!
-  const llmPlannerDeadline = Math.min(deadline, Date.now() + 8500);
+  // Give LLM Adaptive Planner up to 10.5s so it builds a 100% prompt-aligned query bank without falling back to rigid presets!
+  const llmPlannerDeadline = Math.min(deadline, Date.now() + 10_500);
+  const targetAdaptiveCount = Math.min(44, Math.max(8, budget.initialQueries));
 
   const system = `You are ArixAI Research Adaptive Query Planner.
-Design a 100% prompt-adaptive investigation plan, custom subquestions, natural search queries, and an organic report blueprint tailored strictly to the user's exact prompt — NEVER use rigid search presets or generic academic filler (never invent irrelevant "Official Documents & Records", "Regulatory & Governance", or "Real-World Case Studies" angles unless the user actually asked for them).
+Your job is to deeply analyze the user's exact prompt — every question, entity, date, metric, comparison, dispute, constraint, and deliverable — and craft high-value, search-engine-ready web queries aligned DIRECTLY to what the user wants answered.
 
-RULES:
-1. PROMPT-NATIVE SUBQUESTIONS: Create 4 to 7 concrete subquestions (SQ01..SQ07) derived directly from the exact questions, entities, constraints, dates, and deliverables in the user's prompt.
-2. FULLY ADAPTIVE SEARCH QUERIES: Organize 12 to 24 natural, high-precision web search queries (4 to 11 words each) into 3 to 6 adaptive search angles tailored specifically to THIS prompt's exact entities, named sources, dates/timeframes, disputes, and data needs.
-3. NEVER copy raw personal data rows (like scorecards) or meta-instructions into search queries. Keep every exact_query clean and search-engine ready.
-4. Include at least one angle that checks counter-evidence, disputes, or opposing perspectives relevant to the user's actual prompt.
-5. ADAPTIVE REPORT STRUCTURE: Propose 4 to 7 tailored section titles that directly answer EVERY deliverable in the user's original prompt.
+STRICT ANTI-RIGIDITY POLICY (PROMPT-NATIVE SUBQUESTIONS & ADAPTIVE QUERIES):
+- NEVER use a rigid search preset framework or fixed academic checklist.
+- NEVER invent generic boilerplate queries like "definition scope conceptual boundaries", "theoretical foundations", "regulatory governance", or "real-world case studies" unless the user's prompt actually asks for them.
+- Every single search query MUST have a clear, direct reason for existing tied to answering the user's actual question(s).
+- Decide organically how many search angles (2 to 7) and how many queries (up to ${targetAdaptiveCount}, scaled naturally to the prompt's real complexity — never pad with filler!) are genuinely needed.
+- Keep every exact_query crisp and search-engine ready (4 to 11 words; preserve exact names, years, model numbers, quoted phrases, or site: operators when useful).
+- NEVER copy raw personal data rows (like user scorecards, private numbers, or meta-instructions) verbatim into search queries — instead search for the external facts, benchmarks, official data, or rules needed to evaluate the user's data.
+- Include targeted counter-evidence / dispute / limitation queries ONLY in ways that directly stress-test the user's actual question.
+- Propose an organic report_structure (3 to 6 tailored section titles) designed to DIRECTLY ANSWER every part of the user's prompt (not just summarize articles).
 Return strict JSON.`;
 
   const user = `USER'S FULL ORIGINAL PROMPT:
 """
-${String(originalQuery || coreSearchTopic).slice(0, 7500)}
+${String(originalQuery || coreSearchTopic).slice(0, 8500)}
 """
-CORE SEARCH TOPIC: "${coreSearchTopic}"
-DETECTED INTENT: ${intentProfile.intentLabel} (${intentProfile.intentType})
-${intentProfile.directQuestions.length ? `EXPLICIT USER QUESTIONS:\n${intentProfile.directQuestions.map(q => `- ${q}`).join('\n')}` : ''}
+CORE TOPIC: "${coreSearchTopic}"
+${intentProfile.directQuestions.length ? `EXPLICIT USER QUESTIONS DETECTED:\n${intentProfile.directQuestions.map(q => `- ${q}`).join('\n')}` : ''}
 ${intentProfile.comparedEntities.length ? `COMPARED ENTITIES: ${intentProfile.comparedEntities.join(' vs ')}` : ''}
 ${continuationInstruction ? `CONTINUATION FOCUS: "${continuationInstruction}"` : ''}
-DOMAIN: ${classification.domain} | TIMEFRAME: ${classification.timeframe}
+RESEARCH DEPTH MODE: ${budget.mode} (target up to ${targetAdaptiveCount} high-value adaptive queries; do NOT pad with filler if fewer cover every question thoroughly)
 
-Generate ${Math.min(24, Math.max(12, Math.floor(budget.initialQueries * 0.7)))} fully adaptive, prompt-specific search queries and custom subquestions in strict JSON:
+Return strict JSON:
 {
-  "scope": "One crisp formal sentence defining the exact research scope",
+  "scope": "One crisp formal sentence defining what this investigation will answer for the user",
   "subquestions": [
-    { "id": "SQ01", "question": "Concrete prompt-specific question to answer", "priority": "high" }
+    { "id": "SQ01", "question": "Concrete question derived directly from the user's prompt", "priority": "high" }
   ],
-  "report_structure": ["Tailored Section 1", "Tailored Section 2", "Tailored Section 3"],
-  "live_presets": [
+  "report_structure": ["Tailored Section 1 answering part 1", "Tailored Section 2 answering part 2"],
+  "research_angles": [
     {
-      "label": "Prompt-Specific Search Angle Name",
-      "rationale": "Why this search angle directly retrieves evidence for the user's prompt",
-      "query_class": "foundational|investigative|evidence_discovery|comparative|critical|discovery_expansion",
-      "category": "overview|primary_data|official|mechanisms|technical|limitations|counter_evidence|emerging_future|comparative|quantitative|regulatory",
+      "label": "Organic Prompt-Specific Angle Name",
+      "rationale": "Exact reason this angle directly answers the user's prompt",
+      "is_counter_check": false,
       "queries": [
         {
-          "exact_query": "concise high-yield search query (4-11 words)",
+          "exact_query": "concise high-value search query (4-11 words)",
           "subquestion_id": "SQ01",
           "wave": 1,
           "priority": "high|medium"
@@ -839,7 +851,7 @@ Generate ${Math.min(24, Math.max(12, Math.floor(budget.initialQueries * 0.7)))} 
   ]
 }`;
 
-  const llmPlan = await callModelJson({ system, user, deadline: llmPlannerDeadline, signal, temperature: 0.2, maxTokens: 3200 });
+  const llmPlan = await callModelJson({ system, user, deadline: llmPlannerDeadline, signal, temperature: 0.22, maxTokens: 4096 });
   const combinedCandidates = [];
   const llmPresetsOut = [];
 
@@ -866,35 +878,41 @@ Generate ${Math.min(24, Math.max(12, Math.floor(budget.initialQueries * 0.7)))} 
     }
   }
 
-  if (llmPlan && Array.isArray(llmPlan.live_presets)) {
-    llmPlan.live_presets.forEach((preset, pIdx) => {
-      const pId = `LIVE${String(pIdx + 1).padStart(2, '0')}`;
-      const pLabel = String(preset?.label || `Live Strategy ${pIdx + 1}`).trim().slice(0, 90);
-      const pRationale = String(preset?.rationale || 'Tailored live search strategy').trim().slice(0, 200);
-      const pClass = preset?.query_class || 'investigative';
-      const pCat = preset?.category || 'mechanisms';
+  const rawAngles = Array.isArray(llmPlan?.research_angles)
+    ? llmPlan.research_angles
+    : (Array.isArray(llmPlan?.live_presets) ? llmPlan.live_presets : null);
+
+  if (rawAngles) {
+    rawAngles.forEach((angle, pIdx) => {
+      const pId = `ADAPT${String(pIdx + 1).padStart(2, '0')}`;
+      const pLabel = String(angle?.label || `Adaptive Angle ${pIdx + 1}`).trim().slice(0, 90);
+      const pRationale = String(angle?.rationale || 'Directly aligned to the user prompt').trim().slice(0, 200);
+      const isCounter = Boolean(angle?.is_counter_check) || /counter|dispute|critic|limit|risk|oppos|flaw/i.test(`${pLabel} ${pRationale}`);
+      const pClass = angle?.query_class || (isCounter ? 'critical' : 'investigative');
+      const pCat = angle?.category || (isCounter ? 'counter_evidence' : 'mechanisms');
       const pQueries = [];
-      for (const q of (Array.isArray(preset?.queries) ? preset.queries : [])) {
+      for (const q of (Array.isArray(angle?.queries) ? angle.queries : [])) {
         const qText = typeof q === 'string' ? q.trim() : String(q?.exact_query || '').trim();
         if (!qText || qText.length < 5) continue;
+        const qIsCounter = isCounter || /limit|critic|dispute|fail|drawback|risk|counter|flaw/i.test(qText);
         pQueries.push(qText);
         combinedCandidates.push({
           exact_query: qText,
-          query_class: (typeof q === 'object' && q?.query_class) ? q.query_class : pClass,
-          category: (typeof q === 'object' && q?.category) ? q.category : pCat,
-          subquestion_id: (typeof q === 'object' && q?.subquestion_id) ? q.subquestion_id : (det.subquestions[0]?.id || 'SQ01'),
+          query_class: (typeof q === 'object' && q?.query_class) ? q.query_class : (qIsCounter ? 'critical' : pClass),
+          category: (typeof q === 'object' && q?.category) ? q.category : (qIsCounter ? 'counter_evidence' : pCat),
+          subquestion_id: (typeof q === 'object' && q?.subquestion_id) ? q.subquestion_id : (activeSubquestions[0]?.id || 'SQ01'),
           objective: pRationale,
           preset_id: pId,
           preset_label: pLabel,
           preset_source: 'llm_live_preset',
-          wave: (typeof q === 'object' && Number(q?.wave) >= 1 && Number(q?.wave) <= 4) ? Number(q.wave) : 1,
+          wave: (typeof q === 'object' && Number(q?.wave) >= 1 && Number(q?.wave) <= 4) ? Number(q.wave) : (pIdx < 2 ? 1 : (pIdx < 4 ? 2 : 3)),
           priority: (typeof q === 'object' && q?.priority === 'medium') ? 'medium' : 'high',
           priority_score: scoreQueryPriority({
-            relevance: 0.95,
+            relevance: 0.96,
             gapImportance: 0.92,
-            authorityNeed: pClass === 'evidence_discovery' ? 0.94 : 0.84,
-            novelty: 0.90,
-            uncertaintyReduction: pClass === 'critical' ? 0.94 : 0.84
+            authorityNeed: pClass === 'evidence_discovery' ? 0.94 : 0.86,
+            novelty: 0.92,
+            uncertaintyReduction: qIsCounter ? 0.95 : 0.86
           })
         });
       }
@@ -916,43 +934,51 @@ Generate ${Math.min(24, Math.max(12, Math.floor(budget.initialQueries * 0.7)))} 
         exact_query: String(q.exact_query).trim(),
         query_class: q.query_class || 'investigative',
         category: q.category || 'mechanisms',
-        subquestion_id: q.subquestion_id || det.subquestions[0]?.id || 'SQ01',
-        objective: String(q.objective || 'Targeted live research investigation').slice(0, 180),
-        preset_id: 'LIVE01',
-        preset_label: 'Adaptive Live Search',
+        subquestion_id: q.subquestion_id || activeSubquestions[0]?.id || 'SQ01',
+        objective: String(q.objective || 'Directly aligned to the user prompt').slice(0, 180),
+        preset_id: 'ADAPT01',
+        preset_label: 'Adaptive Prompt Search',
         preset_source: 'llm_live_preset',
         wave: Number(q.wave) >= 1 && Number(q.wave) <= 4 ? Number(q.wave) : 1,
         priority: q.priority === 'high' ? 'high' : 'medium',
         priority_score: scoreQueryPriority({
-          relevance: 0.92,
-          gapImportance: q.priority === 'high' ? 0.90 : 0.74,
-          authorityNeed: q.query_class === 'evidence_discovery' ? 0.92 : 0.80,
-          novelty: 0.88,
-          uncertaintyReduction: q.query_class === 'critical' ? 0.92 : 0.80
+          relevance: 0.94,
+          gapImportance: q.priority === 'high' ? 0.92 : 0.78,
+          authorityNeed: q.query_class === 'evidence_discovery' ? 0.92 : 0.82,
+          novelty: 0.90,
+          uncertaintyReduction: q.query_class === 'critical' ? 0.94 : 0.82
         })
       });
     }
   }
 
-  // Adaptive Query Policy: when LLM adaptive queries succeeded, NEVER flood Wave 1-2 with rigid preset templates!
-  // Only append lightweight prompt-adaptive fallback queries at Wave 3+ if more queries are needed.
+  // STRICT ADAPTIVE POLICY:
+  // When LLM generated adaptive queries (>= 6), NEVER inject rigid deterministic lens templates!
+  // Only if LLM returned < 8 queries, supplement with prompt-extracted live_adaptive queries (still zero rigid boilerplate).
   const hasRichAdaptive = combinedCandidates.length >= 6;
-  const detFallback = hasRichAdaptive
-    ? det.queryBank
-        .filter(q => q.preset_source === 'live_adaptive')
-        .slice(0, Math.max(0, budget.initialQueries - combinedCandidates.length))
-        .map(q => ({ ...q, wave: Math.max(3, q.wave || 3), priority_score: Math.min(0.76, q.priority_score || 0.72) }))
-    : det.queryBank;
-  combinedCandidates.push(...detFallback);
+  if (!hasRichAdaptive) {
+    const adaptiveOnly = (detLivePresets.flatQueries || []).slice(0, budget.initialQueries);
+    combinedCandidates.push(...adaptiveOnly);
+    if (combinedCandidates.length < Math.min(8, budget.initialQueries)) {
+      combinedCandidates.push(...det.queryBank.slice(0, Math.max(0, Math.min(12, budget.initialQueries) - combinedCandidates.length)));
+    }
+  } else if (combinedCandidates.length < Math.min(10, budget.initialQueries)) {
+    const extraAdaptive = (detLivePresets.flatQueries || [])
+      .slice(0, Math.max(0, Math.min(10, budget.initialQueries) - combinedCandidates.length))
+      .map(q => ({ ...q, wave: Math.max(2, q.wave || 2), priority_score: Math.min(0.80, q.priority_score || 0.76) }));
+    combinedCandidates.push(...extraAdaptive);
+  }
+
   const validated = validateAndCriticQueryBank(combinedCandidates, classification, budget.initialQueries, {
     subquestions: activeSubquestions,
-    enforceQuotas: !hasRichAdaptive
+    enforceQuotas: !hasRichAdaptive && combinedCandidates.length === 0
   });
 
   // Independent LLM Semantic Query Reviewer (ONLY if generous time remains so search is NEVER starved!)
   const reviewDeadline = Math.min(deadline, Date.now() + 4500);
   const reviewed = (remainingMs(deadline) >= 15000 && !signal?.aborted)
     ? await reviewQueryBankWithLLM({
+        originalQuery,
         coreSearchTopic,
         subquestions: activeSubquestions,
         queryBank: validated.queries,
@@ -1191,9 +1217,104 @@ Return JSON:
 }
 
 // ============================================================================
-// REPORT SYNTHESIS ENGINE 4.0 (ADAPTIVE USER-QUERY-FIRST + PROTECTED BUDGET)
+// MULTI-WRITER REPORT SYNTHESIS ENGINE 5.0 (ARCHITECT + PARALLEL WRITERS)
+// Multiple specialized Writer AIs run in parallel to DIRECTLY ANSWER the user's
+// prompt using retrieved sources + user-supplied info (NEVER just summarize!).
 // ============================================================================
-async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classification, plan, sources, claims, coverageMatrix, gaps, deadline, signal }) {
+async function planMultiWriterSections({ fullOriginalPrompt, coreSearchTopic, plan, claims, topSources, mode, deadline, signal }) {
+  const desiredWriters = mode === 'quick' ? 3 : (mode === 'exhaustive' ? 5 : 4);
+  const organicHeadings = Array.isArray(plan?.adaptiveReportStructure) && plan.adaptiveReportStructure.length >= 2
+    ? plan.adaptiveReportStructure.slice(0, desiredWriters)
+    : [];
+
+  const buildDeterministicBlueprint = () => {
+    const fallbackHeadings = organicHeadings.length >= 3
+      ? organicHeadings
+      : [
+          `Direct Answer & Executive Verdict: ${coreSearchTopic}`,
+          `Deep Evidence, Data & Quantitative Analysis`,
+          `Comparative Trade-Offs, Disputes & Counter-Evidence`,
+          `Actionable Conclusions & Recommendations`
+        ];
+    const roles = [
+      'Direct Answer & Verdict Writer',
+      'Evidence & Quantitative Analyst Writer',
+      'Critical Auditor & Counter-Evidence Writer',
+      'Strategic Synthesis & Action Writer',
+      'Deep-Dive Verification Writer'
+    ];
+    return fallbackHeadings.slice(0, desiredWriters).map((heading, idx) => ({
+      section_id: `W${idx + 1}`,
+      writer_role: roles[idx % roles.length],
+      heading: String(heading).replace(/^#+\s*/, '').trim(),
+      prompt_deliverables: idx === 0
+        ? 'Directly answer the user prompt upfront with a decisive verdict, core findings, and key takeaways.'
+        : (idx === 1
+          ? 'Perform every calculation, table, scorecard, technical breakdown, or factual analysis requested in the user prompt using user-provided data plus verified sources.'
+          : (idx === 2
+            ? 'Evaluate trade-offs, alternative viewpoints, disputed facts, risks, and counter-evidence directly relevant to the user prompt.'
+            : 'Synthesize concrete, decision-ready recommendations, next steps, and scenario guidance directly answering the user prompt.')),
+      writing_instructions: 'Answer the user prompt directly using retrieved sources [S###] and user-supplied facts. NEVER write an article-by-article summary.'
+    }));
+  };
+
+  if (remainingMs(deadline) < 10_000 || signal?.aborted) {
+    return { sections: buildDeterministicBlueprint(), mode: 'deterministic_blueprint' };
+  }
+
+  const archDeadline = Math.min(deadline - 6000, Date.now() + 6500);
+  const system = `You are the Lead Report Architect for a Multi-Writer Research Team.
+Split the final report into exactly ${desiredWriters} complementary, non-overlapping sections assigned to ${desiredWriters} parallel Specialist Writer AIs.
+RULES:
+1. Every section MUST be designed to DIRECTLY ANSWER the user's exact prompt (deliverables, questions, calculations, comparisons, verdicts) — NEVER create sections that merely summarize retrieved articles!
+2. Section 1 MUST deliver the decisive direct answer / executive verdict upfront.
+3. Distribute all user questions, user-provided data/constraints, and evidence angles cleanly across the ${desiredWriters} writers so there is ZERO overlap and ZERO missed deliverable.
+4. Keep headings crisp, specific, and tailored to THIS prompt (no generic filler headings).
+Return strict JSON: { "sections": [{ "section_id": "W1", "writer_role": "...", "heading": "...", "prompt_deliverables": "...", "writing_instructions": "..." }] }`;
+
+  const user = `USER'S ORIGINAL PROMPT:
+"""
+${fullOriginalPrompt.slice(0, 6500)}
+"""
+CORE TOPIC: "${coreSearchTopic}"
+${organicHeadings.length ? `PLANNED ORGANIC OUTLINE:\n${organicHeadings.map((h, i) => `${i + 1}. ${h}`).join('\n')}` : ''}
+AVAILABLE VERIFIED CLAIMS: ${claims.length} | AVAILABLE SOURCES: ${topSources.length}
+Return exactly ${desiredWriters} non-overlapping writer assignments in strict JSON.`;
+
+  const arch = await callModelJson({ system, user, deadline: archDeadline, signal, temperature: 0.15, maxTokens: 1600 });
+  const rawSections = Array.isArray(arch?.sections) ? arch.sections : [];
+  const cleanSections = rawSections
+    .map((s, idx) => {
+      const heading = String(s?.heading || '').replace(/^#+\s*/, '').trim().slice(0, 120);
+      if (!heading || heading.length < 3) return null;
+      return {
+        section_id: `W${idx + 1}`,
+        writer_role: String(s?.writer_role || `Specialist Writer ${idx + 1}`).trim().slice(0, 80),
+        heading,
+        prompt_deliverables: String(s?.prompt_deliverables || 'Answer this portion of the user prompt directly.').trim().slice(0, 400),
+        writing_instructions: String(s?.writing_instructions || 'Directly answer the user prompt using verified sources [S###] and user-provided facts.').trim().slice(0, 400)
+      };
+    })
+    .filter(Boolean)
+    .slice(0, desiredWriters);
+
+  if (cleanSections.length >= 2) {
+    return { sections: cleanSections, mode: 'llm_architect' };
+  }
+  return { sections: buildDeterministicBlueprint(), mode: 'deterministic_blueprint' };
+}
+
+function cleanWriterSectionOutput(text, expectedHeading) {
+  let out = String(text || '').trim();
+  out = out.replace(/^```(?:markdown|md)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  if (!out) return '';
+  if (!/^##\s+/.test(out)) {
+    out = `## ${expectedHeading}\n\n${out}`;
+  }
+  return out;
+}
+
+async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classification, plan, sources, claims, coverageMatrix, gaps, mode = 'standard', logEvent = null, deadline, signal }) {
   const topSources = sources.slice(0, 60);
   const claimsBlock = claims.map(c => {
     const qParts = Object.entries(c.qualifiers || {}).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join(', ');
@@ -1206,10 +1327,6 @@ async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classi
     return `- ${c.claim_id} [${c.status.toUpperCase()} | ${c.importance} | ${c.research_question}${qParts ? ` | ${qParts}` : ''}]: ${c.claim}\n  Support: ${sup || 'None'}${con ? `\n  Contradictions: ${con}` : ''}`;
   }).join('\n');
 
-  const covBlock = (coverageMatrix || []).map(r =>
-    `- ${r.subquestion_id} (${r.condition.toUpperCase()}): ${r.question} (${r.claimsCount} claims, ${r.independentSourcesCount} independent sources)`
-  ).join('\n');
-
   const sourceList = topSources.map(s =>
     `[${s.source_id}] ${s.title} (${s.domain}, doc_type=${s.documentType}, extraction=${s.extractionStatus}, date=${s.publishedDate || 'n/a'}) — ${s.originalUrl}`
   ).join('\n');
@@ -1219,7 +1336,6 @@ async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classi
     ? plan.adaptiveReportStructure.map((h, i) => `${i + 1}. ${h}`).join('\n')
     : '';
 
-  // Include compact excerpts from up to 24 diverse full/partial + query-relevant sources across the full pool
   const excerptCandidates = sources
     .filter(s => s.extractionStatus === 'full' || s.extractionStatus === 'partial' || (s.snippet && s.snippet.length >= 70))
     .sort((a, b) => {
@@ -1235,6 +1351,146 @@ async function synthesizeVerifiedReport({ rawUserPrompt, coreSearchTopic, classi
 
   const fullOriginalPrompt = String(rawUserPrompt || coreSearchTopic).slice(0, 14000);
 
+  // ==========================================================================
+  // TIER 1: MULTI-WRITER PARALLEL REPORT SYNTHESIS (3-5 Specialist Writer AIs)
+  // ==========================================================================
+  const writerTeamMeta = {
+    enabled: true,
+    architectMode: 'skipped',
+    plannedWriters: 0,
+    succeededWriters: 0,
+    roles: []
+  };
+
+  if (remainingMs(deadline) >= 9000 && !signal?.aborted) {
+    const blueprint = await planMultiWriterSections({
+      fullOriginalPrompt,
+      coreSearchTopic,
+      plan,
+      claims,
+      topSources,
+      mode,
+      deadline,
+      signal
+    });
+    const sectionsPlan = blueprint.sections || [];
+    writerTeamMeta.architectMode = blueprint.mode;
+    writerTeamMeta.plannedWriters = sectionsPlan.length;
+    writerTeamMeta.roles = sectionsPlan.map(s => `${s.writer_role}: ${s.heading}`);
+
+    if (typeof logEvent === 'function' && sectionsPlan.length) {
+      logEvent(
+        PIPELINE_STAGES_10[8],
+        `Dispatching ${sectionsPlan.length} specialist report writers`,
+        `Coordinating ${sectionsPlan.length} parallel AI writers to answer every part of your prompt directly using ${sources.length} verified sources...`,
+        'running',
+        { writerRoles: writerTeamMeta.roles }
+      );
+    }
+
+    const otherHeadingsList = sectionsPlan.map((s, i) => `${i + 1}. ## ${s.heading} (${s.writer_role})`).join('\n');
+
+    const writeSection = async (sec, idx) => {
+      if (remainingMs(deadline) < 2500 || signal?.aborted) return null;
+
+      const secTokens = new Set(`${sec.heading} ${sec.prompt_deliverables} ${sec.writing_instructions}`.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length > 3));
+      const rankedExcerpts = [...excerptCandidates]
+        .sort((a, b) => {
+          const scoreText = (s) => {
+            const hay = `${s.title || ''} ${(s.fullText || s.snippet || '').slice(0, 500)}`.toLowerCase();
+            let hits = 0;
+            for (const t of secTokens) if (hay.includes(t)) hits++;
+            return hits * 10 + (s.extractionStatus === 'full' ? 3 : 1);
+          };
+          return scoreText(b) - scoreText(a);
+        })
+        .slice(0, 14)
+        .map(s => `[${s.source_id}] ${s.title} (${s.domain}, ${s.publishedDate || 'date n/a'}):\n${(s.fullText || s.snippet || '').slice(0, 520)}`)
+        .join('\n\n');
+
+      const writerSystem = `You are Specialist Writer ${idx + 1} of ${sectionsPlan.length} (${sec.writer_role}) on the ArixAI Multi-Writer Research Team.
+YOUR #1 MANDATE: DIRECTLY ANSWER THE USER'S ORIGINAL PROMPT for your assigned section using BOTH the user's supplied data/constraints AND the verified web sources [S###] below.
+
+STRICT RULES — NEVER VIOLATE:
+1. ANSWER THE PROMPT — NEVER JUST SUMMARIZE SOURCES: Do NOT write "Source S001 says X; Source S002 notes Y." Instead, directly solve the user's questions, render clear verdicts, perform requested calculations/tables/comparisons/audits/models, and weave [S###] citations inline to back up every external fact.
+2. USE USER-SUPPLIED INFO + RETRIEVED SOURCES TOGETHER: Work through any numbers, constraints, options, or specific items the user provided and combine them analytically with the retrieved evidence.
+3. STAY STRICTLY IN YOUR ASSIGNED SECTION: Begin immediately with "## ${sec.heading}" and write ONLY this section (do not repeat other writers' sections or add meta-commentary about being a writer).
+4. STRICT CITATION & QUOTE DISCIPLINE: Cite retrieved sources inline using exact registry IDs like [S001], [S004]. Never invent a source ID or URL. Only use double quotes ("...") for exact verbatim substrings from an EXACT_QUOTE passage below.
+5. CRISP EXECUTIVE FORMATTING: Use clean ### subheadings, Markdown tables where structured comparisons/numbers help, and LaTeX math ($...$ / $$...$$) for formulas.`;
+
+      const writerUser = `=== USER'S EXACT ORIGINAL PROMPT (ANSWER THIS DIRECTLY) ===
+"""
+${fullOriginalPrompt.slice(0, 9000)}
+"""
+
+FULL MULTI-WRITER REPORT PLAN (for awareness — write ONLY Section ${idx + 1}):
+${otherHeadingsList}
+
+=== YOUR ASSIGNED SECTION (${sec.section_id} — ${sec.writer_role}) ===
+HEADING: ## ${sec.heading}
+DELIVERABLES YOU MUST ANSWER: ${sec.prompt_deliverables}
+WRITING INSTRUCTIONS: ${sec.writing_instructions}
+
+VERIFIED CLAIMS (${claims.length}):
+${claimsBlock.slice(0, 7000) || 'Synthesize directly from the verified source excerpts below and the user-provided facts in the prompt.'}
+
+MOST RELEVANT SOURCE EXCERPTS FOR YOUR SECTION:
+${rankedExcerpts || topExcerpts.slice(0, 6000)}
+
+UNRESOLVED EVIDENCE GAPS (flag honestly if relevant to your section):
+${gaps.slice(0, 6).map(g => `- ${g.description}`).join('\n') || 'None recorded.'}
+
+SOURCE REGISTRY (valid IDs only):
+${sourceList.slice(0, 5000)}`;
+
+      let sectionText = await callModelText({
+        system: writerSystem,
+        user: writerUser,
+        deadline,
+        signal,
+        temperature: 0.22,
+        maxTokens: 3200,
+        keyOffset: idx
+      });
+
+      if (!sectionText && remainingMs(deadline) > 4500 && !signal?.aborted) {
+        const compactWriterUser = `USER PROMPT:\n${fullOriginalPrompt.slice(0, 5500)}\n\nWRITE ONLY SECTION: ## ${sec.heading}\nGOAL: ${sec.prompt_deliverables}\nDirectly answer the user's prompt using the sources below (do NOT just summarize sources). Cite [S###].\n\nSOURCES:\n${rankedExcerpts.slice(0, 4500)}`;
+        sectionText = await callModelText({
+          system: writerSystem,
+          user: compactWriterUser,
+          deadline,
+          signal,
+          temperature: 0.2,
+          maxTokens: 2400,
+          keyOffset: idx + 2
+        });
+      }
+
+      return sectionText ? cleanWriterSectionOutput(sectionText, sec.heading) : null;
+    };
+
+    const sectionDrafts = await Promise.all(sectionsPlan.map((sec, idx) => writeSection(sec, idx)));
+    const completedSections = sectionDrafts.filter(Boolean);
+    writerTeamMeta.succeededWriters = completedSections.length;
+
+    if (completedSections.length >= Math.max(2, Math.ceil(sectionsPlan.length / 2))) {
+      const assembled = completedSections.join('\n\n').trim();
+      if (assembled.length >= 250) {
+        if (typeof logEvent === 'function') {
+          logEvent(
+            PIPELINE_STAGES_10[8],
+            `Report written by ${completedSections.length} specialist writers`,
+            `Assembled your tailored report from ${completedSections.length}/${sectionsPlan.length} parallel AI writers directly answering every part of your prompt.`,
+            'done',
+            { writerTeam: writerTeamMeta }
+          );
+        }
+        return { report: assembled, writerTeam: writerTeamMeta };
+      }
+    }
+  }
+
+  // Fallback Tier 1B: Single cohesive writer pass (if parallel multi-writer had insufficient budget or < half succeeded)
   const system = `You are ArixAI Research Report Writer.
 Your #1 job is to DIRECTLY, COMPLETELY, AND RIGOROUSLY ANSWER THE USER'S ORIGINAL PROMPT using BOTH the user's supplied data/constraints AND the verified web sources provided below.
 
@@ -1267,9 +1523,8 @@ ${gaps.slice(0, 10).map(g => `- ${g.description}`).join('\n') || 'None recorded.
 SOURCE REGISTRY (${topSources.length} shown of ${sources.length} unique discovered):
 ${sourceList}`;
 
-  // Tier 1: Full rich synthesis (full prompt + claims + 24 excerpts + 60 sources)
   let report = await callModelText({ system, user: userTier1, deadline, signal, temperature: 0.22, maxTokens: 8192 });
-  if (report) return report;
+  if (report) return { report, writerTeam: { ...writerTeamMeta, succeededWriters: 1, fallbackSingleWriter: true } };
 
   // Tier 2: Compact high-signal retry (guarantees fit under tight TPM limits like Groq while keeping the FULL user prompt)
   if (!signal?.aborted) {
@@ -1291,7 +1546,7 @@ ${compactClaims || 'Use the verified source excerpts below and the user-supplied
 TOP VERIFIED SOURCE EXCERPTS:
 ${compactExcerpts || topSources.slice(0, 10).map(s => `[${s.source_id}] ${s.title} (${s.domain}) — ${(s.snippet || '').slice(0, 200)}`).join('\n')}`;
     report = await callModelText({ system, user: userTier2, deadline: compactRetryDeadline, signal, temperature: 0.2, maxTokens: 4096 });
-    if (report) return report;
+    if (report) return { report, writerTeam: { ...writerTeamMeta, succeededWriters: 1, fallbackSingleWriter: true } };
   }
 
   // Tier 3: Ultra-focused failsafe retry (ensures user prompt is ALWAYS answered by an LLM if any key is alive)
@@ -1305,7 +1560,7 @@ ${String(rawUserPrompt || coreSearchTopic).slice(0, 7500)}
 RETRIEVED SOURCES:
 ${topSources.slice(0, 10).map(s => `[${s.source_id}] ${s.title} (${s.domain}): ${(s.snippet || '').slice(0, 220)}`).join('\n')}`;
     report = await callModelText({ system: 'You are ArixAI Research Report Writer. Answer the user prompt directly, thoroughly, and accurately using the provided data and sources.', user: userTier3, deadline: emergencyDeadline, signal, temperature: 0.2, maxTokens: 3200 });
-    if (report) return report;
+    if (report) return { report, writerTeam: { ...writerTeamMeta, succeededWriters: 1, fallbackSingleWriter: true } };
   }
 
   // Deterministic zero-hallucination fallback (only if every LLM provider/key is completely unreachable)
@@ -1330,7 +1585,7 @@ ${topSources.slice(0, 10).map(s => `[${s.source_id}] ${s.title} (${s.domain}): $
   if (gaps.length) {
     sections.push(`## Open Questions & Evidence Gaps\n\n${gaps.slice(0, 10).map(g => `- ${g.description}`).join('\n')}`);
   }
-  return sections.join('\n\n');
+  return { report: sections.join('\n\n'), writerTeam: { ...writerTeamMeta, succeededWriters: 0, deterministicFallback: true } };
 }
 
 // ============================================================================
@@ -1423,6 +1678,64 @@ function serializeSourcesForCheckpoint(sources, includeBoundedFullText = true) {
     dependentChildren: s.dependentChildren,
     dependenceSignals: s.dependenceSignals || []
   }));
+}
+
+// Compact stateless checkpoint payload (< 250KB) sent to client so multi-step durable continuation
+// works 100% reliably across Vercel serverless cold starts EVEN WITHOUT Upstash Redis!
+function buildCompactClientCheckpoint(checkpoint, includeExcerptsForSynthesis = false) {
+  if (!checkpoint) return null;
+  const rawSources = Array.isArray(checkpoint.sources) ? checkpoint.sources : [];
+  const compactSources = rawSources.slice(0, includeExcerptsForSynthesis ? 80 : 120).map((s, idx) => ({
+    source_id: s.source_id,
+    originalUrl: s.originalUrl,
+    canonicalUrl: s.canonicalUrl,
+    domain: s.domain,
+    favicon: s.favicon,
+    title: String(s.title || '').slice(0, 220),
+    snippet: String(s.snippet || '').slice(0, 500),
+    publishedDate: s.publishedDate || null,
+    sourceType: s.sourceType,
+    documentType: s.documentType,
+    isPrimary: Boolean(s.isPrimary),
+    score: s.score,
+    credibilityScore: s.credibilityScore ?? s.score?.credibilityScore ?? 0,
+    relevanceScore: s.relevanceScore ?? s.score?.relevanceScore ?? 0,
+    independenceScore: s.independenceScore ?? s.score?.independenceScore ?? 0,
+    discoveryBreadth: s.discoveryBreadth ?? 1,
+    discoveredByQueries: (s.discoveredByQueries || []).slice(0, 8),
+    discoveredDimensions: (s.discoveredDimensions || []).slice(0, 6),
+    targetSubquestions: (s.targetSubquestions || []).slice(0, 6),
+    waves: (s.waves || []).slice(0, 6),
+    extractionStatus: s.extractionStatus || 'pending',
+    extractionConfidence: s.extractionConfidence || 0,
+    contentHash: s.contentHash || null,
+    documentStoreKey: s.documentStoreKey || null,
+    fullTextCharLength: s.fullTextCharLength || 0,
+    chunkCount: s.chunkCount || 0,
+    fullText: (includeExcerptsForSynthesis && idx < 24) ? String(s.fullText || '').slice(0, 2200) : '',
+    chunks: [],
+    references: (s.references || []).slice(0, 4),
+    independentRootId: s.independentRootId || null,
+    syndicatedFromId: s.syndicatedFromId || null
+  }));
+  return {
+    stage: checkpoint.stage || 'discovery',
+    stepCount: checkpoint.stepCount || 1,
+    globalElapsedMs: checkpoint.globalElapsedMs || 0,
+    coreSearchTopic: checkpoint.coreSearchTopic || '',
+    plan: checkpoint.plan || null,
+    allQueries: Array.isArray(checkpoint.allQueries) ? checkpoint.allQueries : [],
+    sources: compactSources,
+    claims: Array.isArray(checkpoint.claims) ? checkpoint.claims.slice(0, 60) : [],
+    gaps: Array.isArray(checkpoint.gaps) ? checkpoint.gaps.slice(0, 20) : [],
+    rounds: Array.isArray(checkpoint.rounds) ? checkpoint.rounds : [],
+    discoveredEntities: Array.isArray(checkpoint.discoveredEntities) ? checkpoint.discoveredEntities.slice(0, 25) : [],
+    totalPassagesVerified: checkpoint.totalPassagesVerified || 0,
+    totalPassagesRejected: checkpoint.totalPassagesRejected || 0,
+    totalPagesFetched: checkpoint.totalPagesFetched || 0,
+    totalFilteredJunk: checkpoint.totalFilteredJunk || 0,
+    stoppedReason: checkpoint.stoppedReason || 'checkpointed'
+  };
 }
 
 async function executeOraclePipeline({ job, previousDossier, continuationAction, continuationInstruction, resumeCheckpoint, send, signal }) {
@@ -1537,28 +1850,33 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
 
   const isResumeSynthesize = resumeCheckpoint?.stage === 'synthesize';
 
-  // Stage 4: Multi-Wave Arix Search Discovery (Guaranteed Search Floor + Zero-Source Failsafe)
+  // Stage 4: Complete Multi-Wave Arix Search Discovery (Runs ALL queries — zero stuck pending after 29!)
   if (!isResumeSynthesize) {
-  const initialWaves = Math.min(4, budget.searchWaves || 4);
   const waveNames = {
-    1: 'Executing live adaptive search presets',
-    2: 'Investigating data, methods, and comparisons',
-    3: 'Finding official reports and primary studies',
-    4: 'Checking limitations and counterarguments'
+    1: 'Running adaptive primary searches',
+    2: 'Investigating data, evidence, and comparisons',
+    3: 'Deepening primary sources and technical details',
+    4: 'Checking counterarguments, disputes, and edge cases',
+    5: 'Executing targeted follow-up searches',
+    6: 'Completing exhaustive discovery sweep'
   };
-  // Adaptive phase partitioning: give Discovery up to 18.5s with high concurrency (up to 12) so 30-50+ queries finish cleanly without deadline_exceeded!
+  // Vercel Timeout-Safe Partitioning: give discovery a generous per-step window (up to 32s on deep/exhaustive)
+  // and checkpoint seamlessly if ANY pending queries remain, so 100% of queries execute completely across steps!
   const discoveryTargetSources = budget.mode === 'quick' ? 28 : (budget.mode === 'standard' ? 45 : 65);
-  const effectiveSearchCutoff = Math.min(
-    Math.max(workCutoff - 10_000, stepStartMs + 22_000),
-    Date.now() + 18_500
-  );
+  const maxDiscoverySteps = Math.max(6, (budget.maxCheckpoints || 3) + 3);
+  const canCheckpointMoreDiscovery = stepCount < maxDiscoverySteps;
+  const effectiveSearchCutoff = canCheckpointMoreDiscovery
+    ? Math.min(stepDeadline - 10_000, stepStartMs + 32_000)
+    : Math.min(Math.max(workCutoff - 6_000, stepStartMs + 22_000), stepDeadline - 14_000);
   const searchConcurrency = Math.min(12, Math.max(8, (budget.concurrency || 6) + 4));
 
-  for (let wave = 1; wave <= initialWaves; wave++) {
-    if (remainingMs(effectiveSearchCutoff) < 3500 || signal?.aborted) break;
-    if (wave >= 2 && registry.getAll().length >= discoveryTargetSources) break;
+  // Iterate over ALL distinct waves present in allQueries (never orphan wave 5/6 queries!)
+  const distinctWaves = Array.from(new Set(allQueries.map(q => Number(q.wave) || 1))).sort((a, b) => a - b);
+
+  for (const wave of distinctWaves) {
+    if (remainingMs(effectiveSearchCutoff) < 3000 || signal?.aborted) break;
     const waveQueries = allQueries
-      .filter(q => q.wave === wave && q.status === 'pending')
+      .filter(q => (Number(q.wave) || 1) === wave && q.status === 'pending')
       .sort((a, b) => {
         const aLive = a.preset_source === 'llm_live_preset' ? 1 : 0;
         const bLive = b.preset_source === 'llm_live_preset' ? 1 : 0;
@@ -1567,28 +1885,31 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       });
     if (!waveQueries.length) continue;
 
-    logEvent(PIPELINE_STAGES_10[3], waveNames[wave] || `Search wave ${wave}`, `${waveNames[wave]} (${waveQueries.length} searches)...`, 'running', { wave });
+    logEvent(PIPELINE_STAGES_10[3], waveNames[wave] || `Search wave ${wave}`, `${waveNames[wave] || `Running search wave ${wave}`} (${waveQueries.length} searches)...`, 'running', { wave });
 
-    const waveMaxPages = (wave === 1 && waveQueries.length <= 14) ? budget.maxPaginationPages : 1;
+    const waveMaxPages = (wave === 1 && waveQueries.length <= 14) ? Math.min(2, budget.maxPaginationPages) : 1;
     await parallelMap(waveQueries, async (qObj) => {
-      // Pre-launch guard: never launch a query with < 3.5s left just to fail with deadline_exceeded
-      if (remainingMs(effectiveSearchCutoff) < 3500 || signal?.aborted) {
-        qObj.status = 'skipped_budget';
-        qObj.execution_status = 'skipped_budget';
-        qObj.failure_reason = null;
+      // Pre-launch guard: if this Vercel step's discovery window is nearly up, leave as 'pending'
+      // when another checkpoint step is available so the NEXT step runs it completely!
+      if (remainingMs(effectiveSearchCutoff) < 3000 || signal?.aborted) {
+        if (!canCheckpointMoreDiscovery || signal?.aborted) {
+          qObj.status = 'skipped_budget';
+          qObj.execution_status = 'skipped_budget';
+          qObj.failure_reason = null;
+        }
         return;
       }
       qObj.status = 'running';
       qObj.execution_status = 'running';
-      // Grace finish deadline: once launched, give each in-flight search at least 5.5s to complete cleanly
-      const queryDeadline = Math.max(effectiveSearchCutoff, Math.min(stepDeadline - 12_000, Date.now() + 5_500));
+      // Grace finish deadline: once launched, give each in-flight search at least 6s to complete cleanly
+      const queryDeadline = Math.max(effectiveSearchCutoff, Math.min(stepDeadline - 6_500, Date.now() + 6_000));
       let res = await searchArixDiscovery(qObj.exact_query, budget.resultsPerQuery, queryDeadline, signal, {
         maxPages: waveMaxPages,
         coreSearchTopic
       });
       // Single fast retry if a transient deadline/timeout occurred and healthy budget remains
-      if (!res.ok && (res.error === 'deadline_exceeded' || res.error === 'timeout') && remainingMs(stepDeadline) > 16_000 && !signal?.aborted) {
-        const retryDeadline = Math.min(stepDeadline - 12_000, Date.now() + 5_000);
+      if (!res.ok && (res.error === 'deadline_exceeded' || res.error === 'timeout') && remainingMs(stepDeadline) > 12_000 && !signal?.aborted) {
+        const retryDeadline = Math.min(stepDeadline - 6_500, Date.now() + 5_000);
         res = await searchArixDiscovery(qObj.exact_query, Math.min(15, budget.resultsPerQuery), retryDeadline, signal, {
           maxPages: 1,
           coreSearchTopic
@@ -1604,9 +1925,16 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
 
       if (!res.ok) {
         if (res.error === 'deadline_exceeded') {
-          qObj.status = 'skipped_budget';
-          qObj.execution_status = 'skipped_budget';
-          qObj.failure_reason = null;
+          if (canCheckpointMoreDiscovery && !signal?.aborted) {
+            // Re-queue cleanly for the next durable step instead of dropping!
+            qObj.status = 'pending';
+            qObj.execution_status = 'pending';
+            qObj.failure_reason = null;
+          } else {
+            qObj.status = 'skipped_budget';
+            qObj.execution_status = 'skipped_budget';
+            qObj.failure_reason = null;
+          }
         } else {
           qObj.status = 'failed';
           qObj.execution_status = 'failed';
@@ -1641,10 +1969,14 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     }, searchConcurrency, signal);
 
     const uniqueNow = registry.getAll().length;
-    logEvent(PIPELINE_STAGES_10[3], `Found ${uniqueNow} unique sources`, `Discovered ${uniqueNow} clean, unique sources so far (${registry.rawResultCount} results checked).`, 'done', {
+    const completedSoFar = allQueries.filter(q => q.status === 'completed' || q.status === 'empty').length;
+    logEvent(PIPELINE_STAGES_10[3], `Found ${uniqueNow} unique sources`, `Completed ${completedSoFar}/${allQueries.length} searches — ${uniqueNow} clean unique sources discovered (${registry.rawResultCount} results checked).`, 'done', {
       wave,
+      completedQueries: completedSoFar,
+      totalQueries: allQueries.length,
       rawResults: registry.rawResultCount,
       uniqueSources: uniqueNow,
+      discoveryTargetSources,
       filteredJunk: totalFilteredJunk
     });
   }
@@ -1709,19 +2041,26 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     }
   }
 
-  // Checkpoint check: if deep/exhaustive mode still has pending initial-wave queries and global budget remains, checkpoint cleanly!
-  const remainingPendingInitial = allQueries.filter(q => q.wave <= initialWaves && q.status === 'pending').length;
+  // Durable Discovery Checkpoint (Vercel Timeout Overcome):
+  // If ANY planned queries are still pending, checkpoint immediately and continue seamlessly in the next Vercel step
+  // (using BOTH Upstash Redis when available AND compact stateless clientCheckpoint so cold isolates never lose state!).
+  const remainingPendingQueries = allQueries.filter(q => q.status === 'pending' || q.status === 'running').length;
   const elapsedGlobalNow = globalElapsedBeforeStep + (Date.now() - stepStartMs);
   if (
-    remainingPendingInitial >= 8 &&
-    registry.getAll().length < 15 &&
-    budget.maxCheckpoints > stepCount &&
-    elapsedGlobalNow < budget.totalBudgetMs - budget.synthesisReserveMs &&
-    !signal?.aborted &&
-    remainingMs(workCutoff) < 4500
+    remainingPendingQueries > 0 &&
+    canCheckpointMoreDiscovery &&
+    !signal?.aborted
   ) {
+    for (const q of allQueries) {
+      if (q.status === 'running') {
+        q.status = 'pending';
+        q.execution_status = 'pending';
+      }
+    }
+    const completedSoFar = allQueries.filter(q => q.status === 'completed' || q.status === 'empty').length;
     job.status = 'checkpointed';
     job.checkpoint = {
+      stage: 'discovery',
       stepCount,
       globalElapsedMs: elapsedGlobalNow,
       coreSearchTopic,
@@ -1739,15 +2078,22 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       stoppedReason: 'checkpointed_discovery'
     };
     await saveJobCheckpoint(job);
-    logEvent(PIPELINE_STAGES_10[3], 'Saving progress', `Saved ${registry.getAll().length} sources; continuing next search batch automatically...`, 'running');
+    logEvent(
+      PIPELINE_STAGES_10[3],
+      `Continuing search batch (${completedSoFar}/${allQueries.length})`,
+      `Completed ${completedSoFar}/${allQueries.length} searches (${registry.getAll().length} unique sources); automatically running remaining ${remainingPendingQueries} searches in fresh step...`,
+      'running'
+    );
     send({
       checkpointed: true,
       done: false,
       jobId: job.jobId,
-      stage: PIPELINE_STAGES_10[3],
+      stage: 'discovery',
       stepCount,
       nextStepUrl: `/api/research/${job.jobId}/step`,
-      uniqueSources: registry.getAll().length
+      clientCheckpoint: buildCompactClientCheckpoint(job.checkpoint, false),
+      uniqueSources: registry.getAll().length,
+      remainingPendingQueries
     });
     return;
   }
@@ -1964,13 +2310,21 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     entities: Array.from(allDiscoveredEntities)
   });
 
-  // Dedicated Synthesis Checkpoint: when Redis is active and < 20s remains before Stage 9,
-  // hand off to a fresh step so the Report Writer AI gets a full, uninterrupted synthesis window!
+  // Guarantee zero dangling 'pending' or 'running' queries before finalizing
+  for (const q of allQueries) {
+    if (q.status === 'pending' || q.status === 'running') {
+      q.status = 'skipped_budget';
+      q.execution_status = 'skipped_budget';
+    }
+  }
+
+  // Dedicated Multi-Writer Synthesis Checkpoint (Vercel 60s Limit Trick):
+  // When < 24s remains before Stage 9, hand off to a fresh Vercel invocation (works WITH or WITHOUT Redis via clientCheckpoint!)
+  // so the Multi-Writer Report Team gets a full, uninterrupted ~50s synthesis & audit window!
   if (
     !isResumeSynthesize &&
-    hasUpstashRedis() &&
-    remainingMs(stepDeadline) < 20_000 &&
-    stepCount < (budget.maxCheckpoints || 3) + 2 &&
+    remainingMs(stepDeadline) < 24_000 &&
+    stepCount < 10 &&
     !signal?.aborted
   ) {
     job.status = 'checkpointed';
@@ -1993,7 +2347,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       stoppedReason
     };
     await saveJobCheckpoint(job);
-    logEvent(PIPELINE_STAGES_10[8], 'Preparing final report', `Collected ${fullDiscoveryPool.length} sources and ${claims.length} verified findings; opening dedicated synthesis window...`, 'running');
+    logEvent(PIPELINE_STAGES_10[8], 'Opening dedicated multi-writer synthesis window', `Finished all searches (${fullDiscoveryPool.length} clean sources, ${claims.length} verified findings); opening fresh window for parallel report writers...`, 'running');
     send({
       checkpointed: true,
       done: false,
@@ -2001,16 +2355,17 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       stage: 'synthesize',
       stepCount,
       nextStepUrl: `/api/research/${job.jobId}/step`,
+      clientCheckpoint: buildCompactClientCheckpoint(job.checkpoint, true),
       uniqueSources: fullDiscoveryPool.length
     });
     return;
   }
 
-  // Stage 9: Adaptive User-Query-First Verified Report Synthesis (PROTECTED BUDGET — NEVER STARVES!)
-  const synthesisDeadline = Math.max(stepDeadline, Date.now() + Math.max(budget.synthesisReserveMs, 26_000));
-  const reportOnlyDeadline = Math.max(Date.now() + 24_000, synthesisDeadline - 3_500);
-  logEvent(PIPELINE_STAGES_10[8], 'Writing your research report', `Writing your tailored report from ${claims.length} verified findings and ${fullDiscoveryPool.length} clean sources...`, 'running');
-  const report = await synthesizeVerifiedReport({
+  // Stage 9: Multi-Writer Parallel Report Synthesis (PROTECTED BUDGET — NEVER STARVES!)
+  const synthesisDeadline = Math.max(stepDeadline, Date.now() + Math.max(budget.synthesisReserveMs, 28_000));
+  const reportOnlyDeadline = Math.max(Date.now() + 25_000, synthesisDeadline - 4_000);
+  logEvent(PIPELINE_STAGES_10[8], 'Writing your research report', `Coordinating parallel AI writers to answer your prompt directly from ${claims.length} verified findings and ${fullDiscoveryPool.length} clean sources...`, 'running');
+  const synthResult = await synthesizeVerifiedReport({
     rawUserPrompt: job.originalQuery,
     coreSearchTopic,
     classification,
@@ -2019,9 +2374,13 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     claims,
     coverageMatrix,
     gaps,
+    mode: budget.mode,
+    logEvent,
     deadline: reportOnlyDeadline,
     signal
   });
+  const report = typeof synthResult === 'string' ? synthResult : (synthResult?.report || '');
+  const writerTeam = (synthResult && typeof synthResult === 'object') ? (synthResult.writerTeam || null) : null;
 
   // Stage 10: Three Independent Verification Audits (Audit A, Audit B with protected window, Rigorous Audit C)
   const auditBDeadline = Math.max(synthesisDeadline, Date.now() + 5_500);
@@ -2082,6 +2441,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     passagesRejected: totalPassagesRejected,
     roundsCompleted: rounds.length,
     stepsCompleted: stepCount,
+    writersUsed: writerTeam?.succeededWriters || 1,
     stoppedReason,
     durationMs: globalElapsedBeforeStep + (Date.now() - stepStartMs)
   };
@@ -2117,6 +2477,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     evidenceGraph,
     gaps,
     rounds,
+    writerTeam,
     metrics,
     audit
   };
@@ -2232,6 +2593,10 @@ export default async function handler(req) {
         originalQuery = originalQuery || prevJob.originalQuery || prevJob.query;
         body.mode = body.mode || prevJob.mode;
       }
+    } else if (pathParts[1] === 'step' && body.clientCheckpoint && typeof body.clientCheckpoint === 'object') {
+      // Stateless Vercel cold-start fallback: hydrate exact cursor from clientCheckpoint even without Redis!
+      resumeCheckpoint = body.clientCheckpoint;
+      originalQuery = originalQuery || String(body.clientCheckpoint.coreSearchTopic || '').trim();
     }
   }
 
@@ -2281,6 +2646,10 @@ export default async function handler(req) {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
         } catch {}
       };
+      // SSE keep-alive heartbeat every 8s prevents Vercel/CDN/proxy idle disconnects during parallel LLM synthesis
+      const keepAliveTimer = setInterval(() => {
+        try { controller.enqueue(encoder.encode(': keepalive\n\n')); } catch {}
+      }, 8000);
       try {
         await executeOraclePipeline({
           job,
@@ -2296,6 +2665,7 @@ export default async function handler(req) {
         await saveJobCheckpoint(job);
         send({ error: err?.message || 'Research execution failed', jobId });
       } finally {
+        clearInterval(keepAliveTimer);
         ACTIVE_CONTROLLERS.delete(jobId);
         try { controller.close(); } catch {}
       }
