@@ -50,12 +50,12 @@ const IMAGE_LAYOUTS = new Set([
 ]);
 
 export const THEME_PALETTES = Object.freeze([
-  { id: 'obsidian-aurora', name: 'Obsidian Aurora', mode: 'dark', bg: '#0B1020', surface: '#131B31', ink: '#F8FAFC', muted: '#94A3B8', a: '#38BDF8', b: '#818CF8', c: '#34D399' },
-  { id: 'swiss-paper', name: 'Swiss Editorial', mode: 'light', bg: '#F8F7F4', surface: '#FFFFFF', ink: '#111827', muted: '#4B5563', a: '#1D4ED8', b: '#0F766E', c: '#B45309' },
-  { id: 'deep-cobalt', name: 'Deep Cobalt', mode: 'dark', bg: '#071326', surface: '#0F203D', ink: '#F8FAFC', muted: '#93B0D1', a: '#60A5FA', b: '#2DD4BF', c: '#A78BFA' },
-  { id: 'executive-gold', name: 'Executive Gold', mode: 'dark', bg: '#110E0A', surface: '#1D1811', ink: '#FFFDF7', muted: '#C4B9A5', a: '#F59E0B', b: '#D97706', c: '#FCD34D' },
-  { id: 'forest-ink', name: 'Forest Ink', mode: 'dark', bg: '#071510', surface: '#0E241C', ink: '#F0FDF4', muted: '#9EC5B5', a: '#34D399', b: '#22D3EE', c: '#A3E635' },
-  { id: 'editorial-warm', name: 'Editorial Warm', mode: 'light', bg: '#FDFBF7', surface: '#FFFFFF', ink: '#1C1917', muted: '#57534E', a: '#C2410C', b: '#0F766E', c: '#B45309' }
+  { id: 'obsidian-aurora', name: 'Obsidian Aurora', mode: 'dark', bg: '#080D1A', surface: '#111A2E', surfaceAlt: '#17233D', ink: '#F8FAFC', muted: '#CBD5E1', a: '#38BDF8', b: '#A78BFA', c: '#34D399', headingFont: 'Segoe UI', bodyFont: 'Segoe UI' },
+  { id: 'swiss-paper', name: 'Swiss Editorial', mode: 'light', bg: '#F7F6F2', surface: '#FFFFFF', surfaceAlt: '#EEF0F4', ink: '#0F172A', muted: '#334155', a: '#1D4ED8', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI' },
+  { id: 'deep-cobalt', name: 'Deep Cobalt', mode: 'dark', bg: '#061121', surface: '#0E1F3A', surfaceAlt: '#152B4D', ink: '#F8FAFC', muted: '#CBD5E1', a: '#60A5FA', b: '#2DD4BF', c: '#C084FC', headingFont: 'Segoe UI', bodyFont: 'Segoe UI' },
+  { id: 'executive-gold', name: 'Executive Gold', mode: 'dark', bg: '#0F0C08', surface: '#1C1610', surfaceAlt: '#261E16', ink: '#FFFDF7', muted: '#DDD2BE', a: '#F59E0B', b: '#FBBF24', c: '#FB923C', headingFont: 'Georgia', bodyFont: 'Segoe UI' },
+  { id: 'forest-ink', name: 'Forest Ink', mode: 'dark', bg: '#06130E', surface: '#0D221A', surfaceAlt: '#133025', ink: '#F0FDF4', muted: '#C7E2D6', a: '#34D399', b: '#22D3EE', c: '#A3E635', headingFont: 'Segoe UI', bodyFont: 'Segoe UI' },
+  { id: 'editorial-warm', name: 'Editorial Warm', mode: 'light', bg: '#FCF9F2', surface: '#FFFFFF', surfaceAlt: '#F3ECE1', ink: '#1C1917', muted: '#44403C', a: '#C2410C', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI' }
 ]);
 
 function cleanString(value, maxChars = 4000) {
@@ -615,7 +615,7 @@ For each slide, include:
 - For bento_grid: include "columns": [{ "tag", "heading", "body", "points": [] }] (3 or 4 cards).
 - For timeline_roadmap: include "timeline": [{ "step", "title", "detail" }] (4 or 5 chronological milestones).
 - For comparison_matrix: include "table": { "headers": [...], "rows": [[...]] } (3-4 columns, 3-5 rows).
-- For data_chart: include "chart": { "type": "bar"|"line"|"doughnut", "seriesName", "unit", "labels": [...], "values": [numbers...] } (4-6 real or well-grounded benchmark data points) plus 2-3 "bullets" explaining the trend.
+- For data_chart: include "chart": { "type": "bar"|"line"|"doughnut", "seriesName", "unit", "labels": [...], "values": [numbers...] } (4-6 real benchmark data points on a COMPARABLE scale where max/min ratio <= 25 so every bar is clearly visible — use log10 or percentage units if spanning orders of magnitude) plus 2-3 "bullets" explaining the trend. Use clean math/scientific notation (e.g. "2.0 × 10³⁰ kg" or "$E = mc^2$") rather than raw ASCII hacks.
 - For full_image_quote: include "quote" and "quoteAuthor".
 Keep every text field concise so it fits cleanly on a 16:9 slide with zero overflow.`;
 

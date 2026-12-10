@@ -93,8 +93,23 @@ function createZipBuffer(entries) {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
+const SUP_MAP = { '0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹','+':'⁺','-':'⁻','=':'⁼','(':'⁽',')':'⁾','n':'ⁿ','i':'ⁱ','x':'ˣ' };
+const SUB_MAP = { '0':'₀','1':'₁','2':'₂','3':'₃','4':'₄','5':'₅','6':'₆','7':'₇','8':'₈','9':'₉','+':'₊','-':'₋','a':'ₐ','e':'ₑ','i':'ᵢ','n':'ₙ','o':'ₒ','x':'ₓ' };
+function formatMathText(raw) {
+  let s = String(raw ?? '');
+  s = s.replace(/\$\$([\s\S]*?)\$\$/g, '$1').replace(/\\\(([\s\S]*?)\\\)/g, '$1').replace(/\$([^$\n]{1,120})\$/g, '$1');
+  s = s.replace(/\\times\b/g, '×').replace(/\\cdot\b/g, '·').replace(/\\pm\b/g, '±').replace(/\\approx\b/g, '≈')
+       .replace(/\\leq\b/g, '≤').replace(/\\geq\b/g, '≥').replace(/\\neq\b/g, '≠').replace(/\\infty\b/g, '∞')
+       .replace(/\\odot\b/g, '☉').replace(/\\alpha\b/g, 'α').replace(/\\beta\b/g, 'β').replace(/\\Delta\b/g, 'Δ').replace(/\\pi\b/g, 'π');
+  s = s.replace(/(\d(?:\.\d+)?)\s*[xX*]\s*10\^\{?([+-]?\d+)\}?/g, (_, c, e) => c + ' × 10' + e.split('').map(k => SUP_MAP[k] || k).join(''));
+  s = s.replace(/\^\{([^{}]{1,10})\}/g, (_, e) => e.split('').map(k => SUP_MAP[k] || k).join(''));
+  s = s.replace(/\^([+-]?\d+|[nxi])\b/g, (_, e) => e.split('').map(k => SUP_MAP[k] || k).join(''));
+  s = s.replace(/([A-Za-z])_(\d{1,3})/g, (_, b, sub) => b + sub.split('').map(k => SUB_MAP[k] || k).join(''));
+  return s;
+}
+
 function xmlEsc(str) {
-  return String(str ?? '')
+  return formatMathText(str)
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -119,7 +134,7 @@ function buildTextBoxXml(id, name, x, y, cx, cy, paragraphs, fillHex = null) {
     const italic = p.italic ? ' i="1"' : '';
     const align = p.align || 'l';
     const bulletXml = p.bullet ? '<a:buChar char="•"/>' : '<a:buNone/>';
-    return `<a:p><a:pPr algn="${align}" marL="${p.bullet ? 228600 : 0}" indent="${p.bullet ? -171450 : 0}">${bulletXml}</a:pPr><a:r><a:rPr lang="en-US" sz="${size}"${bold}${italic} dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${xmlEsc(p.text || '')}</a:t></a:r></a:p>`;
+    return `<a:p><a:pPr algn="${align}" marL="${p.bullet ? 228600 : 0}" indent="${p.bullet ? -171450 : 0}">${bulletXml}</a:pPr><a:r><a:rPr lang="en-US" sz="${size}"${bold}${italic} dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>${xmlEsc(p.text || '')}</a:t></a:r></a:p>`;
   }).join('');
 
   return `<p:sp>
@@ -156,7 +171,7 @@ function buildSlideXml(slide, index, total, palette) {
   const H = 6858000;
   const bg = hexNoHash(palette.bg, '0F172A');
   const ink = hexNoHash(palette.ink, 'F8FAFC');
-  const muted = hexNoHash(palette.muted, '94A3B8');
+  const muted = hexNoHash(palette.muted, 'CBD5E1');
   const accent = hexNoHash(palette.a, '38BDF8');
   const shapes = [];
   let sid = 2;
@@ -355,8 +370,8 @@ export function buildFailsafePptxBuffer(payload) {
       <a:hlink><a:srgbClr val="38BDF8"/></a:hlink><a:folHlink><a:srgbClr val="818CF8"/></a:folHlink>
     </a:clrScheme>
     <a:fontScheme name="ArixFonts">
-      <a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
-      <a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>
+      <a:majorFont><a:latin typeface="Segoe UI"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
+      <a:minorFont><a:latin typeface="Segoe UI"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>
     </a:fontScheme>
     <a:fmtScheme name="ArixFmt">
       <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>

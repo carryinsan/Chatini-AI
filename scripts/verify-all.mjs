@@ -502,7 +502,12 @@ assert(appHtml.includes('getWorkspaceExport:') && appHtml.includes('markSessionS
   const studioSrc = fs.readFileSync('lib/arix-ppt-studio.js', 'utf8');
   assert(studioSrc.includes('mountPresentationStudio') && studioSrc.includes('exportFailsafePPTX'), 'V8: Live Slide Studio exports mount & failsafe PPTX');
   assert(studioSrc.includes('/api/pptx-export') && studioSrc.includes('/api/image-search'), 'V8: Live Slide Studio wires live image swapper & server failsafe fallback');
-  assert(studioSrc.includes("LAYOUT_16x9"), 'V8: Live Slide Studio enforces 16:9 widescreen PPTX master');
+  assert(studioSrc.includes("LAYOUT_WIDE"), 'V8: Live Slide Studio enforces true 13.333x7.5 LAYOUT_WIDE 16:9 widescreen master');
+  const pptMod = await import('../lib/arix-ppt-studio.js');
+  assert(pptMod.formatMathForDisplay('2.0x10^30 kg') === '2.0 × 10³⁰ kg', 'V8: PPT math formatter renders scientific superscripts cleanly');
+  assert(pptMod.formatMathForDisplay('$E = mc^2$') === 'E = mc²', 'V8: PPT math formatter renders LaTeX formulas cleanly');
+  assert(pptMod.ensureReadableColor('FFFFFF', 'FFFFFF', 5.0) === '0F172A', 'V8: PPT WCAG contrast guard eliminates white-on-white camouflage');
+  assert(pptMod.ensureReadableColor('111827', '080D1A', 5.0) === 'F8FAFC', 'V8: PPT WCAG contrast guard eliminates dark-on-dark camouflage');
 
   const appSrcV8 = fs.readFileSync('app.html', 'utf8');
   assert(appSrcV8.includes('./lib/arix-ppt-studio.js'), 'V8: app.html loads lib/arix-ppt-studio.js');
