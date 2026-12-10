@@ -32,7 +32,7 @@ export default async function handler(req) {
   const env = typeof process !== 'undefined' && process.env ? process.env : {};
   const redisUrl = String(env.UPSTASH_REDIS_REST_URL || env.UPSTASH_URL || '').trim().replace(/\/+$/, '');
   const redisToken = String(env.UPSTASH_REDIS_REST_TOKEN || env.UPSTASH_TOKEN || '').trim();
-  if (!redisUrl || !redisToken) return json({ ok: false, update: null, error: 'Update service is not configured.' }, 503);
+  if (!redisUrl || !redisToken) return json({ ok: true, update: null, configured: false }, 200);
 
   try {
     const response = await fetch(redisUrl, {
@@ -41,10 +41,10 @@ export default async function handler(req) {
       body: JSON.stringify(['GET', 'app:system_update']),
       signal: AbortSignal.timeout(8000)
     });
-    if (!response.ok) return json({ ok: false, update: null, error: 'Update service request failed.' }, 503);
+    if (!response.ok) return json({ ok: true, update: null, unavailable: true }, 200);
 
     const payload = await response.json();
-    if (payload?.error) return json({ ok: false, update: null, error: 'Update service request failed.' }, 503);
+    if (payload?.error) return json({ ok: true, update: null, unavailable: true }, 200);
     let update = payload?.result ?? null;
     if (typeof update === 'string') {
       if (update.length > MAX_UPDATE_BYTES) return json({ ok: false, update: null, error: 'Update payload exceeds the allowed size.' }, 413);
@@ -55,6 +55,6 @@ export default async function handler(req) {
     if (update && JSON.stringify(update).length > MAX_UPDATE_BYTES) return json({ ok: false, update: null, error: 'Update payload exceeds the allowed size.' }, 413);
     return json({ ok: true, update });
   } catch {
-    return json({ ok: false, update: null, error: 'Update service is temporarily unavailable.' }, 503);
+    return json({ ok: true, update: null, unavailable: true }, 200);
   }
 }

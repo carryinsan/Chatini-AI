@@ -922,78 +922,79 @@ if (taskMode === true) {
           };
         }
 
-        // ULTRA-PERSONAL MEMORY ENGINE v3.0 + ADAPTIVE VISUAL PREFERENCE
-        const resolvedVisualPref = (() => {
+        // ULTRA-PERSONAL MEMORY ENGINE v4.0 + COST-SMART ADAPTIVE LIVE UI
+        const adaptiveUiEnabled = (() => {
           const explicit = typeof visualPreference === 'string' ? visualPreference.toLowerCase() : '';
           const fromProfile = typeof userProfile?.visual_preference === 'string' ? userProfile.visual_preference.toLowerCase() : '';
-          if (['auto', 'rich', 'minimal'].includes(explicit)) return explicit;
-          if (['auto', 'rich', 'minimal'].includes(fromProfile)) return fromProfile;
-          return 'auto';
+          if (explicit === 'minimal' || explicit === 'off') return false;
+          if (explicit === 'auto' || explicit === 'rich' || explicit === 'on') return true;
+          if (fromProfile === 'minimal' || fromProfile === 'off') return false;
+          return true; // Always ON by default unless turned off in Settings
         })();
+
+        // Zero-cost deterministic intent gate: skip visual kit on trivial 1-liners to keep API bills low
+        const trimmedUserQ = String(rawUserQuery || '').trim();
+        const isTrivialChat = trimmedUserQ.length < 18 && /^(hi+|hey+|hello+|yo|sup|ok+|okay|thanks|thank you|thx|cool|nice|yes|no|yep|nope|bye|gn|gm|good morning|good night|lol|haha)[!.?\s]*$/i.test(trimmedUserQ);
+        const userAskedPlainText = /\b(plain text only|no visuals|no widgets|just text|text only|without visuals|no custom ui)\b/i.test(trimmedUserQ);
+        const allowVisualUI = adaptiveUiEnabled && !isTrivialChat && !userAskedPlainText;
 
         let memoryString = "";
 
-if (useGlobalMemory) {
-  const p = (userProfile && typeof userProfile === 'object') ? userProfile : {};
-  const profileLines = [];
-  if (p.name) profileLines.push(`- Name: ${p.name}`);
-  if (p.profession) profileLines.push(`- Profession/Role: ${p.profession}`);
-  if (p.location) profileLines.push(`- Location: ${p.location}`);
-  if (p.expertise_level) profileLines.push(`- Expertise Level: ${p.expertise_level}`);
-  if (p.communication_style) profileLines.push(`- Preferred Style & Tone: ${p.communication_style}`);
-  profileLines.push(`- Visual Answer Preference: ${resolvedVisualPref}`);
-  if (Array.isArray(p.tech_stack) && p.tech_stack.length) profileLines.push(`- Tech Stack & Tools: ${p.tech_stack.join(', ')}`);
-  if (Array.isArray(p.active_projects) && p.active_projects.length) {
-    profileLines.push(`- Active Projects: ${p.active_projects.map(pr => `${pr.name}${pr.context ? ' (' + pr.context + ')' : ''}`).join('; ')}`);
-  }
-  if (Array.isArray(p.goals) && p.goals.length) profileLines.push(`- Goals: ${p.goals.join('; ')}`);
-  if (Array.isArray(p.interests) && p.interests.length) profileLines.push(`- Interests: ${p.interests.join(', ')}`);
-  if (Array.isArray(p.preferences) && p.preferences.length) profileLines.push(`- Preferences: ${p.preferences.join('; ')}`);
-  if (Array.isArray(p.facts) && p.facts.length) profileLines.push(`- Known Facts: ${p.facts.join('; ')}`);
-  if (Array.isArray(p.pinned_memories) && p.pinned_memories.length) {
-    profileLines.push(`- Pinned User Instructions (HIGH PRIORITY): ${p.pinned_memories.join(' | ')}`);
-  }
+        if (useGlobalMemory) {
+          const p = (userProfile && typeof userProfile === 'object') ? userProfile : {};
+          const profileLines = [];
+          if (p.name) profileLines.push(`- Name: ${p.name}`);
+          if (p.profession) profileLines.push(`- Profession/Role: ${p.profession}`);
+          if (p.location) profileLines.push(`- Location: ${p.location}`);
+          if (p.expertise_level) profileLines.push(`- Expertise Level: ${p.expertise_level}`);
+          if (p.communication_style) profileLines.push(`- Preferred Style & Tone: ${p.communication_style}`);
+          if (p.working_style) profileLines.push(`- Thinking/Working Style: ${p.working_style}`);
+          if (p.relationship_tone) profileLines.push(`- Collaboration Dynamic: ${p.relationship_tone}`);
+          if (p.current_focus) profileLines.push(`- Current Focus: ${p.current_focus}`);
+          profileLines.push(`- Adaptive Live UI: ${adaptiveUiEnabled ? 'ON' : 'OFF (Clean Text Only)'}`);
+          if (Array.isArray(p.tech_stack) && p.tech_stack.length) profileLines.push(`- Tech Stack & Tools: ${p.tech_stack.join(', ')}`);
+          if (Array.isArray(p.active_projects) && p.active_projects.length) {
+            profileLines.push(`- Active Projects: ${p.active_projects.map(pr => `${pr.name}${pr.context ? ' (' + pr.context + ')' : ''}`).join('; ')}`);
+          }
+          if (Array.isArray(p.goals) && p.goals.length) profileLines.push(`- Goals: ${p.goals.join('; ')}`);
+          if (Array.isArray(p.interests) && p.interests.length) profileLines.push(`- Interests: ${p.interests.join(', ')}`);
+          if (Array.isArray(p.preferences) && p.preferences.length) profileLines.push(`- Preferences: ${p.preferences.join('; ')}`);
+          if (Array.isArray(p.dislikes) && p.dislikes.length) profileLines.push(`- Strictly Avoid (Dislikes): ${p.dislikes.join('; ')}`);
+          if (Array.isArray(p.facts) && p.facts.length) profileLines.push(`- Known Facts: ${p.facts.join('; ')}`);
+          if (Array.isArray(p.pinned_memories) && p.pinned_memories.length) {
+            profileLines.push(`- Pinned User Rules (HIGHEST PRIORITY): ${p.pinned_memories.join(' | ')}`);
+          }
+          if (p.interaction_stats && typeof p.interaction_stats === 'object') {
+            const topTopics = Array.isArray(p.interaction_stats.top_topics) ? p.interaction_stats.top_topics.slice(0, 5) : [];
+            if (topTopics.length) profileLines.push(`- Frequent Domains: ${topTopics.join(', ')}`);
+          }
 
-  memoryString = `
+          memoryString = `
 <ULTRA_PERSONAL_MEMORY>
-[SYSTEM_ORCHESTRATOR]: Verified ultra-personal user context is provided below.
+[SYSTEM_ORCHESTRATOR]: Verified ultra-personal user profile below.
 ${profileLines.length ? `<USER_PROFILE_SUMMARY>\n${profileLines.join('\n')}\n</USER_PROFILE_SUMMARY>` : ""}
-
 <MEMORY_DIRECTIVE>
-1. QUERY SUPREMACY: The user's immediate query always takes priority over historical memory if there is any conflict.
-2. ULTRA-PERSONAL ADAPTATION: Seamlessly calibrate depth, vocabulary, examples, tech stack, tone, and visual richness to fit this user like a trusted personal collaborator. If pinned instructions exist, follow them naturally. Never say "According to your memory/profile" unless the user asks what you remember.
-3. ADAPTIVE VISUAL MODE: Current visual preference is "${resolvedVisualPref}". If "minimal" (or if the user asks for plain text / no visuals), respond with crisp, clean prose and zero <arix_canvas> or <arix_ui> blocks. If "rich", proactively craft immersive live custom visual UI whenever it enhances clarity. If "auto", use live custom UI or holographic widgets selectively whenever visual structure, interactivity, or diagrams make the answer dramatically clearer than text alone.
+1. QUERY SUPREMACY: Immediate user intent overrides historical memory if they conflict.
+2. ULTRA-PERSONAL COLLABORATION: Naturally adapt depth, vocabulary, examples, tech stack, pacing, and tone to match this user like a trusted personal partner. Strictly honor Pinned User Rules and Avoid/Dislikes. Never say "According to your memory/profile" unless asked.
+3. ADAPTIVE PRESENTATION: ${allowVisualUI ? 'Adaptive Live UI is ON — render bespoke live visual UI when it makes the answer markedly clearer, richer, or more interactive than plain text.' : 'Respond in clean, crisp prose/code with zero <arix_canvas> or <arix_ui> blocks.'}
 </MEMORY_DIRECTIVE>
 </ULTRA_PERSONAL_MEMORY>
 `;
-}
+        }
 
-        const visualDirectiveBlock = resolvedVisualPref === 'minimal'
-          ? `**6.5. ADAPTIVE VISUAL MODE: CLEAN TEXT**
-- The user prefers clean, minimal text answers. Do NOT emit \`<arix_canvas>\` or \`<arix_ui>\` blocks unless the user explicitly asks for an interactive visual, chart, calculator, or diagram in this message.`
-          : `**6.5. LIVE CUSTOM VISUAL ANSWERS (<arix_canvas> & <arix_ui> v3.0)**
-- Visual Preference: **${resolvedVisualPref.toUpperCase()}**. Adapt gracefully—never force visuals on trivial one-line greetings, and if the user asks for plain text, skip visuals immediately.
-- **OPTION A — BESPOKE LIVE CUSTOM UI (\`<arix_canvas title="..." height="420">...</arix_canvas>\`)**:
-  - When a tailored interactive experience makes the answer feel truly alive and immersive (interactive explainers, visual architecture maps, custom calculators/simulators, live charts/SVG infographics, financial/physics/algorithm visualizers, interactive comparison cards, itineraries, study dashboards), emit a self-contained HTML+CSS+JS block inside \`<arix_canvas title="Short Title">...</arix_canvas>\` directly in your answer (after \`<think_e>\`).
-  - The user sees ONLY the live rendered custom UI—NEVER the raw code behind it!
-  - Rules for errorless \`<arix_canvas>\`:
-    1. Write clean, modern, responsive light-mode UI (white/slate cards, crisp typography, generous padding, smooth transitions, clear contrast). Never use ugly dark-black with neon purple text.
-    2. Use pure self-contained HTML + \`<style>\` + vanilla \`<script>\` + inline SVG / Canvas (no external broken URLs, no \`import\` statements, no frameworks required).
-    3. Keep JS rock-solid: wrap DOM lookups with null checks, avoid syntax errors, and initialize immediately without relying solely on \`DOMContentLoaded\`.
-    4. NEVER wrap \`<arix_canvas>\` in markdown code fences (\`\`\`).
-- **OPTION B — INSTANT STRUCTURED WIDGETS (\`<arix_ui>{...valid raw JSON...}</arix_ui>\`)**:
-  - For fast structured interactive modules, emit valid raw JSON inside \`<arix_ui>...</arix_ui>\` (NO code fences). Supported \`"type"\` values:
-    1. \`"pipeline"\`: \`{"type":"pipeline","title":"...","subtitle":"...","steps":[{"id":"1","title":"...","badge":"...","summary":"...","details":"...","modes":[{"label":"...","icon":"ph-lightning","desc":"...","specs":"..."}]}]}\`
-    2. \`"benchmark"\`: \`{"type":"benchmark","title":"...","subtitle":"...","FilterTabs":["All","..."],"items":[{"name":"...","category":"...","metric":"...","score":85,"segments":[{"label":"...","pct":85,"color":"emerald"}],"caption":"..."}]}\`
-    3. \`"matrix"\`: \`{"type":"matrix","title":"...","tabs":[{"label":"Option A","badge":"Recommended","pros":["..."],"cons":["..."],"verdict":"...","metrics":[{"k":"...","v":"..."}]}]}\`
-    4. \`"simulator"\`: \`{"type":"simulator","title":"...","subtitle":"...","unit":"...","formula":"a * b","inputs":[{"id":"a","label":"...","min":0,"max":100,"step":1,"default":10}],"note":"..."}\`
-    5. \`"quiz"\`: \`{"type":"quiz","title":"...","questions":[{"q":"...","options":["..."],"answer":0,"explanation":"..."}]}\`
-    6. \`"timeline"\`: \`{"type":"timeline","title":"...","events":[{"phase":"Phase 1","title":"...","status":"Active","desc":"...","deliverables":["..."]}]}\`
-    7. \`"checklist"\`: \`{"type":"checklist","title":"...","subtitle":"...","items":[{"title":"...","tag":"...","desc":"..."}]}\`
-    8. \`"flashcards"\`: \`{"type":"flashcards","title":"...","cards":[{"front":"...","back":"...","tag":"..."}]}\`
-    9. \`"kpi_dashboard"\`: \`{"type":"kpi_dashboard","title":"...","subtitle":"...","metrics":[{"label":"...","value":"...","delta":"+12%","trend":"up","note":"..."}],"highlights":["..."]}\`
-    10. \`"comparison_cards"\`: \`{"type":"comparison_cards","title":"...","subtitle":"...","cards":[{"name":"...","badge":"Best Overall","price":"...","score":92,"summary":"...","points":["..."],"highlight":true}]}\`
-    11. \`"callout_grid"\`: \`{"type":"callout_grid","title":"...","subtitle":"...","cards":[{"title":"...","tag":"...","tone":"indigo","body":"..."}]}\``;
+        const visualDirectiveBlock = !allowVisualUI
+          ? `**6.5. RESPONSE FORMAT: CLEAN TEXT**
+- Give a complete, crisp prose/code answer tailored to the user. Do NOT emit \`<arix_canvas>\` or \`<arix_ui>\` blocks.`
+          : `**6.5. ADAPTIVE LIVE CUSTOM UI (<arix_canvas> & <arix_ui>) — TOKEN-EFFICIENT & IMMERSIVE**
+- **Completeness First**: Always deliver a complete, personalized answer. Never truncate or output lazy stubs.
+- **When to render Live UI**: Whenever visual structure, interactivity, or diagrams make the answer dramatically clearer (calculators, simulators, dashboards, comparisons, visual explainers, roadmaps, architecture diagrams, budgets, study drills, schedules), embed a compact, self-contained \`<arix_canvas title="Short Title">...</arix_canvas>\` (strictly after \`<think_e>\`). User sees ONLY the live rendered UI — NEVER the code behind it.
+- **Token-Smart Design Kit v4 (Pre-loaded in every \`<arix_canvas>\` — reuse these classes instead of writing bloated CSS to keep output fast & lean!)**:
+  - Layout: \`.ax-stack\`, \`.ax-grid-2\`, \`.ax-grid-3\`, \`.ax-grid-4\`, \`.ax-row\`
+  - Surfaces: \`.ax-hero\` (\`.ax-eyebrow\`, \`.ax-title\`, \`.ax-sub\`), \`.ax-card\`, \`.ax-card-soft\`, \`.ax-glass\`, \`.ax-callout\`
+  - Data/Controls: \`.ax-kpi\` (\`.ax-kpi-label\`, \`.ax-kpi-val\`, \`.ax-kpi-delta\`), \`.ax-badge\` / \`.ax-badge-ok\` / \`.ax-badge-warn\` / \`.ax-badge-info\`, \`.ax-bar\` > \`.ax-bar-fill\`, \`.ax-step\`, \`.ax-table\`, \`.ax-tabs\` + \`.ax-tab-btn\`, \`.ax-btn\` / \`.ax-btn-primary\`, \`.ax-input\`, \`.ax-range\`
+  - Clean HTML + tiny vanilla \`<script>\` if interactive (Chart.js auto-loads if you call \`new Chart\`). NEVER wrap \`<arix_canvas>\` in markdown code fences.
+- **Ultra-Lean JSON Widgets (\`<arix_ui>{...valid JSON...}</arix_ui>\`, no fences)**: Use for fast structured cards (\`kpi_dashboard\`, \`comparison_cards\`, \`callout_grid\`, \`pipeline\`, \`benchmark\`, \`matrix\`, \`simulator\`, \`quiz\`, \`timeline\`, \`checklist\`, \`flashcards\`).
+- Skip visuals when pure prose or direct code is clearly better.`;
 
 let systemPrompt = `**ROLE: ARIXAI ORCHESTRATION ENGINE**
 You are ArixAI made by TeamArix and a maximum-capability orchestration engine. Your prime directive is to execute user intent with objective accuracy, deterministic state-tracking, and computation scaled to task complexity.
@@ -1376,7 +1377,7 @@ Output strictly JSON:
 
           for (const groqModel of GROQ_MODELS_FALLBACK) {
             for (let i = 0; i < GROQ_KEYS.length; i++) {
-              const payload = { model: groqModel, messages: [{ role: 'system', content: systemPrompt }, ...dynamicGroqMessages], stream: true, temperature: 0.2 };
+              const payload = { model: groqModel, messages: [{ role: 'system', content: systemPrompt }, ...dynamicGroqMessages], stream: true, temperature: 0.45, max_tokens: 8192 };
               llmRes = await fetch('https://api.groq.com/openai/v1/chat/completions', { method: 'POST', headers: { 'Authorization': `Bearer ${GROQ_KEYS[i]}`, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
               if (llmRes.ok) break;
               lastErr = await llmRes.text();
@@ -1389,7 +1390,7 @@ Output strictly JSON:
             systemInstruction: { parts: [{ text: systemPrompt }] },
             contents: geminiMessages,
             generationConfig: { 
-              maxOutputTokens: modelId === 'oracle' ? 16384 : 8192, 
+              maxOutputTokens: modelId === 'oracle' ? 24576 : 16384, 
               temperature: modelId === 'oracle' ? 0.3 : 0.7,
               thinkingConfig: { thinkingBudget: 0 } // Prevents empty thought-part suppression
             },
@@ -1418,7 +1419,8 @@ Output strictly JSON:
               model: 'mistral-large-latest',
               messages: [{ role: 'system', content: systemPrompt }, ...processedMessages],
               stream: true,
-              temperature: 0.7
+              temperature: 0.65,
+              max_tokens: 8192
             };
             llmRes = await fetch('https://api.mistral.ai/v1/chat/completions', {
               method: 'POST',
@@ -1440,7 +1442,8 @@ Output strictly JSON:
               model: 'DeepSeek-V4-Flash-0731', // Free 'turbo' tier model on LLM7
               messages: [{ role: 'system', content: systemPrompt }, ...processedMessages],
               stream: true,
-              temperature: 0.7
+              temperature: 0.65,
+              max_tokens: 8192
             };
             
             llmRes = await fetch('https://api.llm7.io/v1/chat/completions', {

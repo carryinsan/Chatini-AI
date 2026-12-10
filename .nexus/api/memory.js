@@ -104,12 +104,12 @@ export default async function handler(req) {
                 : {};
 
         // ------------------------------------------------------------
-        // 4. Ultra-Personal Memory Extraction System Prompt (v3.0)
+        // 4. Ultra-Personal Adaptive Memory Consolidation Engine (v4.0)
         // ------------------------------------------------------------
         const systemPrompt = `
-You are ArixAI's Ultra-Personal Memory Consolidation Engine (v3.0).
+You are ArixAI's Ultra-Personal Adaptive Memory Consolidation Engine (v4.0).
 
-Analyze the provided chat history and merge any durable, high-value personal context into the user's evolving profile.
+Analyze the provided chat history and merge durable, high-value personal context into the user's evolving profile so ArixAI feels like a deeply perceptive, ultra-personal collaborator.
 
 Extract ONLY durable, genuinely useful personalization signals:
 - name / preferred nickname
@@ -117,12 +117,16 @@ Extract ONLY durable, genuinely useful personalization signals:
 - stable location or region/timezone cues (if explicitly mentioned)
 - expertise_level ("beginner", "intermediate", "advanced", or "expert" — inferred from how they talk and work)
 - communication_style (e.g., "concise & direct", "detailed & structured", "casual & warm", "technical & rigorous", "step-by-step")
-- visual_preference ("auto", "rich", or "minimal" — set "minimal" if user dislikes widgets/visuals/cards and prefers plain text; set "rich" if user loves visual/interactive answers; otherwise preserve existing or "auto")
+- working_style (how they think & learn: e.g., "visual-first", "code-first", "first-principles", "executive summary then deep-dive")
+- relationship_tone (preferred dynamic: e.g., "sharp co-founder", "senior engineering partner", "warm mentor", "fast direct peer")
+- current_focus (single concise sentence describing what they are actively building, studying, or solving right now)
+- visual_preference ("auto" or "minimal" — set "minimal" ONLY if user explicitly dislikes visual cards/widgets and wants plain text; otherwise preserve existing or "auto")
 - tech_stack (programming languages, frameworks, tools, platforms they use)
 - active_projects (short objects: {"name": "...", "context": "..."} for ongoing builds/work)
 - goals (short-term or long-term goals they mentioned)
 - interests (recurring topics, hobbies, domains)
 - preferences (durable formatting, tone, language, workflow, or response style preferences)
+- dislikes (things the user explicitly dislikes or wants ArixAI to avoid — e.g., "no fluff", "no emojis", "avoid verbose intros")
 - facts (other helpful durable personal facts)
 
 STRICTLY DO NOT STORE:
@@ -145,12 +149,16 @@ JSON SCHEMA:
   "location": "string or null",
   "expertise_level": "beginner | intermediate | advanced | expert | null",
   "communication_style": "string or null",
-  "visual_preference": "auto | rich | minimal",
+  "working_style": "string or null",
+  "relationship_tone": "string or null",
+  "current_focus": "string or null",
+  "visual_preference": "auto | minimal",
   "tech_stack": ["string"],
   "active_projects": [{"name": "string", "context": "string"}],
   "goals": ["string"],
   "interests": ["string"],
   "preferences": ["string"],
+  "dislikes": ["string"],
   "facts": ["string"],
   "pinned_memories": ["string"]
 }
@@ -330,12 +338,15 @@ JSON SCHEMA:
             return out.slice(0, 15);
         };
 
-        const validVisual = ['auto', 'rich', 'minimal'];
-        const rawVisual = cleanStr(parsedProfile?.visual_preference, 20)?.toLowerCase();
-        const existingVisual = cleanStr(existingProfile?.visual_preference, 20)?.toLowerCase();
-        const visualPreference = validVisual.includes(rawVisual)
-            ? rawVisual
-            : (validVisual.includes(existingVisual) ? existingVisual : 'auto');
+        const normalizeVisual = (v) => {
+            const low = cleanStr(v, 20)?.toLowerCase();
+            if (low === 'minimal' || low === 'off') return 'minimal';
+            if (low === 'auto' || low === 'rich' || low === 'on') return 'auto';
+            return null;
+        };
+        const visualPreference = normalizeVisual(parsedProfile?.visual_preference)
+            ?? normalizeVisual(existingProfile?.visual_preference)
+            ?? 'auto';
 
         const validLevels = ['beginner', 'intermediate', 'advanced', 'expert'];
         const rawLevel = cleanStr(parsedProfile?.expertise_level, 20)?.toLowerCase();
@@ -355,21 +366,28 @@ JSON SCHEMA:
         );
 
         const updatedProfile = {
-            memory_version: 3,
+            memory_version: 4,
             last_updated: new Date().toISOString(),
             name: cleanStr(parsedProfile?.name, 80) ?? cleanStr(existingProfile?.name, 80),
             profession: cleanStr(parsedProfile?.profession, 120) ?? cleanStr(existingProfile?.profession, 120),
             location: cleanStr(parsedProfile?.location, 100) ?? cleanStr(existingProfile?.location, 100),
             expertise_level: expertiseLevel,
             communication_style: cleanStr(parsedProfile?.communication_style, 120) ?? cleanStr(existingProfile?.communication_style, 120),
+            working_style: cleanStr(parsedProfile?.working_style, 140) ?? cleanStr(existingProfile?.working_style, 140),
+            relationship_tone: cleanStr(parsedProfile?.relationship_tone, 120) ?? cleanStr(existingProfile?.relationship_tone, 120),
+            current_focus: cleanStr(parsedProfile?.current_focus, 180) ?? cleanStr(existingProfile?.current_focus, 180),
             visual_preference: visualPreference,
             tech_stack: dedupeList(parsedProfile?.tech_stack, existingProfile?.tech_stack, 40),
             active_projects: normalizeProjects(parsedProfile?.active_projects, existingProfile?.active_projects),
             goals: dedupeList(parsedProfile?.goals, existingProfile?.goals, 25),
             interests: dedupeList(parsedProfile?.interests, existingProfile?.interests, 35),
             preferences: dedupeList(parsedProfile?.preferences, existingProfile?.preferences, 50),
+            dislikes: dedupeList(parsedProfile?.dislikes, existingProfile?.dislikes, 30),
             facts: dedupeList(parsedProfile?.facts, existingProfile?.facts, 100),
-            pinned_memories: pinnedMemories
+            pinned_memories: pinnedMemories,
+            interaction_stats: (existingProfile?.interaction_stats && typeof existingProfile.interaction_stats === 'object')
+                ? existingProfile.interaction_stats
+                : undefined
         };
 
         return jsonResponse(

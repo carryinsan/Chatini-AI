@@ -5,6 +5,102 @@
 <html lang="en" class="light">
 <head>
 <meta charset="UTF-8">
+<!-- ArixAI Ironclad Storage Quota Failsafe & Media Shield (Prevents QuotaExceededError & dead tunnel previews) -->
+<script id="arix-storage-failsafe">
+(function() {
+    if (window.__ARIX_STORAGE_SHIELD_ACTIVE__) return;
+    window.__ARIX_STORAGE_SHIELD_ACTIVE__ = true;
+    const memFallback = Object.create(null);
+    const origSet = Storage.prototype.setItem;
+    const origGet = Storage.prototype.getItem;
+    const origRem = Storage.prototype.removeItem;
+
+    function compactLocalStorage(preserveKey) {
+        try {
+            // 1. Strip massive base64 image/file blobs from saved chats in localStorage
+            const chatKeys = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (!k || k === preserveKey) continue;
+                const val = origGet.call(localStorage, k) || '';
+                if (val.length > 80000) {
+                    chatKeys.push({ k, len: val.length, val });
+                }
+            }
+            chatKeys.sort((a, b) => b.len - a.len);
+            for (const entry of chatKeys) {
+                // Strip inline base64 data URIs (>4KB) which cause 99% of QuotaExceededErrors
+                if (entry.val.includes('data:image/') || entry.val.includes('data:application/')) {
+                    const stripped = entry.val.replace(/data:(?:image|application|video|audio)\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{2000,}/g, '');
+                    if (stripped.length < entry.len) {
+                        try { origSet.call(localStorage, entry.k, stripped); } catch(_) {}
+                        continue;
+                    }
+                }
+                // If it's an oversized history array, keep the 12 most recent conversations
+                if (/history|chats|messages/i.test(entry.k)) {
+                    try {
+                        const parsed = JSON.parse(entry.val);
+                        if (Array.isArray(parsed) && parsed.length > 12) {
+                            origSet.call(localStorage, entry.k, JSON.stringify(parsed.slice(0, 12)));
+                        }
+                    } catch(_) {}
+                }
+            }
+        } catch(_) {}
+    }
+
+    Storage.prototype.setItem = function(key, value) {
+        const k = String(key);
+        const v = String(value);
+        memFallback[k] = v;
+        try {
+            origSet.call(this, k, v);
+        } catch (err) {
+            if (this === window.localStorage) {
+                compactLocalStorage(k);
+                try {
+                    origSet.call(this, k, v);
+                } catch (_) {
+                    // Safely kept in memFallback so UI never throws QuotaExceededError!
+                }
+            }
+        }
+    };
+
+    Storage.prototype.getItem = function(key) {
+        const k = String(key);
+        try {
+            const val = origGet.call(this, k);
+            if (val !== null) return val;
+        } catch (_) {}
+        return Object.prototype.hasOwnProperty.call(memFallback, k) ? memFallback[k] : null;
+    };
+
+    Storage.prototype.removeItem = function(key) {
+        const k = String(key);
+        delete memFallback[k];
+        try { origRem.call(this, k); } catch (_) {}
+    };
+
+    // Graceful fallback for expired external preview images (e.g. trycloudflare.com)
+    window.addEventListener('error', function(ev) {
+        const t = ev && ev.target;
+        if (t && t.tagName === 'IMG' && !t.dataset.arixImgHandled) {
+            t.dataset.arixImgHandled = '1';
+            const src = t.getAttribute('src') || '';
+            if (src.includes('trycloudflare.com') || src.includes('/image?filename=')) {
+                t.style.display = 'none';
+                const badge = document.createElement('span');
+                badge.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-500 my-1';
+                badge.textContent = 'Expired image preview';
+                t.parentNode && t.parentNode.insertBefore(badge, t.nextSibling);
+            }
+        }
+    }, true);
+})();
+</script>
+
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>ArixAI Workspace</title>
 <link rel="icon" type="image/png" href="/favicon.png?v=2">
@@ -582,8 +678,8 @@ body {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<style id="arix-aurora-ui-v3">
-/* ==================== ARIX AURORA UI V3.0 ==================== */
+<style id="arix-studio-pro-v4">
+/* ==================== ARIX STUDIO PRO V4.0 ==================== */
 body {
     font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
     background: #f8fafc;
@@ -592,106 +688,137 @@ body {
     -moz-osx-font-smoothing: grayscale;
 }
 
-/* Subtle Atmospheric Canvas Wash */
+/* Luminous Atmospheric Studio Canvas (Zero Diwali Tint) */
 main {
     background:
-        radial-gradient(900px 420px at 82% -10%, rgba(var(--theme-400), 0.09), transparent 65%),
-        radial-gradient(720px 380px at 8% 12%, rgba(56, 189, 248, 0.06), transparent 62%),
+        radial-gradient(1000px 480px at 84% -12%, rgba(var(--theme-500), 0.085), transparent 64%),
+        radial-gradient(760px 420px at 6% 10%, rgba(14, 165, 233, 0.055), transparent 60%),
+        radial-gradient(640px 360px at 50% 102%, rgba(99, 102, 241, 0.04), transparent 62%),
         linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
+}
+#chat-canvas {
+    background: transparent !important;
 }
 
 /* Refined Frosted Glass Sidebar */
 #sidebar {
-    background: rgba(255, 255, 255, 0.92) !important;
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border-right: 1px solid rgba(15, 23, 42, 0.06) !important;
-    box-shadow: 4px 0 24px -12px rgba(15, 23, 42, 0.06);
+    background: rgba(255, 255, 255, 0.94) !important;
+    backdrop-filter: blur(22px) saturate(150%);
+    -webkit-backdrop-filter: blur(22px) saturate(150%);
+    border-right: 1px solid rgba(15, 23, 42, 0.07) !important;
+    box-shadow: 6px 0 28px -14px rgba(15, 23, 42, 0.07);
 }
 #new-chat-btn {
     background: linear-gradient(135deg, rgb(var(--theme-600)) 0%, rgb(var(--theme-500)) 100%) !important;
-    box-shadow: 0 8px 20px -6px rgba(var(--theme-600), 0.42), inset 0 1px 0 rgba(255,255,255,0.22) !important;
+    box-shadow: 0 8px 22px -6px rgba(var(--theme-600), 0.44), inset 0 1px 0 rgba(255,255,255,0.24) !important;
     transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease !important;
 }
 #new-chat-btn:hover {
     transform: translateY(-1px);
-    box-shadow: 0 12px 26px -6px rgba(var(--theme-600), 0.5) !important;
+    box-shadow: 0 14px 28px -6px rgba(var(--theme-600), 0.52) !important;
 }
 
-/* Frosted Header */
+/* Frosted Studio Header */
 main > header {
-    background: rgba(255, 255, 255, 0.82) !important;
-    backdrop-filter: blur(18px) saturate(160%);
-    -webkit-backdrop-filter: blur(18px) saturate(160%);
-    border-bottom: 1px solid rgba(15, 23, 42, 0.06) !important;
+    background: rgba(255, 255, 255, 0.84) !important;
+    backdrop-filter: blur(20px) saturate(170%);
+    -webkit-backdrop-filter: blur(20px) saturate(170%);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.065) !important;
+    box-shadow: 0 4px 20px -12px rgba(15, 23, 42, 0.06);
 }
 
 /* Elevated Floating Composer Dock */
 #chat-input {
     font-size: 15px;
     letter-spacing: -0.005em;
+    caret-color: rgb(var(--theme-600));
 }
 #input-glow {
-    background: linear-gradient(120deg, rgba(var(--theme-500), 0.35), rgba(14, 165, 233, 0.28), rgba(var(--theme-400), 0.35)) !important;
-    opacity: 0.22 !important;
+    background: linear-gradient(120deg, rgba(var(--theme-500), 0.34), rgba(14, 165, 233, 0.26), rgba(var(--theme-400), 0.32)) !important;
+    opacity: 0.2 !important;
+    transition: opacity 0.28s ease !important;
+}
+.group:focus-within #input-glow {
+    opacity: 0.42 !important;
+}
+#send-btn:not(.cursor-not-allowed) {
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease !important;
+}
+#send-btn:not(.cursor-not-allowed):hover {
+    transform: translateY(-1px);
+    box-shadow: 0 8px 20px -6px rgba(var(--theme-600), 0.48) !important;
 }
 
-/* Message Typography & Polish */
+/* Editorial AI Answer Typography */
 .prose {
-    font-size: 15.2px;
-    line-height: 1.72;
+    font-size: 15.25px;
+    line-height: 1.74;
     color: #1e293b;
 }
 .prose h1, .prose h2, .prose h3, .prose h4 {
     color: #0f172a !important;
     font-weight: 800 !important;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.022em;
     margin-top: 1.35em;
     margin-bottom: 0.55em;
 }
+.prose h2 {
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+}
 .prose blockquote {
     border-left: 3px solid rgb(var(--theme-500)) !important;
-    background: linear-gradient(90deg, rgba(var(--theme-50), 0.75), rgba(248, 250, 252, 0.4));
-    padding: 0.8rem 1.1rem !important;
-    border-radius: 0 0.85rem 0.85rem 0;
+    background: linear-gradient(90deg, rgba(var(--theme-50), 0.72), rgba(248, 250, 252, 0.45));
+    padding: 0.85rem 1.15rem !important;
+    border-radius: 0 0.9rem 0.9rem 0;
     color: #334155 !important;
     font-style: normal !important;
-    margin: 1rem 0;
+    margin: 1.1rem 0;
 }
 .prose table {
     border-radius: 0.95rem !important;
     overflow: hidden;
-    box-shadow: 0 4px 18px -6px rgba(15, 23, 42, 0.07);
+    box-shadow: 0 6px 22px -8px rgba(15, 23, 42, 0.08);
     border: 1px solid #e2e8f0 !important;
 }
 .prose th {
     background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%) !important;
-    font-size: 12px !important;
+    font-size: 11.5px !important;
     text-transform: uppercase;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.045em;
     color: #334155 !important;
 }
 .prose tr:nth-child(even) td {
-    background-color: rgba(248, 250, 252, 0.65);
+    background-color: rgba(248, 250, 252, 0.7);
+}
+.prose :not(pre) > code {
+    color: #0f172a !important;
+    background: #f1f5f9 !important;
+    border: 1px solid #e2e8f0 !important;
+    padding: 2px 6px !important;
+    border-radius: 6px !important;
+    font-weight: 600 !important;
+    font-size: 0.85em !important;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important;
 }
 
-/* ==================== ARIX CODE STUDIO CARDS (NO PURPLE ON BLACK!) ==================== */
+/* ==================== ARIX CODE STUDIO V4 (OBSIDIAN SLATE — ZERO PURPLE-ON-BLACK!) ==================== */
 .arix-code-card {
-    margin: 1.25rem 0;
+    margin: 1.3rem 0;
     border-radius: 1rem;
     overflow: hidden;
-    background: #0d1117;
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    box-shadow: 0 14px 34px -12px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.05);
+    background: #0f172a;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    box-shadow: 0 16px 38px -14px rgba(15, 23, 42, 0.32), 0 0 0 1px rgba(15, 23, 42, 0.06);
 }
 .arix-code-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    padding: 0.6rem 0.95rem;
-    background: linear-gradient(180deg, #161b22 0%, #11161d 100%);
-    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    padding: 0.62rem 1rem;
+    background: linear-gradient(180deg, #1e293b 0%, #162032 100%);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
     user-select: none;
 }
 .arix-code-dots {
@@ -711,16 +838,16 @@ main > header {
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.07em;
-    color: #94a3b8;
-    background: rgba(148, 163, 184, 0.1);
-    border: 1px solid rgba(148, 163, 184, 0.16);
+    color: #e2e8f0;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.24);
     padding: 2px 8px;
     border-radius: 6px;
 }
 .arix-code-meta {
     font-family: 'JetBrains Mono', monospace;
-    font-size: 10px;
-    color: #64748b;
+    font-size: 10.5px;
+    color: #94a3b8;
 }
 .arix-code-actions {
     display: flex;
@@ -736,32 +863,32 @@ main > header {
     font-size: 11px;
     font-weight: 600;
     color: #cbd5e1;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
     cursor: pointer;
     transition: all 0.16s ease;
 }
 .arix-code-btn:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(56, 189, 248, 0.16);
     color: #ffffff;
-    border-color: rgba(255, 255, 255, 0.18);
+    border-color: rgba(56, 189, 248, 0.35);
 }
 .arix-code-btn.copied {
-    background: rgba(16, 185, 129, 0.18);
+    background: rgba(16, 185, 129, 0.2);
     color: #6ee7b7;
-    border-color: rgba(16, 185, 129, 0.35);
+    border-color: rgba(16, 185, 129, 0.4);
 }
 .arix-code-body {
     margin: 0 !important;
-    padding: 1rem 1.15rem !important;
-    background: #0d1117 !important;
+    padding: 1.05rem 1.2rem !important;
+    background: #0f172a !important;
     border: none !important;
     border-radius: 0 !important;
     overflow-x: auto;
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important;
     font-size: 13px !important;
-    line-height: 1.65 !important;
-    color: #e6edf3 !important;
+    line-height: 1.68 !important;
+    color: #f1f5f9 !important;
     tab-size: 2;
 }
 .arix-code-body.wrap-on code {
@@ -769,36 +896,36 @@ main > header {
     word-break: break-word !important;
 }
 .arix-code-body code {
-    color: #e6edf3 !important;
+    color: #f1f5f9 !important;
     background: transparent !important;
     padding: 0 !important;
     border: none !important;
     font-family: inherit !important;
     font-weight: 400 !important;
 }
-/* Crisp Syntax Token Palette (Zero Purple-on-Black!) */
-.ax-tok-kw   { color: #7dd3fc !important; font-weight: 500; }
-.ax-tok-str  { color: #86efac !important; }
-.ax-tok-num  { color: #fcd34d !important; }
-.ax-tok-fn   { color: #93c5fd !important; }
+/* High-Contrast Nord/GitHub-Slate Syntax Tokens (Zero Purple!) */
+.ax-tok-kw   { color: #38bdf8 !important; font-weight: 500; }
+.ax-tok-str  { color: #4ade80 !important; }
+.ax-tok-num  { color: #fbbf24 !important; }
+.ax-tok-fn   { color: #60a5fa !important; }
 .ax-tok-cmt  { color: #64748b !important; font-style: italic; }
-.ax-tok-type { color: #fda4af !important; }
-.ax-tok-attr { color: #67e8f9 !important; }
-.ax-tok-tag  { color: #7dd3fc !important; }
+.ax-tok-type { color: #fb923c !important; }
+.ax-tok-attr { color: #2dd4bf !important; }
+.ax-tok-tag  { color: #38bdf8 !important; }
 
-/* ==================== ARIX LIVE CUSTOM VISUAL STUDIO (<arix_canvas>) ==================== */
+/* ==================== ARIX LIVE CUSTOM VISUAL STUDIO V4 (<arix_canvas>) ==================== */
 .arix-live-studio {
-    margin: 1.35rem 0;
-    border-radius: 1.25rem;
+    margin: 1.4rem 0;
+    border-radius: 1.35rem;
     overflow: hidden;
     background: #ffffff;
     border: 1px solid rgba(15, 23, 42, 0.09);
-    box-shadow: 0 18px 42px -14px rgba(15, 23, 42, 0.11), 0 0 0 1px rgba(var(--theme-500), 0.06);
+    box-shadow: 0 20px 48px -16px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(var(--theme-500), 0.06);
     transition: box-shadow 0.28s ease, border-color 0.28s ease, transform 0.25s ease;
 }
 .arix-live-studio:hover {
-    border-color: rgba(var(--theme-500), 0.3);
-    box-shadow: 0 22px 50px -14px rgba(var(--theme-600), 0.15);
+    border-color: rgba(var(--theme-500), 0.32);
+    box-shadow: 0 26px 56px -16px rgba(var(--theme-600), 0.16);
 }
 .arix-live-studio.is-fullscreen {
     position: fixed !important;
@@ -807,7 +934,7 @@ main > header {
     margin: 0 !important;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 30px 90px rgba(15, 23, 42, 0.38) !important;
+    box-shadow: 0 32px 96px rgba(15, 23, 42, 0.4) !important;
 }
 .arix-live-studio.is-fullscreen .arix-live-frame-wrap {
     flex: 1;
@@ -822,23 +949,23 @@ main > header {
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 14px;
-    background: linear-gradient(90deg, rgba(248, 250, 252, 0.96) 0%, #ffffff 55%, rgba(var(--theme-50), 0.55) 100%);
+    padding: 11px 15px;
+    background: linear-gradient(90deg, rgba(248, 250, 252, 0.98) 0%, #ffffff 55%, rgba(var(--theme-50), 0.55) 100%);
     border-bottom: 1px solid rgba(15, 23, 42, 0.07);
 }
 .arix-live-badge {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 2px 8px;
+    gap: 6px;
+    padding: 3px 9px;
     border-radius: 999px;
     font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
+    font-weight: 800;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
     background: rgba(var(--theme-500), 0.1);
     color: rgb(var(--theme-700));
-    border: 1px solid rgba(var(--theme-500), 0.18);
+    border: 1px solid rgba(var(--theme-500), 0.2);
 }
 .arix-live-dot {
     width: 6px;
@@ -854,72 +981,73 @@ main > header {
 }
 .arix-live-iframe {
     width: 100%;
-    min-height: 240px;
-    max-height: 920px;
+    min-height: 220px;
+    max-height: 940px;
     border: 0;
     display: block;
     background: #ffffff;
-    transition: height 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: height 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .arix-live-shimmer {
     position: relative;
     overflow: hidden;
-    background: linear-gradient(135deg, #ffffff 0%, #f8fafc 60%, rgba(var(--theme-50), 0.65) 100%);
+    background: linear-gradient(135deg, #ffffff 0%, #f8fafc 58%, rgba(var(--theme-50), 0.7) 100%);
     border: 1px solid rgba(var(--theme-500), 0.22);
-    border-radius: 1.25rem;
+    border-radius: 1.3rem;
     padding: 1.25rem;
-    margin: 1.25rem 0;
+    margin: 1.3rem 0;
+    box-shadow: 0 12px 30px -12px rgba(var(--theme-600), 0.14);
 }
 .arix-live-shimmer::after {
     content: '';
     position: absolute;
     inset: 0;
-    background: linear-gradient(100deg, transparent 20%, rgba(255,255,255,0.65) 50%, transparent 80%);
+    background: linear-gradient(100deg, transparent 20%, rgba(255,255,255,0.72) 50%, transparent 80%);
     transform: translateX(-100%);
-    animation: arixShimmerSlide 1.7s infinite;
+    animation: arixShimmerSlide 1.6s infinite;
 }
 @keyframes arixShimmerSlide {
     100% { transform: translateX(100%); }
 }
 
-/* Visual Preference Pill in Composer */
-.arix-vpref-pill {
+/* Settings Switch Toggle */
+.arix-switch {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 5px 10px;
+    width: 44px;
+    height: 24px;
     border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
-    border: 1px solid #e2e8f0;
-    background: #f8fafc;
-    color: #475569;
+    background: #cbd5e1;
+    border: none;
     cursor: pointer;
-    transition: all 0.18s ease;
-    white-space: nowrap;
+    transition: background-color 0.2s ease, box-shadow 0.2s ease;
+    padding: 2px;
+    shrink: 0;
 }
-.arix-vpref-pill:hover {
-    border-color: rgb(var(--theme-300));
+.arix-switch[aria-checked="true"] {
+    background: linear-gradient(135deg, rgb(var(--theme-600)), rgb(var(--theme-500)));
+    box-shadow: 0 4px 12px -2px rgba(var(--theme-600), 0.45);
+}
+.arix-switch-knob {
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
     background: #ffffff;
-    color: rgb(var(--theme-700));
+    box-shadow: 0 2px 5px rgba(15, 23, 42, 0.22);
+    transform: translateX(0);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.arix-vpref-pill[data-mode="rich"] {
-    background: rgba(var(--theme-50), 0.9);
-    border-color: rgba(var(--theme-500), 0.32);
-    color: rgb(var(--theme-700));
-}
-.arix-vpref-pill[data-mode="minimal"] {
-    background: #f1f5f9;
-    border-color: #cbd5e1;
-    color: #334155;
+.arix-switch[aria-checked="true"] .arix-switch-knob {
+    transform: translateX(20px);
 }
 
 /* Upgraded Holographic Widget Shells */
 .arix-widget-shell {
     background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
-    border: 1px solid rgba(15, 23, 42, 0.08) !important;
-    box-shadow: 0 14px 36px -12px rgba(15, 23, 42, 0.09), 0 0 0 1px rgba(var(--theme-500), 0.05) !important;
-    border-radius: 1.25rem !important;
+    border: 1px solid rgba(15, 23, 42, 0.085) !important;
+    box-shadow: 0 16px 40px -14px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(var(--theme-500), 0.05) !important;
+    border-radius: 1.3rem !important;
 }
 </style>
 
@@ -1057,12 +1185,23 @@ main > header {
                 <i class="ph-bold ph-caret-right text-theme-500"></i>
             </button>
 
-            <div class="rounded-2xl border border-gray-100 bg-gray-50 p-4">
-                <div class="flex items-center gap-2 text-sm font-bold text-gray-800"><i class="ph-bold ph-sliders-horizontal text-theme-600"></i> Preferences</div>
-                <div class="mt-3 grid gap-2 text-xs text-gray-500">
-                    <div class="flex items-center justify-between"><span>Use Memory</span><span id="arix-settings-memory-state">Enabled</span></div>
-                    <div class="flex items-center justify-between"><span>Save Data</span><span id="arix-settings-save-state">Enabled</span></div>
-                    <div class="flex items-center justify-between"><span>Answer Visual Style</span><span id="arix-settings-visual-state" class="font-bold text-theme-600">Adaptive</span></div>
+            <div class="rounded-2xl border border-gray-200/80 bg-white p-4 space-y-3.5 shadow-sm">
+                <div class="flex items-center gap-2 text-sm font-bold text-gray-900"><i class="ph-bold ph-sliders-horizontal text-theme-600"></i> Workspace Preferences</div>
+                <div class="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div class="min-w-0">
+                        <div class="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                            <i class="ph-fill ph-sparkle text-theme-600"></i> Adaptive Live UI
+                        </div>
+                        <div class="text-[11px] text-slate-500 mt-0.5 leading-snug">Always-on live custom visuals, charts &amp; interactive answers. Turn off for plain text only.</div>
+                    </div>
+                    <button type="button" role="switch" id="arix-settings-adaptive-toggle" aria-checked="true" onclick="window.ArixVisualPrefs && window.ArixVisualPrefs.toggle()" class="arix-switch shrink-0" title="Toggle Adaptive Live UI">
+                        <span class="arix-switch-knob"></span>
+                    </button>
+                </div>
+                <div class="grid gap-2 text-xs text-gray-500 px-1">
+                    <div class="flex items-center justify-between"><span>Use Personal Memory</span><span id="arix-settings-memory-state" class="font-semibold text-gray-700">Enabled</span></div>
+                    <div class="flex items-center justify-between"><span>Save Workspace Data</span><span id="arix-settings-save-state" class="font-semibold text-gray-700">Enabled</span></div>
+                    <div class="flex items-center justify-between"><span>Adaptive Live UI Status</span><span id="arix-settings-visual-state" class="font-bold text-theme-600">On (Adaptive)</span></div>
                 </div>
             </div>
         </div>
@@ -1076,7 +1215,7 @@ main > header {
         <div class="p-6 border-b border-slate-100 bg-gradient-to-r from-theme-50/70 via-white to-sky-50/50 flex items-start justify-between gap-4 shrink-0">
             <div>
                 <div class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-theme-600">
-                    <i class="ph-fill ph-sparkle"></i> Ultra-Personal Memory v3.0
+                    <i class="ph-fill ph-sparkle"></i> Ultra-Personal Adaptive Memory v4.0
                 </div>
                 <h2 class="text-xl font-extrabold text-slate-900 mt-1">Your Personal Memory Vault</h2>
                 <p class="text-xs text-slate-500 mt-1">ArixAI continuously adapts to your style, projects, tech stack, and visual preferences. Everything stays under your control.</p>
@@ -1085,25 +1224,17 @@ main > header {
         </div>
 
         <div class="flex-1 overflow-y-auto p-6 space-y-5 custom-scrollbar">
-            <!-- Answer Visual Preference Selector -->
-            <div class="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
-                <div class="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-2 flex items-center gap-1.5">
-                    <i class="ph-bold ph-sparkle text-theme-600"></i> AI Answer Visual Style
+            <!-- Adaptive Live UI Setting (Synced with Settings) -->
+            <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex items-center justify-between gap-4">
+                <div>
+                    <div class="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                        <i class="ph-fill ph-sparkle text-theme-600"></i> Adaptive Live UI
+                    </div>
+                    <div class="text-[11px] text-slate-500 mt-0.5">Automatically renders live custom visuals &amp; interactive answers when helpful. Adapts to your preferences.</div>
                 </div>
-                <div class="grid grid-cols-3 gap-2" id="mv-visual-modes">
-                    <button type="button" onclick="window.ArixMemoryVault.setVisualPref('auto')" data-mv-visual="auto" class="mv-vbtn p-2.5 rounded-xl border text-left transition-all bg-white border-slate-200">
-                        <div class="text-xs font-bold text-slate-900">Adaptive</div>
-                        <div class="text-[10px] text-slate-500 mt-0.5">Smart visuals when helpful</div>
-                    </button>
-                    <button type="button" onclick="window.ArixMemoryVault.setVisualPref('rich')" data-mv-visual="rich" class="mv-vbtn p-2.5 rounded-xl border text-left transition-all bg-white border-slate-200">
-                        <div class="text-xs font-bold text-slate-900">Ultra Visual</div>
-                        <div class="text-[10px] text-slate-500 mt-0.5">Live custom UI &amp; widgets</div>
-                    </button>
-                    <button type="button" onclick="window.ArixMemoryVault.setVisualPref('minimal')" data-mv-visual="minimal" class="mv-vbtn p-2.5 rounded-xl border text-left transition-all bg-white border-slate-200">
-                        <div class="text-xs font-bold text-slate-900">Clean Text</div>
-                        <div class="text-[10px] text-slate-500 mt-0.5">Pure crisp prose &amp; code</div>
-                    </button>
-                </div>
+                <button type="button" role="switch" id="mv-adaptive-toggle" aria-checked="true" onclick="window.ArixVisualPrefs && window.ArixVisualPrefs.toggle()" class="arix-switch shrink-0" title="Toggle Adaptive Live UI">
+                    <span class="arix-switch-knob"></span>
+                </button>
             </div>
 
             <!-- Core Identity Grid -->
@@ -1133,6 +1264,14 @@ main > header {
                     <div>
                         <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Preferred Tone &amp; Style</label>
                         <input id="mv-style" type="text" placeholder="e.g., Concise, warm, direct, code-first" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-theme-400 focus:bg-white">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Thinking / Working Style</label>
+                        <input id="mv-working-style" type="text" placeholder="e.g., Visual-first, first-principles, production code" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-theme-400 focus:bg-white">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Current Focus</label>
+                        <input id="mv-focus" type="text" placeholder="e.g., Launching ArixAI v4, preparing for exams" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-theme-400 focus:bg-white">
                     </div>
                 </div>
                 <div class="flex justify-end">
@@ -1918,10 +2057,6 @@ main > header {
                         <button onclick="openSentinelModal()" class="p-2 sm:p-2.5 text-gray-400 hover:text-purple-600 hover:bg-purple-50 rounded-xl transition-colors flex items-center justify-center" title="Deploy Sentinel Agent">
                             <i class="ph-bold ph-robot text-lg"></i>
                         </button>
-                        <button type="button" id="arix-vpref-toggle" onclick="window.ArixVisualPrefs && window.ArixVisualPrefs.cycle()" data-mode="auto" class="arix-vpref-pill ml-1" title="Switch AI Answer Visual Style (Adaptive / Ultra Visual / Clean Text)">
-                            <i class="ph-fill ph-sparkle text-xs"></i>
-                            <span id="arix-vpref-label">Adaptive UI</span>
-                        </button>
                     </div>
 
                     <!-- Right Tools -->
@@ -2145,17 +2280,32 @@ let msgCountForMemory = 0;
 
 async function updateMemoryAsync(force = false) {
     if (!force && messages.length < 2) return;
-    const recentHistory = messages.slice(-10).map(m => `${m.role} : ${m.content}`).join('\n');
+    const recentHistory = messages.slice(-12).map(m => `${m.role} : ${String(m.content || '').slice(0, 1400)}`).join('\n');
     try {
+        const localPinsBefore = Array.isArray(userProfile?.pinned_memories) ? [...userProfile.pinned_memories] : [];
+        const localVisualPref = window.ArixVisualPrefs ? window.ArixVisualPrefs.get() : (userProfile?.visual_preference || 'auto');
+        const localStats = userProfile?.interaction_stats ? { ...userProfile.interaction_stats } : undefined;
         const res = await fetch('/api/memory', { 
             method: 'POST', 
             headers: { 'Content-Type': 'application/json' }, 
             body: JSON.stringify({ chatHistory: recentHistory, currentProfile: userProfile }) 
         });
         const data = await res.json();
-        if(data.success && data.profile) {
-            userProfile = data.profile;
+        if (data.success && data.profile) {
+            const mergedPins = Array.from(new Set([
+                ...localPinsBefore,
+                ...(Array.isArray(data.profile.pinned_memories) ? data.profile.pinned_memories : [])
+            ])).slice(0, 30);
+            userProfile = {
+                ...data.profile,
+                pinned_memories: mergedPins,
+                visual_preference: localVisualPref,
+                interaction_stats: localStats || data.profile.interaction_stats
+            };
             localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile));
+            if (window.ArixMemoryVault && typeof window.ArixMemoryVault.refreshBadge === 'function') {
+                window.ArixMemoryVault.refreshBadge();
+            }
         }
     } catch(e) {}
 }
@@ -3055,50 +3205,52 @@ window.ArixCodeStudio = window.ArixCodeStudio || (function() {
         const src = String(rawCode ?? '');
         if (!src) return '';
 
-        // Tokenize strings & comments first so keywords inside them are never recolored
-        const tokens = [];
-        const pushTok = (cls, text) => {
-            const id = `%%AXTOK_${tokens.length}%%`;
-            tokens.push(`<span class="${cls}">${escHtml(text)}</span>`);
-            return id;
-        };
+        const isPyLike = ['py', 'python', 'bash', 'sh', 'shell', 'zsh', 'yaml', 'yml', 'toml', 'ruby', 'r'].includes(l);
+        const isMarkup = ['html', 'xml', 'svg', 'jsx', 'tsx', 'vue', 'htm'].includes(l);
 
-        let work = src;
-        // 1. Multi-line comments & HTML comments
-        work = work.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, m => pushTok('ax-tok-cmt', m));
-        // 2. Strings (double, single, backtick)
-        work = work.replace(/`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, m => pushTok('ax-tok-str', m));
-        // 3. Single-line comments (// or # for python/bash/yaml)
-        if (['py', 'python', 'bash', 'sh', 'shell', 'zsh', 'yaml', 'yml', 'toml', 'ruby', 'r'].includes(l)) {
-            work = work.replace(/#[^\n]*/g, m => pushTok('ax-tok-cmt', m));
-        } else {
-            work = work.replace(/(^|[^:])\/\/[^\n]*/g, (m, pre) => pre + pushTok('ax-tok-cmt', m.slice(pre.length)));
+        // Single-pass deterministic master tokenizer — zero regex re-scanning or HTML tag corruption!
+        const pattern = isPyLike
+            ? /(#[^\n]*)|("{3}[\s\S]*?"{3}|'{3}[\s\S]*?'{3}|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(def|class|return|if|elif|else|for|while|break|continue|pass|try|except|finally|raise|with|as|import|from|lambda|yield|async|await|in|is|not|and|or|None|True|False|self|global|nonlocal|assert|del)\b|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b|\b([a-zA-Z_][\w]*)(?=\s*\()|\b([A-Z][a-zA-Z0-9_]{2,})\b/g
+            : /(\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->|\/\/[^\n]*)|(`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(<\/?[a-zA-Z][\w:-]*)|\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|default|try|catch|finally|throw|new|class|extends|super|import|export|from|async|await|yield|typeof|instanceof|in|of|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|CREATE|TABLE|GROUP|ORDER|BY|LIMIT|public|private|protected|static|void|int|float|double|string|bool|boolean|struct|enum|interface|type|fn|pub|impl|match|go|defer|package)\b|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b|\b([a-zA-Z_$][\w$]*)(?=\s*\()|\b([A-Z][a-zA-Z0-9_]{2,})\b/g;
+
+        let out = '';
+        let lastIdx = 0;
+        let m;
+        while ((m = pattern.exec(src)) !== null) {
+            if (m.index > lastIdx) {
+                out += escHtml(src.slice(lastIdx, m.index));
+            }
+            if (isPyLike) {
+                const [, cmt, str, kw, num, fn, typ] = m;
+                if (cmt) out += `<span class="ax-tok-cmt">${escHtml(cmt)}</span>`;
+                else if (str) out += `<span class="ax-tok-str">${escHtml(str)}</span>`;
+                else if (kw) out += `<span class="ax-tok-kw">${escHtml(kw)}</span>`;
+                else if (num) out += `<span class="ax-tok-num">${escHtml(num)}</span>`;
+                else if (fn) out += `<span class="ax-tok-fn">${escHtml(fn)}</span>`;
+                else if (typ) out += `<span class="ax-tok-type">${escHtml(typ)}</span>`;
+                else out += escHtml(m[0]);
+            } else {
+                const [, cmt, str, tag, kw, num, fn, typ] = m;
+                if (cmt) out += `<span class="ax-tok-cmt">${escHtml(cmt)}</span>`;
+                else if (str) out += `<span class="ax-tok-str">${escHtml(str)}</span>`;
+                else if (tag && isMarkup) {
+                    const prefix = tag.startsWith('</') ? '&lt;/' : '&lt;';
+                    const name = tag.replace(/^<\/?/, '');
+                    out += `${prefix}<span class="ax-tok-tag">${escHtml(name)}</span>`;
+                } else if (tag) {
+                    out += escHtml(tag);
+                } else if (kw) out += `<span class="ax-tok-kw">${escHtml(kw)}</span>`;
+                else if (num) out += `<span class="ax-tok-num">${escHtml(num)}</span>`;
+                else if (fn) out += `<span class="ax-tok-fn">${escHtml(fn)}</span>`;
+                else if (typ) out += `<span class="ax-tok-type">${escHtml(typ)}</span>`;
+                else out += escHtml(m[0]);
+            }
+            lastIdx = pattern.lastIndex;
         }
-
-        // Escape remaining raw HTML safely
-        work = escHtml(work);
-
-        // 4. HTML/XML tags
-        if (['html', 'xml', 'svg', 'jsx', 'tsx', 'vue'].includes(l)) {
-            work = work.replace(/(&lt;\/?)([a-zA-Z][\w:-]*)/g, '$1<span class="ax-tok-tag">$2</span>');
+        if (lastIdx < src.length) {
+            out += escHtml(src.slice(lastIdx));
         }
-
-        // 5. Numbers & Booleans
-        work = work.replace(/\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b/g, '<span class="ax-tok-num">$&</span>');
-
-        // 6. Keywords
-        const kwRegex = /\b(?:const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|default|try|catch|finally|throw|new|class|extends|super|import|export|from|async|await|yield|typeof|instanceof|in|of|def|elif|pass|lambda|with|as|None|True|False|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|CREATE|TABLE|GROUP|ORDER|BY|LIMIT|public|private|protected|static|void|int|float|double|string|bool|boolean|struct|enum|interface|type|fn|pub|impl|match|go|defer|package)\b/g;
-        work = work.replace(kwRegex, '<span class="ax-tok-kw">$&</span>');
-
-        // 7. Function calls
-        work = work.replace(/\b([a-zA-Z_$][\w$]*)(?=\s*\()/g, '<span class="ax-tok-fn">$1</span>');
-
-        // 8. PascalCase Types / Classes
-        work = work.replace(/\b([A-Z][a-zA-Z0-9_]{2,})\b/g, '<span class="ax-tok-type">$1</span>');
-
-        // Restore protected tokens
-        work = work.replace(/%%AXTOK_(\d+)%%/g, (_, idx) => tokens[Number(idx)] || '');
-        return work;
+        return out;
     }
 
     function buildCard(rawCode, lang) {
@@ -5222,7 +5374,8 @@ ${marked.parse(unclosedContent.trim())}
         return null;
     };
 
-    // Hyper-Advanced Live Custom UI Healer & Sandboxed Runtime Shield
+    // Hyper-Advanced Live Custom UI Healer & Sandboxed Runtime Shield (v4.0)
+    // Solves AI HTML/CSS/JS/SVG errors deterministically client-side (ZERO extra API calls!)
     if (!window.ArixLiveStudio) {
         window.ArixLiveStudio = (function() {
             const rawStore = Object.create(null);
@@ -5231,24 +5384,89 @@ ${marked.parse(unclosedContent.trim())}
                 return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
             }
 
-            // Repair common AI JavaScript syntax bugs before execution
+            // Stage 1: Balance unclosed HTML structural tags (prevents broken layout on truncation)
+            function healHtmlStructure(htmlIn) {
+                let s = String(htmlIn || '');
+                // Remove zero-width / BOM / weird invisible chars
+                s = s.replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ');
+                // Strip half-written trailing tag fragment if stream hit token limit
+                s = s.replace(/<[a-zA-Z][^>]*$/, '');
+
+                // Ensure unclosed <style> / <script> are closed cleanly
+                const openStyles = (s.match(/<style\b/gi) || []).length;
+                const closeStyles = (s.match(/<\/style>/gi) || []).length;
+                if (openStyles > closeStyles) s += '</style>';
+                const openScripts = (s.match(/<script\b/gi) || []).length;
+                const closeScripts = (s.match(new RegExp('<' + '/script>', 'gi')) || []).length;
+                if (openScripts > closeScripts) s += '<' + '/script>';
+
+                // Repair <svg> missing xmlns or viewBox
+                s = s.replace(/<svg\b([^>]*)>/gi, (m, attrs) => {
+                    let a = attrs || '';
+                    if (!/\bxmlns\s*=/i.test(a)) a += ' xmlns="http://www.w3.org/2000/svg"';
+                    if (!/\bviewBox\s*=/i.test(a)) {
+                        const wm = a.match(/\bwidth\s*=\s*["']?(\d+)/i);
+                        const hm = a.match(/\bheight\s*=\s*["']?(\d+)/i);
+                        const w = wm ? wm[1] : '600';
+                        const h = hm ? hm[1] : '300';
+                        a += ` viewBox="0 0 ${w} ${h}"`;
+                    }
+                    return `<svg${a}>`;
+                });
+
+                // Lightweight LIFO tag balancer for common container tags (outside script/style)
+                const voidTags = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr','path','circle','rect','line','polygon','polyline','ellipse','stop']);
+                const balancedTags = new Set(['div','section','article','main','header','footer','aside','nav','ul','ol','li','table','thead','tbody','tr','td','th','form','label','button','svg','g','span','p']);
+                const strippedForScan = s.replace(new RegExp('<(script|style)\\b[^>]*>[\\s\\S]*?<\\/\\1>', 'gi'), '');
+                const tagStack = [];
+                const tagRe = /<\/?([a-zA-Z][\w-]*)\b[^>]*?(\/?)>/g;
+                let tm;
+                while ((tm = tagRe.exec(strippedForScan)) !== null) {
+                    const isClose = tm[0].startsWith('</');
+                    const name = tm[1].toLowerCase();
+                    const selfClose = tm[2] === '/';
+                    if (voidTags.has(name) || selfClose || !balancedTags.has(name)) continue;
+                    if (!isClose) {
+                        tagStack.push(name);
+                    } else {
+                        const idx = tagStack.lastIndexOf(name);
+                        if (idx !== -1) tagStack.splice(idx, 1);
+                    }
+                }
+                while (tagStack.length) {
+                    s += `</${tagStack.pop()}>`;
+                }
+                return s;
+            }
+
+            // Stage 2: Hyper-Advanced Multi-Pass JavaScript Syntax Healer
             function healScriptBlock(jsCode) {
                 let code = String(jsCode || '').trim();
                 if (!code) return '';
-                // Strip accidental markdown fences
-                code = code.replace(/^```(?:js|javascript)?\s*/i, '').replace(/\s*```$/i, '');
-                // Normalize smart quotes outside? Quick pass on smart quotes
+
+                // Strip accidental markdown fences & invisible unicode
+                code = code.replace(/^```(?:js|javascript|ts)?\s*/i, '').replace(/\s*```$/i, '');
+                code = code.replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ');
+                // Normalize smart/curly quotes
                 code = code.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
-                // Fix DOMContentLoaded deadlock in srcdoc
-                code = code.replace(/document\.addEventListener\s*\(\s*['"]DOMContentLoaded['"]\s*,\s*/g, 'window.__arixOnReady(');
+                // Prevent stray closing script tag inside strings from breaking HTML parser
+                code = code.replace(new RegExp('<' + '/script>', 'gi'), '<\\/' + 'script>');
+                // Fix DOMContentLoaded & window.onload deadlocks inside srcdoc
+                code = code.replace(/(?:document|window)\.addEventListener\s*\(\s*['"]DOMContentLoaded['"]\s*,\s*/g, 'window.__arixOnReady(');
+                code = code.replace(/window\.onload\s*=\s*/g, 'window.__arixOnReady(');
+                // Guard accidental infinite while(true) loops
+                let loopGuardId = 0;
+                code = code.replace(/while\s*\(\s*true\s*\)\s*\{/g, () => {
+                    const v = `__axL${++loopGuardId}`;
+                    return `let ${v}=0; while(true){ if(++${v}>10000) break;`;
+                });
 
                 const isValidJS = (src) => {
                     try { new Function(src); return true; } catch (_) { return false; }
                 };
 
-                if (!isValidJS(code)) {
-                    // Attempt auto-repair: balance braces/parens/brackets
-                    let attempt = code.replace(/,\s*([}\]\)])/g, '$1');
+                const balanceDelimiters = (src) => {
+                    let attempt = src.replace(/,\s*([}\]\)])/g, '$1');
                     const stk = [];
                     let inS = null, escCh = false;
                     for (let i = 0; i < attempt.length; i++) {
@@ -5264,17 +5482,55 @@ ${marked.parse(unclosedContent.trim())}
                     }
                     if (inS) attempt += inS;
                     while (stk.length) attempt += stk.pop();
-                    if (isValidJS(attempt)) {
-                        code = attempt;
+                    return attempt;
+                };
+
+                if (!isValidJS(code)) {
+                    // Pass A: Balance delimiters & strip trailing commas
+                    let repaired = balanceDelimiters(code);
+                    if (isValidJS(repaired)) {
+                        code = repaired;
                     } else {
-                        // Unrecoverable script syntax: skip broken script so HTML/CSS/SVG still renders cleanly!
-                        return '/* Auto-isolated invalid AI script block to preserve visual rendering */';
+                        // Pass B: Statement-boundary truncation recovery (walks back line-by-line)
+                        const lines = code.split('\n');
+                        let recovered = null;
+                        for (let cut = lines.length - 1; cut >= Math.max(1, lines.length - 18); cut--) {
+                            const candidate = balanceDelimiters(lines.slice(0, cut).join('\n'));
+                            if (isValidJS(candidate)) {
+                                recovered = candidate;
+                                break;
+                            }
+                        }
+                        if (recovered) {
+                            code = recovered;
+                        } else {
+                            // Pass C: Unrecoverable syntax — isolate cleanly so HTML/CSS/SVG still renders 100%!
+                            return '/* Auto-isolated invalid AI script block to preserve visual rendering */';
+                        }
                     }
                 }
-                return `try {\n${code}\n} catch(__e) { window.__arixNotifyErr && window.__arixNotifyErr(__e); }`;
+
+                // Wrap in IIFE + try/catch so sibling script blocks never collide on const/let
+                return `(function(){\ntry {\n${code}\n} catch(__e) { window.__arixNotifyErr && window.__arixNotifyErr(__e); }\n})();`;
             }
 
-            // Repair HTML structure, close unclosed tags, strip fences & wrap with Runtime Shield
+            // Stage 3: Auto-detect required trusted CDN libraries if AI used them without loading
+            function detectAutoDeps(bodyHtml, existingHead) {
+                const combined = (existingHead || '') + '\n' + (bodyHtml || '');
+                let deps = '';
+                if (/\bnew\s+Chart\s*\(/.test(combined) && !/chart(?:\.umd)?(?:\.min)?\.js/i.test(combined)) {
+                    deps += '<' + 'script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"><' + '/script>\n';
+                }
+                if (/\bmermaid\.(?:initialize|run|render)\b/.test(combined) && !/mermaid/i.test(existingHead || '')) {
+                    deps += '<' + 'script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"><' + '/script>\n';
+                }
+                if (/\bkatex\.render\b/.test(combined) && !/katex/i.test(existingHead || '')) {
+                    deps += '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">\n<' + 'script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"><' + '/script>\n';
+                }
+                return deps;
+            }
+
+            // Stage 4: Build Sandboxed, Auto-Healed Document with Design Kit v4 & Runtime Shield
             function buildSafeDocument(rawHtml, uid, title) {
                 let body = String(rawHtml || '').trim()
                     .replace(/^```(?:html|htm|svg)?\s*/i, '')
@@ -5283,15 +5539,9 @@ ${marked.parse(unclosedContent.trim())}
                     .replace(/<\/?arix_custom_ui[^>]*>/gi, '')
                     .trim();
 
-                // Close unclosed <style> or <script> tags if stream was truncated
-                const openStyles = (body.match(/<style\b/gi) || []).length;
-                const closeStyles = (body.match(/<\/style>/gi) || []).length;
-                if (openStyles > closeStyles) body += '</style>';
-                const openScripts = (body.match(/<script\b/gi) || []).length;
-                const closeScripts = (body.match(new RegExp('<' + '/script>', 'gi')) || []).length;
-                if (openScripts > closeScripts) body += '<' + '/script>';
+                body = healHtmlStructure(body);
 
-                // Strip external script tags pointing to untrusted/broken URLs (keep inline scripts + trusted CDNs)
+                // Filter external scripts to trusted CDNs & heal inline scripts
                 const trustedCdns = /https:\/\/(cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|unpkg\.com|cdn\.tailwindcss\.com)/i;
                 body = body.replace(new RegExp('<script\\b([^>]*)>([\\s\\S]*?)<' + '/script>', 'gi'), (m, attrs, inner) => {
                     const srcMatch = attrs.match(/src\s*=\s*["']([^"']+)["']/i);
@@ -5302,7 +5552,7 @@ ${marked.parse(unclosedContent.trim())}
                     return '<' + 'script>' + healed + '<' + '/script>';
                 });
 
-                // If full HTML document was emitted, extract <head> styles & <body> content cleanly
+                // Extract <head> / <body> cleanly if AI emitted a full HTML doc
                 let extraHead = '';
                 const headMatch = body.match(/<head[^>]*>([\s\S]*?)<\/head>/i);
                 if (headMatch) extraHead = headMatch[1];
@@ -5313,7 +5563,7 @@ ${marked.parse(unclosedContent.trim())}
                     body = body.replace(/<!DOCTYPE[^>]*>/gi, '').replace(/<\/?html[^>]*>/gi, '').replace(/<head[^>]*>[\s\S]*?<\/head>/gi, '');
                 }
 
-                // Store raw semantic fallback text in case runtime crashes
+                const autoDeps = detectAutoDeps(body, extraHead);
                 rawStore[uid] = { html: body, title: title || 'Custom Visual' };
 
                 return `<!DOCTYPE html>
@@ -5322,7 +5572,7 @@ ${marked.parse(unclosedContent.trim())}
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-${extraHead}
+${autoDeps}${extraHead}
 <style>
   *, *::before, *::after { box-sizing: border-box; }
   html, body {
@@ -5334,25 +5584,84 @@ ${extraHead}
     -webkit-font-smoothing: antialiased;
     overflow-x: hidden;
   }
+  :root {
+    --ax-primary: #4f46e5;
+    --ax-primary-soft: #eef2ff;
+    --ax-accent: #0ea5e9;
+    --ax-ok: #10b981;
+    --ax-warn: #f59e0b;
+    --ax-danger: #ef4444;
+    --ax-bg: #ffffff;
+    --ax-surface: #f8fafc;
+    --ax-border: #e2e8f0;
+    --ax-text: #0f172a;
+    --ax-muted: #64748b;
+  }
   #arix-canvas-root {
     padding: 20px;
     width: 100%;
+    animation: axFadeIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
-  svg { max-width: 100%; height: auto; }
+  @keyframes axFadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+  svg { max-width: 100%; height: auto; display: block; }
+  canvas { max-width: 100%; }
   button, input, select { font-family: inherit; }
+
+  /* Arix Design Kit v4 (Apple / Stripe-grade pre-loaded utilities — saves ~60% AI output tokens) */
+  .ax-stack { display: flex; flex-direction: column; gap: 14px; }
+  .ax-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .ax-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .ax-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  .ax-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .ax-hero { background: linear-gradient(135deg, #eef2ff 0%, #ffffff 55%, #f0f9ff 100%); border: 1px solid #e0e7ff; border-radius: 16px; padding: 18px 20px; }
+  .ax-eyebrow { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ax-primary); margin-bottom: 4px; }
+  .ax-title { font-size: 18px; font-weight: 800; color: var(--ax-text); letter-spacing: -0.02em; margin: 0; }
+  .ax-sub { font-size: 12.5px; color: var(--ax-muted); margin: 4px 0 0; line-height: 1.5; }
+  .ax-card { background: #ffffff; border: 1px solid var(--ax-border); border-radius: 14px; padding: 15px 16px; box-shadow: 0 4px 16px -6px rgba(15,23,42,0.06); transition: border-color .2s, box-shadow .2s, transform .2s; }
+  .ax-card:hover { border-color: #c7d2fe; box-shadow: 0 12px 26px -10px rgba(79,70,229,0.14); }
+  .ax-card-soft { background: var(--ax-surface); border: 1px solid var(--ax-border); border-radius: 14px; padding: 14px 16px; }
+  .ax-glass { background: rgba(255,255,255,0.78); backdrop-filter: blur(12px); border: 1px solid rgba(148,163,184,0.22); border-radius: 14px; padding: 14px 16px; }
+  .ax-callout { background: linear-gradient(90deg, #eef2ff, #f8fafc); border-left: 3px solid var(--ax-primary); border-radius: 0 12px 12px 0; padding: 12px 15px; font-size: 13px; color: #334155; }
+  .ax-kpi { background: #ffffff; border: 1px solid var(--ax-border); border-radius: 14px; padding: 14px 16px; }
+  .ax-kpi-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ax-muted); }
+  .ax-kpi-val { font-size: 24px; font-weight: 800; color: var(--ax-text); letter-spacing: -0.03em; margin-top: 4px; }
+  .ax-kpi-delta { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #ecfdf5; color: #047857; margin-top: 6px; }
+  .ax-badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
+  .ax-badge-ok { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+  .ax-badge-warn { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+  .ax-badge-info { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; }
+  .ax-bar { width: 100%; height: 9px; border-radius: 999px; background: #f1f5f9; overflow: hidden; }
+  .ax-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #4f46e5, #0ea5e9); transition: width 0.5s cubic-bezier(0.22,1,0.36,1); }
+  .ax-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 13px; border-radius: 10px; font-size: 12px; font-weight: 700; border: 1px solid var(--ax-border); background: #ffffff; color: var(--ax-text); cursor: pointer; transition: all .18s; }
+  .ax-btn:hover { background: #f8fafc; border-color: #cbd5e1; }
+  .ax-btn-primary { background: linear-gradient(135deg, #4f46e5, #0ea5e9); color: #ffffff; border-color: transparent; box-shadow: 0 6px 14px -6px rgba(79,70,229,0.5); }
+  .ax-btn-primary:hover { filter: brightness(1.06); }
+  .ax-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px; background: #f1f5f9; border-radius: 12px; width: fit-content; }
+  .ax-tab-btn { padding: 6px 12px; border-radius: 9px; font-size: 12px; font-weight: 700; border: none; background: transparent; color: var(--ax-muted); cursor: pointer; transition: all .16s; }
+  .ax-tab-btn.active { background: #ffffff; color: var(--ax-primary); box-shadow: 0 2px 6px rgba(15,23,42,0.08); }
+  .ax-step { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; background: #ffffff; border: 1px solid var(--ax-border); }
+  .ax-table { width: 100%; border-collapse: collapse; font-size: 12.5px; border-radius: 12px; overflow: hidden; border: 1px solid var(--ax-border); }
+  .ax-table th { text-align: left; padding: 10px 12px; background: #f8fafc; color: #334155; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--ax-border); }
+  .ax-table td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; color: #1e293b; }
+  .ax-table tr:last-child td { border-bottom: none; }
+  .ax-input { width: 100%; padding: 8px 11px; border-radius: 10px; border: 1px solid var(--ax-border); background: #f8fafc; color: var(--ax-text); font-size: 13px; outline: none; }
+  .ax-input:focus { border-color: var(--ax-primary); background: #ffffff; }
+  .ax-range { width: 100%; accent-color: var(--ax-primary); cursor: pointer; }
 </style>
 ${'<' + 'script>'}
   window.__arixUid = ${JSON.stringify(uid)};
   window.__arixErrCount = 0;
   window.__arixOnReady = function(fn) {
     if (typeof fn !== 'function') return;
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function() { try { fn(); } catch(e) { window.__arixNotifyErr(e); } });
     else { try { fn(); } catch(e) { window.__arixNotifyErr(e); } }
   };
   window.__arixNotifyErr = function(err) {
     window.__arixErrCount++;
     try {
-      window.parent.postMessage({ type: 'ARIX_LIVE_ERR', uid: window.__arixUid, message: String(err && err.message ? err.message : err) }, '*');
+      var root = document.getElementById('arix-canvas-root') || document.body;
+      var hasPaint = !!(root && (root.innerText.trim().length > 0 || root.querySelector('svg,canvas,img,table,input,button')));
+      window.parent.postMessage({ type: 'ARIX_LIVE_ERR', uid: window.__arixUid, hasPaint: hasPaint, message: String(err && err.message ? err.message : err) }, '*');
     } catch(_) {}
   };
   window.addEventListener('error', function(ev) { window.__arixNotifyErr(ev.message || 'Runtime error'); });
@@ -5360,14 +5669,15 @@ ${'<' + 'script>'}
   function __arixSendHeight() {
     try {
       var root = document.getElementById('arix-canvas-root') || document.body;
-      var h = Math.max(root.scrollHeight, document.documentElement.scrollHeight, 180);
-      window.parent.postMessage({ type: 'ARIX_LIVE_HEIGHT', uid: window.__arixUid, height: Math.min(Math.max(h + 8, 180), 920), empty: (root.innerText.trim().length === 0 && !root.querySelector('svg,canvas,img,table')) }, '*');
+      var h = Math.max(root.scrollHeight, document.documentElement.scrollHeight, 160);
+      var empty = (root.innerText.trim().length === 0 && !root.querySelector('svg,canvas,img,table,input,button'));
+      window.parent.postMessage({ type: 'ARIX_LIVE_HEIGHT', uid: window.__arixUid, height: Math.min(Math.max(h + 8, 160), 940), empty: empty }, '*');
     } catch(_) {}
   }
   window.addEventListener('load', function() {
     __arixSendHeight();
-    setTimeout(__arixSendHeight, 150);
-    setTimeout(__arixSendHeight, 600);
+    setTimeout(__arixSendHeight, 140);
+    setTimeout(__arixSendHeight, 550);
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(__arixSendHeight).observe(document.body);
     }
@@ -5376,13 +5686,12 @@ ${'<' + '/script>'}
 </head>
 <body>
   <div id="arix-canvas-root">${body}</div>
-  ${'<' + 'script>'}setTimeout(__arixSendHeight, 60);${'<' + '/script>'}
-
+  ${'<' + 'script>'}setTimeout(__arixSendHeight, 55);${'<' + '/script>'}
 </body>
 </html>`;
             }
 
-            // Build native fallback visual card if iframe somehow renders empty or crashes
+            // Graceful visual card fallback if an iframe ever renders completely empty or crashes fatally
             function renderFallbackCard(uid) {
                 const entry = rawStore[uid];
                 const wrap = document.getElementById('arix-live-wrap-' + uid);
@@ -5392,7 +5701,7 @@ ${'<' + '/script>'}
                 tmp.querySelectorAll('script,style').forEach(el => el.remove());
                 const textLines = (tmp.innerText || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 8);
                 const cardsHtml = (textLines.length ? textLines : ['Interactive visual overview ready.']).map((line, i) =>
-                    `<div class="p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 font-medium flex items-start gap-2.5"><span class="w-5 h-5 rounded-md bg-theme-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">${i + 1}</span><span>${esc(line)}</span></div>`
+                    `<div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-700 font-medium flex items-start gap-2.5"><span class="w-5 h-5 rounded-md bg-theme-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">${i + 1}</span><span>${esc(line)}</span></div>`
                 ).join('');
                 wrap.innerHTML = `<div class="p-5 space-y-2.5 bg-white">${cardsHtml}</div>`;
             }
@@ -5405,20 +5714,21 @@ ${'<' + '/script>'}
                     const ifr = document.getElementById('arix-live-iframe-' + d.uid);
                     if (ifr && Number.isFinite(d.height)) {
                         ifr.style.height = d.height + 'px';
+                        if (!d.empty) ifr.dataset.hasContent = '1';
                     }
                     if (d.empty) {
                         setTimeout(() => {
                             const f = document.getElementById('arix-live-iframe-' + d.uid);
-                            if (f && f.dataset.healed !== '1') {
+                            if (f && f.dataset.hasContent !== '1' && f.dataset.healed !== '1') {
                                 f.dataset.healed = '1';
                                 renderFallbackCard(d.uid);
                             }
-                        }, 1200);
+                        }, 1100);
                     }
                 } else if (d.type === 'ARIX_LIVE_ERR') {
-                    // Only swap to native fallback if the visual actually failed to render content
                     const ifr = document.getElementById('arix-live-iframe-' + d.uid);
-                    if (ifr && !ifr.dataset.hasContent && ifr.offsetHeight < 90) {
+                    if (ifr && !d.hasPaint && ifr.dataset.hasContent !== '1' && ifr.dataset.healed !== '1') {
+                        ifr.dataset.healed = '1';
                         renderFallbackCard(d.uid);
                     }
                 }
@@ -5442,7 +5752,7 @@ ${'<' + '/script>'}
                 const uid = 'lv_' + Math.random().toString(36).slice(2, 9);
                 const safeTitle = esc(title || 'Interactive Visual Experience');
                 const safeDoc = buildSafeDocument(rawHtml, uid, title);
-                const h = Math.min(Math.max(parseInt(initHeight, 10) || 340, 220), 760);
+                const h = Math.min(Math.max(parseInt(initHeight, 10) || 320, 200), 760);
 
                 return `<div id="arix-live-shell-${uid}" class="arix-live-studio not-prose">
                     <div class="arix-live-topbar">
@@ -5451,7 +5761,6 @@ ${'<' + '/script>'}
                             <span class="text-xs font-extrabold text-slate-800 truncate">${safeTitle}</span>
                         </div>
                         <div class="flex items-center gap-1 shrink-0">
-                            <button type="button" onclick="window.ArixVisualPrefs && window.ArixVisualPrefs.set('minimal', true)" class="px-2 py-1 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors" title="Prefer clean text instead of rich visuals">Plain Text?</button>
                             <button type="button" onclick="window.ArixLiveStudio.refresh('${uid}')" class="p-1.5 rounded-lg text-slate-400 hover:text-theme-600 hover:bg-white border border-transparent hover:border-slate-200 transition-colors" title="Refresh Visual"><i class="ph-bold ph-arrows-clockwise text-xs"></i></button>
                             <button type="button" onclick="window.ArixLiveStudio.toggleFullscreen('${uid}')" class="p-1.5 rounded-lg text-slate-400 hover:text-theme-600 hover:bg-white border border-transparent hover:border-slate-200 transition-colors" title="Expand Fullscreen"><i class="ph-bold ph-arrows-out-simple text-xs"></i></button>
                         </div>
@@ -5982,20 +6291,24 @@ ${'<' + '/script>'}
         const title = titleM ? titleM[1] : 'Interactive Visual Experience';
         const hasClosed = /<\/(?:arix_canvas|arix_custom_ui)>/i.test(match);
 
-        if (isStreaming && !hasClosed) {
+        if (isStreaming) {
+            const statusText = hasClosed
+                ? 'Custom Visual Compiled — Finishing response...'
+                : 'Designing layout, wiring interactivity &amp; verifying visual integrity...';
+            const badgeText = hasClosed ? 'Ready' : 'Building';
             arixLiveCanvases.push(`
                 <div class="arix-live-shimmer not-prose">
                     <div class="flex items-center justify-between gap-3 relative z-10">
                         <div class="flex items-center gap-3">
                             <div class="w-9 h-9 rounded-xl bg-theme-600 text-white flex items-center justify-center shadow-sm">
-                                <i class="ph-bold ph-sparkle animate-spin text-base"></i>
+                                <i class="ph-bold ${hasClosed ? 'ph-check-circle' : 'ph-sparkle animate-spin'} text-base"></i>
                             </div>
                             <div>
-                                <div class="text-xs font-extrabold text-slate-900">Crafting Live Custom UI: ${safeEscHtml(title)}</div>
-                                <div class="text-[11px] text-slate-500 mt-0.5">Designing layout, wiring interactivity &amp; verifying visual integrity...</div>
+                                <div class="text-xs font-extrabold text-slate-900">${hasClosed ? 'Live Custom UI Ready' : 'Crafting Live Custom UI'}: ${safeEscHtml(title)}</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5">${statusText}</div>
                             </div>
                         </div>
-                        <span class="arix-live-badge"><span class="arix-live-dot"></span> Building</span>
+                        <span class="arix-live-badge"><span class="arix-live-dot"></span> ${badgeText}</span>
                     </div>
                     <div class="mt-4 grid grid-cols-3 gap-2.5 opacity-60">
                         <div class="h-12 rounded-xl bg-slate-200/70"></div>
@@ -7429,9 +7742,27 @@ if (
         let uiErrFlag = false;
         let streamTimeout;
         
+        let lastRenderTs = 0;
+        let pendingRenderTimer = null;
+        const scheduleStreamRender = () => {
+            const now = Date.now();
+            if (now - lastRenderTs >= 65) {
+                lastRenderTs = now;
+                contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
+                els.canvas.scrollTop = els.canvas.scrollHeight;
+            } else if (!pendingRenderTimer) {
+                pendingRenderTimer = setTimeout(() => {
+                    pendingRenderTimer = null;
+                    lastRenderTs = Date.now();
+                    contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
+                    els.canvas.scrollTop = els.canvas.scrollHeight;
+                }, 65);
+            }
+        };
+
         const startWatchdog = () => {
             clearTimeout(streamTimeout);
-            streamTimeout = setTimeout(() => { reader.cancel("Stream Timeout"); }, 20000);
+            streamTimeout = setTimeout(() => { reader.cancel("Stream Timeout"); }, 65000);
         };
         
         try {
@@ -7469,8 +7800,7 @@ if (
                                 else if (data.candidates && data.candidates[0].content.parts[0].text) textChunk = data.candidates[0].content.parts[0].text;
                                 
                                 fullResponse += textChunk;
-                                contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
-                                els.canvas.scrollTop = els.canvas.scrollHeight;
+                                scheduleStreamRender();
                             } catch (e) {}
                         }
                     }
@@ -7488,7 +7818,8 @@ if (
                 throw streamErr; 
             }
         } finally { 
-            clearTimeout(streamTimeout); 
+            clearTimeout(streamTimeout);
+            if (pendingRenderTimer) { clearTimeout(pendingRenderTimer); pendingRenderTimer = null; }
             activeStreamReader = null;
         }
         
@@ -12626,871 +12957,91 @@ window.downloadWorkspaceZip = async function() {
 
 </script>
 
-<!-- ==================== ARIXAI DIWALI VISUAL LAYER V2 ==================== -->
-<style id="arix-diwali-styles">
-    /* Diwali V2: Indian festive details, soft light and motion; visual-only and fully scoped. */
-    #chat-canvas {
-        background-color: #fffefa;
-        background-image:
-            radial-gradient(ellipse at 7% 1%, rgba(237, 166, 65, .105), transparent 33%),
-            radial-gradient(ellipse at 96% 5%, rgba(219, 139, 55, .085), transparent 31%),
-            radial-gradient(ellipse at 50% 100%, rgba(255, 218, 151, .075), transparent 43%),
-            radial-gradient(circle at 50% 12%, rgba(255,255,255,.72), transparent 54%);
-        transition: background-color .5s ease, background-image .5s ease;
-    }
-    html[data-arix-diwali="soft"] #chat-canvas {
-        background-image:
-            radial-gradient(ellipse at 7% 1%, rgba(237, 166, 65, .052), transparent 33%),
-            radial-gradient(ellipse at 96% 5%, rgba(219, 139, 55, .042), transparent 31%);
-    }
-    html[data-arix-diwali="off"] #chat-canvas { background-image: none; }
-
-    main > header {
-        border-bottom-color: rgba(210, 155, 75, .25) !important;
-        box-shadow: inset 0 -1px 0 rgba(255, 248, 229, .9), 0 3px 18px rgba(153, 99, 25, .025);
-    }
-    main > header::after {
-        content: "";
-        position: absolute;
-        left: 0;
-        right: 0;
-        bottom: -1px;
-        height: 1px;
-        pointer-events: none;
-        background: linear-gradient(90deg, transparent, rgba(217,119,6,.20) 16%, rgba(251,191,36,.58) 50%, rgba(217,119,6,.20) 84%, transparent);
-    }
-    #chat-input:focus { caret-color: #bd791f; }
-    .arix-diwali-input-active {
-        border-color: rgba(199, 139, 47, .38) !important;
-        box-shadow: 0 8px 30px rgba(180, 112, 20, .075), 0 0 0 3px rgba(245, 185, 75, .065) !important;
-    }
-    #send-btn:not(.cursor-not-allowed):hover {
-        box-shadow: 0 0 0 3px rgba(245, 185, 75, .11), 0 7px 22px rgba(180, 112, 20, .13) !important;
-        transform: translateY(-1px);
-    }
-    .arix-widget-shell:hover {
-        box-shadow: 0 16px 40px -8px rgba(180, 112, 20, .09), 0 0 0 1px rgba(245, 185, 75, .09) !important;
-    }
-
-    /* One pointer-transparent layer keeps every existing control clickable. */
-    #arix-diwali-decoration {
-        position: fixed;
-        inset: 0;
-        z-index: 39;
-        overflow: hidden;
-        pointer-events: none;
-        isolation: isolate;
-    }
-    #arix-diwali-decoration * { box-sizing: border-box; }
-    #arix-diwali-canvas {
-        position: fixed;
-        inset: 72px 0 0;
-        width: 100%;
-        height: calc(100% - 72px);
-        z-index: 1;
-        pointer-events: none;
-        opacity: .62;
-    }
-
-    /* Soft pools of light, not a full-screen tint. */
-    .arix-diwali-glow {
-        position: fixed;
-        z-index: 0;
-        width: 290px;
-        height: 220px;
-        border-radius: 50%;
-        filter: blur(34px);
-        opacity: .15;
-        background: radial-gradient(ellipse, rgba(255, 194, 94, .78), rgba(255, 221, 163, .12) 55%, transparent 76%);
-        animation: arixDiwaliGlow 10s ease-in-out infinite alternate;
-    }
-    .arix-diwali-glow.one { top: 70px; left: 24%; }
-    .arix-diwali-glow.two { right: -115px; bottom: 145px; width: 330px; height: 260px; opacity: .13; animation-delay: -4s; }
-    .arix-diwali-glow.three { left: 285px; bottom: 165px; width: 210px; height: 170px; opacity: .10; animation-delay: -7s; }
-    @keyframes arixDiwaliGlow {
-        from { transform: translate3d(0, 0, 0) scale(.96); }
-        to { transform: translate3d(0, -7px, 0) scale(1.045); }
-    }
-
-    /* Marigold toran: a fine curved thread with small flower clusters. */
-    .arix-diwali-toran {
-        position: fixed;
-        top: 69px;
-        left: clamp(310px, 25vw, 430px);
-        right: 26px;
-        height: 47px;
-        z-index: 3;
-        opacity: .68;
-    }
-    .arix-diwali-toran .thread {
-        position: absolute;
-        left: 0;
-        right: 0;
-        top: -8px;
-        height: 29px;
-        border-bottom: 1px solid rgba(181, 126, 48, .38);
-        border-radius: 0 0 52% 52%;
-        transform: rotate(.25deg);
-    }
-    .arix-diwali-flower {
-        position: absolute;
-        top: 12px;
-        width: 17px;
-        height: 17px;
-        border-radius: 50%;
-        background:
-            radial-gradient(circle at 50% 50%, #fff4d2 0 14%, transparent 17%),
-            radial-gradient(circle at 50% 16%, #eeb24f 0 22%, transparent 25%),
-            radial-gradient(circle at 84% 46%, #d98c2e 0 22%, transparent 25%),
-            radial-gradient(circle at 66% 82%, #f3c76f 0 22%, transparent 25%),
-            radial-gradient(circle at 19% 68%, #d98c2e 0 22%, transparent 25%),
-            radial-gradient(circle at 18% 31%, #f3c76f 0 22%, transparent 25%);
-        filter: drop-shadow(0 2px 3px rgba(151, 93, 23, .16));
-    }
-    .arix-diwali-flower::after {
-        content: "";
-        position: absolute;
-        left: 6px;
-        top: 13px;
-        width: 5px;
-        height: 12px;
-        border-radius: 0 0 5px 5px;
-        background: linear-gradient(#b8a15b, #78936a);
-        opacity: .75;
-    }
-    .arix-diwali-leaf {
-        position: absolute;
-        top: 27px;
-        width: 9px;
-        height: 15px;
-        border-radius: 90% 0 90% 0;
-        background: linear-gradient(135deg, #9ca66c, #c3b77a);
-        opacity: .63;
-        transform: rotate(35deg);
-    }
-    .arix-diwali-leaf.alt { transform: rotate(125deg); }
-
-    /* Fine hanging lanterns, with a warm paper glow. */
-    .arix-diwali-lantern {
-        position: fixed;
-        top: 91px;
-        width: 28px;
-        height: 57px;
-        z-index: 2;
-        opacity: .65;
-        transform-origin: 50% 0;
-        animation: arixDiwaliSway 8.8s ease-in-out infinite;
-        filter: drop-shadow(0 5px 12px rgba(190, 119, 20, .13));
-    }
-    .arix-diwali-lantern.left { left: clamp(310px, 27vw, 440px); animation-delay: -2s; }
-    .arix-diwali-lantern.right { right: 42px; animation-delay: -5s; transform: scale(.88); }
-    .arix-diwali-lantern .cord { position: absolute; top: -20px; left: 13px; width: 1px; height: 22px; background: linear-gradient(#d6a34b, #f2d18a); }
-    .arix-diwali-lantern .cap {
-        position: absolute; top: 1px; left: 5px; width: 18px; height: 6px;
-        border-radius: 5px 5px 2px 2px; background: linear-gradient(90deg, #b7791f, #f6d28a, #b7791f);
-    }
-    .arix-diwali-lantern .body {
-        position: absolute; top: 6px; left: 3px; width: 22px; height: 34px;
-        overflow: hidden; border: 1px solid rgba(190, 128, 36, .52);
-        border-radius: 8px 8px 9px 9px;
-        background: linear-gradient(105deg, rgba(255,255,255,.91), rgba(255,230,173,.70) 44%, rgba(222,155,54,.54));
-        box-shadow: inset 0 0 10px rgba(255,255,255,.8), 0 0 15px rgba(245,185,75,.23);
-    }
-    .arix-diwali-lantern .body::before,
-    .arix-diwali-lantern .body::after {
-        content: ""; position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(178, 119, 34, .32);
-    }
-    .arix-diwali-lantern .body::before { left: 7px; }
-    .arix-diwali-lantern .body::after { right: 7px; }
-    .arix-diwali-lantern .base {
-        position: absolute; top: 39px; left: 6px; width: 16px; height: 5px;
-        border-radius: 0 0 5px 5px; background: linear-gradient(90deg, #bd8128, #f1ce82, #bd8128);
-    }
-    @keyframes arixDiwaliSway {
-        0%, 100% { transform: rotate(-1.8deg) translateY(0); }
-        50% { transform: rotate(2deg) translateY(3px); }
-    }
-
-    /* Little hand-painted rangoli medallions, deliberately kept to the margins. */
-    .arix-diwali-rangoli {
-        position: fixed;
-        z-index: 2;
-        width: 116px;
-        height: 116px;
-        border-radius: 50%;
-        opacity: .23;
-        background:
-            radial-gradient(circle, rgba(255,248,225,.98) 0 3%, transparent 4%),
-            repeating-conic-gradient(from 11deg, rgba(205,146,58,.72) 0deg 2deg, transparent 2deg 15deg),
-            radial-gradient(circle, transparent 0 19%, rgba(210,153,68,.72) 20% 21%, transparent 22% 34%, rgba(210,153,68,.66) 35% 36%, transparent 37% 53%, rgba(210,153,68,.52) 54% 55%, transparent 56%);
-        -webkit-mask-image: radial-gradient(circle, #000 0 68%, transparent 72%);
-        mask-image: radial-gradient(circle, #000 0 68%, transparent 72%);
-        filter: drop-shadow(0 3px 10px rgba(182,124,42,.10));
-        animation: arixDiwaliRangoli 28s linear infinite;
-    }
-    .arix-diwali-rangoli::before,
-    .arix-diwali-rangoli::after {
-        content: "";
-        position: absolute;
-        inset: 17px;
-        border: 1px solid rgba(202,145,60,.64);
-        border-radius: 50%;
-        transform: rotate(22.5deg) scaleX(.72);
-        box-shadow: 0 0 0 8px rgba(220,164,82,.045), inset 0 0 0 8px rgba(220,164,82,.045);
-    }
-    .arix-diwali-rangoli::after { transform: rotate(67.5deg) scaleX(.72); }
-    .arix-diwali-rangoli.left { left: clamp(300px, 23vw, 390px); bottom: 166px; }
-    .arix-diwali-rangoli.right { right: 18px; bottom: 166px; width: 94px; height: 94px; opacity: .19; }
-    @keyframes arixDiwaliRangoli { to { transform: rotate(360deg); } }
-
-    /* Diyas: layered clay bowl, oil rim, wick and a quiet living flame. */
-    .arix-diwali-diya {
-        position: fixed;
-        z-index: 4;
-        bottom: 177px;
-        width: 62px;
-        height: 53px;
-        opacity: .76;
-        filter: drop-shadow(0 6px 11px rgba(160, 91, 20, .13));
-    }
-    .arix-diwali-diya.left { left: clamp(302px, 24vw, 400px); transform: scale(.93); }
-    .arix-diwali-diya.right { right: 26px; transform: scale(.82); }
-    .arix-diwali-diya .halo {
-        position: absolute; left: 1px; bottom: -7px; width: 58px; height: 24px;
-        border-radius: 50%; background: radial-gradient(ellipse, rgba(255,196,91,.48), rgba(255,218,151,.10) 62%, transparent 76%);
-        filter: blur(5px);
-    }
-    .arix-diwali-diya .flame {
-        position: absolute; z-index: 3; left: 27px; top: 0; width: 10px; height: 20px;
-        border-radius: 85% 10% 75% 55%; transform: rotate(42deg);
-        transform-origin: 50% 90%;
-        background: radial-gradient(ellipse at 65% 72%, #fffbea 0 12%, #ffe08a 32%, #efa33b 72%, rgba(233,154,44,0) 100%);
-        box-shadow: 0 0 9px rgba(255,190,74,.62), 0 0 19px rgba(255,172,57,.28);
-        animation: arixDiwaliFlame 2.5s ease-in-out infinite alternate;
-    }
-    .arix-diwali-diya .wick {
-        position: absolute; z-index: 2; left: 30px; top: 16px; width: 3px; height: 8px;
-        border-radius: 3px; background: #68452b; transform: rotate(12deg);
-    }
-    .arix-diwali-diya .bowl {
-        position: absolute; left: 8px; bottom: 7px; width: 46px; height: 19px;
-        border-radius: 5px 5px 22px 22px;
-        border: 1px solid rgba(180,105,28,.55);
-        background: linear-gradient(180deg, #f5d18a 0%, #d99a42 47%, #a96025 100%);
-        box-shadow: inset 0 2px 3px rgba(255,255,255,.72), 0 3px 7px rgba(151,91,23,.16);
-    }
-    .arix-diwali-diya .rim {
-        position: absolute; z-index: 2; left: 7px; bottom: 21px; width: 48px; height: 7px;
-        border-radius: 50%; border: 1px solid rgba(174,116,38,.68);
-        background: linear-gradient(90deg, #c98832, #fff0c3 48%, #c98832);
-    }
-    @keyframes arixDiwaliFlame {
-        from { transform: rotate(39deg) scale(.94, .96); opacity: .88; }
-        to { transform: rotate(46deg) scale(1.04, 1.07); opacity: 1; }
-    }
-
-    /* The one festive control cycles through Festive → Soft → Off. */
-    #arix-diwali-spark-button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 7px;
-        flex: 0 0 auto;
-        min-width: 36px;
-        height: 34px;
-        padding: 0 11px;
-        border-radius: 999px;
-        border: 1px solid rgba(217,164,75,.35);
-        color: #95601d;
-        background: linear-gradient(135deg, rgba(255,252,242,.98), rgba(255,245,217,.94));
-        box-shadow: 0 2px 10px rgba(180,112,20,.055), inset 0 1px 0 rgba(255,255,255,.96);
-        font: 700 11px/1 Inter, sans-serif;
-        letter-spacing: .015em;
-        cursor: pointer;
-        transition: transform .22s ease, box-shadow .22s ease, border-color .22s ease, background .22s ease;
-        -webkit-tap-highlight-color: transparent;
-    }
-    #arix-diwali-spark-button i {
-        font-size: 15px;
-        color: #d18a22;
-        filter: drop-shadow(0 0 5px rgba(245,185,75,.42));
-    }
-    #arix-diwali-spark-button .diwali-state-dot {
-        width: 5px; height: 5px; border-radius: 50%; background: #d99a42;
-        box-shadow: 0 0 0 2px rgba(217,154,66,.12);
-    }
-    #arix-diwali-spark-button.is-soft { background: #fffdfa; border-color: rgba(190,160,111,.28); color: #8a765a; }
-    #arix-diwali-spark-button.is-soft .diwali-state-dot { background: #c2a675; box-shadow: none; }
-    #arix-diwali-spark-button.is-off { background: #f8fafc; border-color: #e5e7eb; color: #64748b; box-shadow: none; }
-    #arix-diwali-spark-button.is-off i { color: #94a3b8; filter: none; }
-    #arix-diwali-spark-button.is-off .diwali-state-dot { background: #cbd5e1; box-shadow: none; }
-    #arix-diwali-spark-button:hover,
-    #arix-diwali-spark-button:focus-visible {
-        outline: none;
-        transform: translateY(-1px);
-        border-color: rgba(195,132,38,.56);
-        box-shadow: 0 0 0 3px rgba(245,185,75,.10), 0 5px 18px rgba(180,112,20,.13);
-    }
-    #arix-diwali-spark-button:active { transform: scale(.97); }
-
-    html[data-arix-diwali="soft"] #arix-diwali-decoration .arix-diwali-glow { opacity: .055; animation: none; }
-    html[data-arix-diwali="soft"] #arix-diwali-decoration .arix-diwali-toran,
-    html[data-arix-diwali="soft"] #arix-diwali-decoration .arix-diwali-lantern,
-    html[data-arix-diwali="soft"] #arix-diwali-decoration .arix-diwali-diya,
-    html[data-arix-diwali="soft"] #arix-diwali-decoration .arix-diwali-rangoli { opacity: .32; }
-    html[data-arix-diwali="soft"] #arix-diwali-canvas { opacity: .22; }
-    html[data-arix-diwali="off"] #arix-diwali-decoration { display: none; }
-
-    @media (max-width: 1023px) {
-        .arix-diwali-toran { left: 305px; right: 18px; opacity: .49; }
-        .arix-diwali-lantern.left { left: 310px; }
-        .arix-diwali-lantern.right { right: 12px; opacity: .43; transform: scale(.76); }
-        .arix-diwali-rangoli { width: 82px; height: 82px; }
-        .arix-diwali-rangoli.left { left: 300px; }
-        .arix-diwali-diya.left { left: 306px; transform: scale(.75); }
-    }
-    @media (max-width: 700px) {
-        .arix-diwali-toran { left: 18px; right: 18px; top: 70px; height: 22px; opacity: .25; }
-        .arix-diwali-toran .thread { top: -12px; }
-        .arix-diwali-toran .arix-diwali-flower { transform: scale(.72); top: 2px; }
-        .arix-diwali-lantern { display: none; }
-        .arix-diwali-rangoli.left { display: none; }
-        .arix-diwali-rangoli.right { width: 64px; height: 64px; right: 6px; bottom: 190px; opacity: .12; }
-        .arix-diwali-diya.left { display: none; }
-        .arix-diwali-diya.right { right: 4px; bottom: 184px; transform: scale(.56); opacity: .42; }
-        .arix-diwali-glow { width: 150px; height: 120px; filter: blur(28px); opacity: .08; }
-        #arix-diwali-spark-button { width: 34px; padding: 0; gap: 0; }
-        #arix-diwali-spark-button .diwali-label,
-        #arix-diwali-spark-button .diwali-state-dot { display: none; }
-        #arix-diwali-canvas { opacity: .35; }
-    }
-    @media (max-width: 380px) {
-        #arix-diwali-spark-button { width: 32px; height: 32px; }
-        .arix-diwali-toran { opacity: .17; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-        .arix-diwali-glow, .arix-diwali-lantern, .arix-diwali-rangoli,
-        .arix-diwali-diya .flame { animation: none !important; }
-        #arix-diwali-spark-button { transition: none !important; }
-    }
-
-
-    /* Welcome note: visually quiet, centered, and intentionally non-interactive
-       except for its single Business link. This selector is only attached to msgId="init". */
-    .arix-business-welcome-row {
-        width: 100% !important;
-        max-width: 100% !important;
-        justify-content: center !important;
-        align-items: center !important;
-        gap: 0 !important;
-        margin: 10px auto 22px !important;
-        pointer-events: none !important;
-        user-select: none !important;
-        -webkit-user-select: none !important;
-    }
-    .arix-business-welcome-row > .w-10.h-10 { display: none !important; }
-    .arix-business-welcome-row > .flex-1 {
-        width: 100% !important;
-        max-width: 100% !important;
-        align-items: center !important;
-        text-align: center !important;
-    }
-    .arix-business-welcome-row > .flex-1 > .text-\[10px\] {
-        align-self: center !important;
-        justify-content: center !important;
-        margin: 0 0 5px !important;
-        font-size: 9px !important;
-        letter-spacing: .19em !important;
-        opacity: .82;
-    }
-    .arix-business-welcome-row .msg-content { width: 100% !important; }
-    .arix-business-welcome {
-        width: 100% !important;
-        margin: 0 auto !important;
-        text-align: center !important;
-        font-size: 11px !important;
-        line-height: 1.55 !important;
-        color: #98866b !important;
-        pointer-events: none !important;
-        user-select: none !important;
-        -webkit-user-select: none !important;
-    }
-    .arix-business-welcome > p {
-        margin: 0 !important;
-        text-align: center !important;
-        font-size: inherit !important;
-        line-height: inherit !important;
-        color: inherit !important;
-    }
-    .arix-business-welcome a {
-        display: inline-block;
-        margin-left: 2px;
-        color: #9a641c !important;
-        font-weight: 800 !important;
-        text-decoration: underline !important;
-        text-decoration-color: rgba(190, 135, 49, .48) !important;
-        text-underline-offset: 3px;
-        pointer-events: auto !important;
-        user-select: text !important;
-        -webkit-user-select: text !important;
-        cursor: pointer !important;
-        transition: color .18s ease, text-decoration-color .18s ease, text-shadow .18s ease;
-    }
-    .arix-business-welcome a:hover {
-        color: #70450f !important;
-        text-decoration-color: rgba(190, 135, 49, .95) !important;
-        text-shadow: 0 0 12px rgba(236, 183, 93, .24);
-    }
-    .arix-business-welcome a:focus-visible {
-        outline: 2px solid rgba(190, 135, 49, .75);
-        outline-offset: 3px;
-        border-radius: 3px;
-    }
-
-    /* A low-key pool of warm light follows a mouse on capable desktop devices. */
-    #arix-diwali-cursor-glow {
-        position: fixed;
-        z-index: 0;
-        left: 50%;
-        top: 50%;
-        width: 250px;
-        height: 250px;
-        border-radius: 50%;
-        pointer-events: none;
-        opacity: 0;
-        transform: translate(-50%, -50%);
-        background: radial-gradient(circle, rgba(255, 210, 130, .16) 0%, rgba(255, 222, 164, .075) 34%, transparent 72%);
-        filter: blur(9px);
-        transition: opacity .35s ease;
-        will-change: left, top;
-    }
-    #arix-diwali-cursor-glow.is-active { opacity: .72; }
-    html[data-arix-diwali="soft"] #arix-diwali-cursor-glow.is-active { opacity: .28; }
-    html[data-arix-diwali-focus="true"] #arix-diwali-canvas { opacity: .20; }
-    html[data-arix-diwali-focus="true"] #arix-diwali-cursor-glow { opacity: 0 !important; }
-    html[data-arix-diwali-device="calm"] #arix-diwali-cursor-glow { display: none; }
-    html[data-arix-diwali-device="calm"] #arix-diwali-canvas { opacity: .34; }
-    @media (hover: none), (max-width: 700px), (prefers-reduced-motion: reduce) {
-        #arix-diwali-cursor-glow { display: none !important; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-        .arix-business-welcome a { transition: none !important; }
-    }
-
-</style>
-
-<div id="arix-diwali-decoration" aria-hidden="true">
-    <div class="arix-diwali-glow one"></div>
-    <div class="arix-diwali-glow two"></div>
-    <div class="arix-diwali-glow three"></div>
-    <canvas id="arix-diwali-canvas"></canvas>
-    <div id="arix-diwali-cursor-glow"></div>
-
-    <div class="arix-diwali-toran">
-        <span class="thread"></span>
-        <span class="arix-diwali-flower" style="left:3%"></span>
-        <span class="arix-diwali-flower" style="left:18%;top:17px;transform:scale(.82)"></span>
-        <span class="arix-diwali-flower" style="left:34%"></span>
-        <span class="arix-diwali-flower" style="left:50%;top:16px;transform:scale(.9)"></span>
-        <span class="arix-diwali-flower" style="left:66%"></span>
-        <span class="arix-diwali-flower" style="left:82%;top:17px;transform:scale(.82)"></span>
-        <span class="arix-diwali-flower" style="left:97%"></span>
-        <span class="arix-diwali-leaf" style="left:10%"></span>
-        <span class="arix-diwali-leaf alt" style="left:26%;top:28px"></span>
-        <span class="arix-diwali-leaf" style="left:42%"></span>
-        <span class="arix-diwali-leaf alt" style="left:58%;top:28px"></span>
-        <span class="arix-diwali-leaf" style="left:74%"></span>
-        <span class="arix-diwali-leaf alt" style="left:90%;top:28px"></span>
-    </div>
-
-    <div class="arix-diwali-lantern left"><span class="cord"></span><span class="cap"></span><span class="body"></span><span class="base"></span></div>
-    <div class="arix-diwali-lantern right"><span class="cord"></span><span class="cap"></span><span class="body"></span><span class="base"></span></div>
-
-    <div class="arix-diwali-rangoli left"></div>
-    <div class="arix-diwali-rangoli right"></div>
-
-    <div class="arix-diwali-diya left"><span class="halo"></span><span class="flame"></span><span class="wick"></span><span class="bowl"></span><span class="rim"></span></div>
-    <div class="arix-diwali-diya right"><span class="halo"></span><span class="flame"></span><span class="wick"></span><span class="bowl"></span><span class="rim"></span></div>
-</div>
-
-<script id="arix-diwali-script">
-/* ARIX_DIWALI_UI_LAYER_V2 — isolated, optional visual layer; no app state or network calls. */
-(function initArixDiwaliLayerV2() {
-    'use strict';
-    try {
-        if (window.__arixDiwaliLayerV2Ready) return;
-        window.__arixDiwaliLayerV2Ready = true;
-
-        const root = document.documentElement;
-        const STORAGE_KEY = 'Arix_diwali_ambience_v2';
-        const modes = ['festive', 'soft', 'off'];
-        const modeNames = { festive: 'Festive', soft: 'Soft', off: 'Off' };
-        const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-        let reducedMotion = !!reducedMotionQuery?.matches;
-        let mode = 'festive';
-        try {
-            const saved = localStorage.getItem(STORAGE_KEY);
-            if (modes.includes(saved)) mode = saved;
-        } catch (_) {}
-        root.dataset.arixDiwali = mode;
-
-        const canvas = document.getElementById('arix-diwali-canvas');
-        let ctx = null;
-        try { ctx = canvas?.getContext?.('2d', { alpha: true }) || null; } catch (_) {}
-
-        const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
-        const lowPowerDevice = !!(
-            (Number.isFinite(navigator.hardwareConcurrency) && navigator.hardwareConcurrency <= 4) ||
-            (Number.isFinite(navigator.deviceMemory) && navigator.deviceMemory <= 4) ||
-            connection?.saveData ||
-            ['slow-2g', '2g'].includes(connection?.effectiveType)
-        );
-        const palette = ['#E9AE4D', '#F5CE7A', '#FFECC0', '#D99A42', '#E8B96C'];
-        const particles = [];
-        let motes = [];
-        let width = 0, height = 0, dpr = 1, rafId = 0, lastFrame = 0, lastPointerSpark = 0, running = false;
-
-        function resize() {
-            if (!canvas || !ctx) return;
-            dpr = Math.min(window.devicePixelRatio || 1, 1.25);
-            width = Math.max(1, window.innerWidth);
-            height = Math.max(1, window.innerHeight - 72);
-            canvas.width = Math.round(width * dpr);
-            canvas.height = Math.round(height * dpr);
-            canvas.style.width = width + 'px';
-            canvas.style.height = height + 'px';
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            const desiredCount = width < 700 ? 6 : (mode === 'soft' ? 8 : 15);
-            const count = lowPowerDevice ? Math.max(3, Math.round(desiredCount * .55)) : desiredCount;
-            motes = Array.from({ length: count }, () => ({
-                x: Math.random() * width,
-                y: Math.random() * height,
-                r: .5 + Math.random() * .9,
-                speed: .055 + Math.random() * .13,
-                drift: (Math.random() - .5) * .09,
-                phase: Math.random() * Math.PI * 2,
-                alpha: .09 + Math.random() * .15
-            }));
-        }
-
-        function drawStar(x, y, radius, color, alpha) {
-            ctx.save();
-            ctx.translate(x, y);
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = color;
-            ctx.beginPath();
-            ctx.moveTo(0, -radius);
-            ctx.quadraticCurveTo(radius * .13, -radius * .13, radius, 0);
-            ctx.quadraticCurveTo(radius * .13, radius * .13, 0, radius);
-            ctx.quadraticCurveTo(-radius * .13, radius * .13, -radius, 0);
-            ctx.quadraticCurveTo(-radius * .13, -radius * .13, 0, -radius);
-            ctx.fill();
-            ctx.restore();
-        }
-
-        function burst(x, y, strength) {
-            if (!ctx || reducedMotion || mode !== 'festive' || !Number.isFinite(x) || !Number.isFinite(y)) return;
-            const amount = Math.min(26, Math.max(12, Math.round(17 * (strength || 1))));
-            for (let i = 0; i < amount; i++) {
-                const angle = (Math.PI * 2 * i / amount) + (Math.random() - .5) * .3;
-                const speed = (.65 + Math.random() * 1.7) * (strength || 1);
-                particles.push({
-                    x, y,
-                    vx: Math.cos(angle) * speed,
-                    vy: Math.sin(angle) * speed - .22,
-                    life: 28 + Math.random() * 19,
-                    maxLife: 47,
-                    size: .8 + Math.random() * 1.35,
-                    color: palette[(Math.random() * palette.length) | 0],
-                    gravity: .02 + Math.random() * .02,
-                    star: Math.random() > .52
-                });
-            }
-            if (particles.length > 112) particles.splice(0, particles.length - 112);
-            start();
-        }
-
-        function draw(now) {
-            if (!running || !ctx) return;
-            rafId = window.requestAnimationFrame(draw);
-            if (now - lastFrame < (lowPowerDevice ? 56 : 42)) return;
-            lastFrame = now;
-            ctx.clearRect(0, 0, width, height);
-
-            if (mode !== 'off' && !reducedMotion) {
-                for (const mote of motes) {
-                    mote.y -= mote.speed;
-                    mote.x += mote.drift + Math.sin(now * .00032 + mote.phase) * .055;
-                    if (mote.y < -4) { mote.y = height + 4; mote.x = Math.random() * width; }
-                    if (mote.x < -4) mote.x = width + 4;
-                    if (mote.x > width + 4) mote.x = -4;
-                    const pulse = .78 + Math.sin(now * .0008 + mote.phase) * .22;
-                    ctx.globalAlpha = mote.alpha * pulse;
-                    ctx.fillStyle = '#D99A42';
-                    ctx.beginPath();
-                    ctx.arc(mote.x, mote.y, mote.r, 0, Math.PI * 2);
-                    ctx.fill();
-                }
-            }
-
-            for (let i = particles.length - 1; i >= 0; i--) {
-                const p = particles[i];
-                p.x += p.vx; p.y += p.vy;
-                p.vx *= .986; p.vy = p.vy * .986 + p.gravity;
-                p.life -= 1;
-                if (p.life <= 0) { particles.splice(i, 1); continue; }
-                const alpha = Math.max(0, p.life / p.maxLife) * .78;
-                if (p.star) drawStar(p.x, p.y, p.size * 1.8, p.color, alpha);
-                else {
-                    ctx.globalAlpha = alpha;
-                    ctx.fillStyle = p.color;
-                    ctx.beginPath();
-                    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-                    ctx.fill();
-                }
-            }
-            ctx.globalAlpha = 1;
-        }
-
-        function start() {
-            if (!ctx || running || document.hidden || mode === 'off' || reducedMotion) return;
-            running = true;
-            rafId = window.requestAnimationFrame(draw);
-        }
-        function stop() {
-            running = false;
-            if (rafId) window.cancelAnimationFrame(rafId);
-            rafId = 0;
-        }
-
-        const toolbar = document.querySelector('#model-selector')?.parentElement;
-        let button = document.getElementById('arix-diwali-spark-button');
-        if (toolbar && !button) {
-            button = document.createElement('button');
-            button.type = 'button';
-            button.id = 'arix-diwali-spark-button';
-            button.className = 'is-festive';
-            const proButton = toolbar.querySelector('button');
-            if (proButton) toolbar.insertBefore(button, proButton);
-            else toolbar.appendChild(button);
-        }
-
-        function updateButton() {
-            if (!button) return;
-            button.classList.toggle('is-festive', mode === 'festive');
-            button.classList.toggle('is-soft', mode === 'soft');
-            button.classList.toggle('is-off', mode === 'off');
-            button.setAttribute('aria-label', 'Diwali ambience: ' + modeNames[mode] + '. Activate to change ambience.');
-            button.setAttribute('aria-pressed', mode !== 'off' ? 'true' : 'false');
-            button.title = 'Diwali ambience: ' + modeNames[mode] + ' · Click to cycle Festive, Soft and Off';
-            button.innerHTML = '<i class="ph-fill ' + (mode === 'off' ? 'ph-moon' : 'ph-sparkle') + '" aria-hidden="true"></i><span class="diwali-label">Diwali</span><span class="diwali-state-dot" aria-hidden="true"></span>';
-        }
-
-        function applyMode(nextMode, persist) {
-            if (!modes.includes(nextMode)) return;
-            mode = nextMode;
-            root.dataset.arixDiwali = mode;
-            if (persist) {
-                try { localStorage.setItem(STORAGE_KEY, mode); } catch (_) {}
-            }
-            updateButton();
-            particles.length = 0;
-            if (mode === 'off' || reducedMotion) stop();
-            else {
-                resize();
-                start();
-            }
-        }
-
-        if (button) {
-            updateButton();
-            button.addEventListener('click', function () {
-                const next = modes[(modes.indexOf(mode) + 1) % modes.length];
-                applyMode(next, true);
-                if (next === 'festive' && canvas) {
-                    const rect = button.getBoundingClientRect();
-                    burst(rect.left + rect.width / 2, rect.top + rect.height / 2 - 72, .9);
-                }
-            });
-        }
-
-        const input = document.getElementById('chat-input');
-        const inputShell = input && input.closest('.group');
-        if (input && inputShell) {
-            input.addEventListener('focus', () => inputShell.classList.add('arix-diwali-input-active'));
-            input.addEventListener('blur', () => inputShell.classList.remove('arix-diwali-input-active'));
-        }
-
-        const chatCanvas = document.getElementById('chat-canvas');
-        if (chatCanvas && ctx && !reducedMotion) {
-            chatCanvas.addEventListener('click', function (event) {
-                if (mode !== 'festive') return;
-                const target = event.target;
-                if (target && target.closest && target.closest('button, a, input, textarea, select, [contenteditable="true"], [role="button"]')) return;
-                const now = Date.now();
-                if (now - lastPointerSpark < 650) return;
-                lastPointerSpark = now;
-                burst(event.clientX, event.clientY - 72, .42);
-            }, { passive: true });
-        }
-
-        resize();
-        if (mode !== 'off' && !reducedMotion) start();
-        window.addEventListener('resize', resize, { passive: true });
-        document.addEventListener('visibilitychange', function () {
-            if (document.hidden) stop();
-            else if (mode !== 'off' && !reducedMotion) start();
-        });
-        if (reducedMotionQuery?.addEventListener) {
-            reducedMotionQuery.addEventListener('change', function (event) {
-                reducedMotion = !!event.matches;
-                particles.length = 0;
-                if (reducedMotion) stop();
-                else if (mode !== 'off') { resize(); start(); }
-            });
-        }
-        window.addEventListener('pagehide', stop, { once: true });
-    } catch (error) {
-        /* Diwali visuals fail closed; the application itself remains independent. */
-        console.warn('[ArixAI Diwali] Visual layer skipped safely:', error);
-    }
-})();
-</script>
-<!-- ================== END ARIXAI DIWALI VISUAL LAYER V2 ================== -->
-<!-- ================== ARIXAI DIWALI ADAPTIVE INTERACTIONS V3 ================== -->
-<script id="arix-diwali-adaptive-script">
-/* V3 adds device-aware ambience and a restrained pointer light; no chat or network hooks. */
-(function initArixDiwaliAdaptiveLayerV3() {
-    'use strict';
-    try {
-        if (window.__arixDiwaliAdaptiveV3Ready) return;
-        window.__arixDiwaliAdaptiveV3Ready = true;
-
-        const root = document.documentElement;
-        const glow = document.getElementById('arix-diwali-cursor-glow');
-        const input = document.getElementById('chat-input');
-        const finePointer = !!(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
-        const reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-        const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
-        const lowPower = window.innerWidth <= 700 || !!(
-            (Number.isFinite(navigator.hardwareConcurrency) && navigator.hardwareConcurrency <= 4) ||
-            (Number.isFinite(navigator.deviceMemory) && navigator.deviceMemory <= 4) ||
-            connection?.saveData ||
-            ['slow-2g', '2g'].includes(connection?.effectiveType)
-        );
-        root.dataset.arixDiwaliDevice = lowPower ? 'calm' : 'full';
-
-        if (input) {
-            const setInputFocus = (active) => {
-                if (active) root.dataset.arixDiwaliFocus = 'true';
-                else delete root.dataset.arixDiwaliFocus;
-            };
-            input.addEventListener('focus', () => setInputFocus(true), { passive: true });
-            input.addEventListener('blur', () => setInputFocus(false), { passive: true });
-        }
-
-        if (!glow || !finePointer || lowPower || reducedMotion) return;
-        let queued = false;
-        let pointerX = 0;
-        let pointerY = 0;
-        const moveGlow = (event) => {
-            if (event.pointerType && event.pointerType !== 'mouse' && event.pointerType !== 'pen') return;
-            if (root.dataset.arixDiwali === 'off' || document.hidden) {
-                glow.classList.remove('is-active');
-                return;
-            }
-            pointerX = event.clientX;
-            pointerY = event.clientY;
-            if (queued) return;
-            queued = true;
-            window.requestAnimationFrame(() => {
-                queued = false;
-                glow.style.left = pointerX + 'px';
-                glow.style.top = pointerY + 'px';
-                glow.classList.add('is-active');
-            });
-        };
-        window.addEventListener('pointermove', moveGlow, { passive: true });
-        document.addEventListener('pointerleave', () => glow.classList.remove('is-active'));
-        document.addEventListener('visibilitychange', () => {
-            if (document.hidden) glow.classList.remove('is-active');
-        });
-    } catch (error) {
-        console.warn('[ArixAI Diwali Adaptive] Optional interaction skipped safely:', error);
-    }
-})();
-</script>
-<!-- ================== END ARIXAI DIWALI ADAPTIVE INTERACTIONS V3 ================== -->
-
-
-<!-- ================== ARIX ADAPTIVE VISUAL PREFS & ULTRA-PERSONAL MEMORY VAULT V3 ================== -->
-<script id="arix-personal-memory-v3">
+<!-- ================== ARIX ADAPTIVE LIVE UI & ULTRA-PERSONAL MEMORY ENGINE V4 ================== -->
+<script id="arix-personal-memory-v4">
 (function() {
+    'use strict';
+
+    // One-time cleanup of retired Diwali theme state
+    try {
+        delete document.documentElement.dataset.arixDiwali;
+        delete document.documentElement.dataset.arixDiwaliDevice;
+        delete document.documentElement.dataset.arixDiwaliFocus;
+        localStorage.removeItem('arix_diwali_mode_v2');
+    } catch (_) {}
+
+    // -------------------------------------------------------------------------
+    // 1. ADAPTIVE LIVE UI CONTROLLER (Always ON by default; toggled in Settings)
+    // -------------------------------------------------------------------------
     const STORAGE_VPREF_KEY = 'Arix_visual_preference';
-    const LABELS = {
-        auto: { text: 'Adaptive UI', icon: 'ph-sparkle' },
-        rich: { text: 'Ultra Visual', icon: 'ph-magic-wand' },
-        minimal: { text: 'Clean Text', icon: 'ph-text-aa' }
-    };
+
+    function isAdaptiveOn() {
+        const stored = (localStorage.getItem(STORAGE_VPREF_KEY) || '').toLowerCase();
+        if (stored === 'minimal' || stored === 'off') return false;
+        if (stored === 'auto' || stored === 'rich' || stored === 'on') return true;
+        if (typeof userProfile !== 'undefined' && userProfile && typeof userProfile.visual_preference === 'string') {
+            const pv = userProfile.visual_preference.toLowerCase();
+            if (pv === 'minimal' || pv === 'off') return false;
+        }
+        return true; // Always ON by default
+    }
 
     function getVisualPref() {
-        const stored = localStorage.getItem(STORAGE_VPREF_KEY);
-        if (['auto', 'rich', 'minimal'].includes(stored)) return stored;
-        if (typeof userProfile !== 'undefined' && ['auto', 'rich', 'minimal'].includes(userProfile?.visual_preference)) {
-            return userProfile.visual_preference;
-        }
-        return 'auto';
+        return isAdaptiveOn() ? 'auto' : 'minimal';
     }
 
     function syncVisualPrefUI() {
-        const mode = getVisualPref();
-        const btn = document.getElementById('arix-vpref-toggle');
-        const lbl = document.getElementById('arix-vpref-label');
+        const on = isAdaptiveOn();
+        const settingsToggle = document.getElementById('arix-settings-adaptive-toggle');
+        const mvToggle = document.getElementById('mv-adaptive-toggle');
         const settingsState = document.getElementById('arix-settings-visual-state');
-        if (btn) btn.setAttribute('data-mode', mode);
-        if (lbl) lbl.textContent = (LABELS[mode] || LABELS.auto).text;
-        if (settingsState) settingsState.textContent = (LABELS[mode] || LABELS.auto).text;
 
-        document.querySelectorAll('[data-mv-visual]').forEach(el => {
-            const active = el.getAttribute('data-mv-visual') === mode;
-            el.className = active
-                ? 'mv-vbtn p-2.5 rounded-xl border-2 text-left transition-all bg-theme-50/70 border-theme-500 shadow-sm'
-                : 'mv-vbtn p-2.5 rounded-xl border text-left transition-all bg-white border-slate-200 hover:border-slate-300';
-        });
+        if (settingsToggle) settingsToggle.setAttribute('aria-checked', on ? 'true' : 'false');
+        if (mvToggle) mvToggle.setAttribute('aria-checked', on ? 'true' : 'false');
+        if (settingsState) {
+            settingsState.textContent = on ? 'On (Adaptive)' : 'Off (Clean Text)';
+            settingsState.className = on ? 'font-bold text-theme-600' : 'font-semibold text-slate-500';
+        }
     }
 
     function setVisualPref(mode, notify = false) {
-        if (!['auto', 'rich', 'minimal'].includes(mode)) return;
-        localStorage.setItem(STORAGE_VPREF_KEY, mode);
+        const normalized = (mode === 'minimal' || mode === 'off' || mode === false) ? 'minimal' : 'auto';
+        try { localStorage.setItem(STORAGE_VPREF_KEY, normalized); } catch (_) {}
         if (typeof userProfile !== 'undefined' && userProfile && typeof userProfile === 'object') {
-            userProfile.visual_preference = mode;
-            try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile)); } catch(_) {}
+            userProfile.visual_preference = normalized;
+            try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile)); } catch (_) {}
         }
         syncVisualPrefUI();
         if (notify && typeof showToast === 'function') {
-            showToast('Answer style adapted: ' + LABELS[mode].text);
+            showToast(normalized === 'auto' ? 'Adaptive Live UI enabled' : 'Adaptive Live UI turned off (Clean Text)');
         }
     }
 
-    function cycleVisualPref() {
-        const order = ['auto', 'rich', 'minimal'];
-        const cur = getVisualPref();
-        const next = order[(order.indexOf(cur) + 1) % order.length];
-        setVisualPref(next, true);
+    function toggleVisualPref() {
+        setVisualPref(isAdaptiveOn() ? 'minimal' : 'auto', true);
     }
 
     function detectFromText(text) {
         if (!text || typeof text !== 'string') return;
-        if (/\b(plain text only|no visuals|no widgets|stop using widgets|less visual|just text|simple text only|don't use visuals|dont use visuals)\b/i.test(text)) {
-            setVisualPref('minimal', true);
-        } else if (/\b(more visual|ultra visual|rich visuals|always use visual|interactive ui|custom ui)\b/i.test(text)) {
-            setVisualPref('rich', true);
+        if (/\b(plain text only|no visuals|no widgets|stop using widgets|turn off adaptive ui|disable adaptive ui|just text|simple text only|don't use visuals|dont use visuals)\b/i.test(text)) {
+            if (isAdaptiveOn()) setVisualPref('minimal', true);
+        } else if (/\b(turn on adaptive ui|enable adaptive ui|use visuals again|enable live ui|more visual|interactive ui)\b/i.test(text)) {
+            if (!isAdaptiveOn()) setVisualPref('auto', true);
         }
     }
 
-    window.ArixVisualPrefs = { get: getVisualPref, set: setVisualPref, cycle: cycleVisualPref, syncUI: syncVisualPrefUI, detectFromText };
+    window.ArixVisualPrefs = {
+        isEnabled: isAdaptiveOn,
+        get: getVisualPref,
+        set: setVisualPref,
+        toggle: toggleVisualPref,
+        syncUI: syncVisualPrefUI,
+        detectFromText
+    };
 
-    // Ultra-Personal Memory Vault Controller
+    // -------------------------------------------------------------------------
+    // 2. ULTRA-PERSONAL ADAPTIVE MEMORY VAULT V4.0
+    // -------------------------------------------------------------------------
     function esc(v) {
         return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
@@ -13499,18 +13050,23 @@ window.downloadWorkspaceZip = async function() {
         if (typeof userProfile === 'undefined' || !userProfile || typeof userProfile !== 'object') {
             window.userProfile = {};
         }
-        if (!Array.isArray(userProfile.pinned_memories)) userProfile.pinned_memories = [];
-        if (!Array.isArray(userProfile.tech_stack)) userProfile.tech_stack = [];
-        if (!Array.isArray(userProfile.active_projects)) userProfile.active_projects = [];
-        if (!Array.isArray(userProfile.goals)) userProfile.goals = [];
-        if (!Array.isArray(userProfile.interests)) userProfile.interests = [];
-        if (!Array.isArray(userProfile.preferences)) userProfile.preferences = [];
-        if (!Array.isArray(userProfile.facts)) userProfile.facts = [];
-        return userProfile;
+        const p = userProfile;
+        if (!Array.isArray(p.pinned_memories)) p.pinned_memories = [];
+        if (!Array.isArray(p.tech_stack)) p.tech_stack = [];
+        if (!Array.isArray(p.active_projects)) p.active_projects = [];
+        if (!Array.isArray(p.goals)) p.goals = [];
+        if (!Array.isArray(p.interests)) p.interests = [];
+        if (!Array.isArray(p.preferences)) p.preferences = [];
+        if (!Array.isArray(p.dislikes)) p.dislikes = [];
+        if (!Array.isArray(p.facts)) p.facts = [];
+        if (!p.interaction_stats || typeof p.interaction_stats !== 'object') {
+            p.interaction_stats = { turns: 0, topic_counts: {}, top_topics: [] };
+        }
+        return p;
     }
 
     function persistProfile() {
-        try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch(_) {}
+        try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch (_) {}
         updateSummaryBadge();
     }
 
@@ -13518,8 +13074,9 @@ window.downloadWorkspaceZip = async function() {
         const p = ensureProfileShape();
         const count =
             (p.name ? 1 : 0) + (p.profession ? 1 : 0) + (p.communication_style ? 1 : 0) +
+            (p.working_style ? 1 : 0) + (p.current_focus ? 1 : 0) +
             p.pinned_memories.length + p.tech_stack.length + p.active_projects.length +
-            p.goals.length + p.interests.length + p.preferences.length + p.facts.length;
+            p.goals.length + p.interests.length + p.preferences.length + p.dislikes.length + p.facts.length;
         const el = document.getElementById('arix-settings-memory-summary');
         if (el) {
             el.textContent = count > 0
@@ -13532,14 +13089,13 @@ window.downloadWorkspaceZip = async function() {
         const p = ensureProfileShape();
         syncVisualPrefUI();
 
-        const nameEl = document.getElementById('mv-name');
-        const profEl = document.getElementById('mv-profession');
-        const expEl = document.getElementById('mv-expertise');
-        const styleEl = document.getElementById('mv-style');
-        if (nameEl) nameEl.value = p.name || '';
-        if (profEl) profEl.value = p.profession || '';
-        if (expEl) expEl.value = p.expertise_level || '';
-        if (styleEl) styleEl.value = p.communication_style || '';
+        const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
+        setVal('mv-name', p.name);
+        setVal('mv-profession', p.profession);
+        setVal('mv-expertise', p.expertise_level);
+        setVal('mv-style', p.communication_style);
+        setVal('mv-working-style', p.working_style);
+        setVal('mv-focus', p.current_focus);
 
         const pinnedEl = document.getElementById('mv-pinned-list');
         if (pinnedEl) {
@@ -13553,6 +13109,7 @@ window.downloadWorkspaceZip = async function() {
             { key: 'goals', label: 'Goals', icon: 'ph-target', color: 'emerald' },
             { key: 'interests', label: 'Interests', icon: 'ph-heart', color: 'rose' },
             { key: 'preferences', label: 'Learned Preferences', icon: 'ph-sliders', color: 'amber' },
+            { key: 'dislikes', label: 'Avoid / Dislikes', icon: 'ph-prohibit', color: 'red' },
             { key: 'facts', label: 'Personal Facts', icon: 'ph-notebook', color: 'slate' }
         ];
 
@@ -13577,25 +13134,74 @@ window.downloadWorkspaceZip = async function() {
         });
 
         if (!htmlOut) {
-            htmlOut = '<div class="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">As you chat, ArixAI will automatically organize your tech stack, active projects, goals, and style preferences here.</div>';
+            htmlOut = '<div class="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">As you chat, ArixAI automatically learns your tech stack, active projects, working style, preferences, and dislikes here.</div>';
         }
         container.innerHTML = htmlOut;
     }
 
+    // Zero-cost instant local memory cue & topic affinity capture
     function captureInstantCues(text) {
         if (!text || typeof text !== 'string') return;
         const p = ensureProfileShape();
         let changed = false;
-        const remMatch = text.match(/\bremember\s+that\s+([^.!?\n]{4,140})/i);
+
+        // 1. Explicit "remember that ..." -> pinned rule
+        const remMatch = text.match(/\bremember\s+that\s+([^.!?\n]{4,160})/i);
         if (remMatch) {
             const note = remMatch[1].trim();
             if (note && !p.pinned_memories.some(x => x.toLowerCase() === note.toLowerCase())) {
                 p.pinned_memories.unshift(note);
                 p.pinned_memories = p.pinned_memories.slice(0, 30);
                 changed = true;
-                if (typeof showToast === 'function') showToast('Pinned to Personal Memory!');
+                if (typeof showToast === 'function') showToast('Pinned to Personal Memory');
             }
         }
+
+        // 2. Explicit name cue ("call me X" / "my name is X")
+        const nameMatch = text.match(/\b(?:call me|my name is)\s+([A-Z][a-zA-Z'-]{1,24})\b/);
+        if (nameMatch && nameMatch[1]) {
+            p.name = nameMatch[1].trim();
+            changed = true;
+        }
+
+        // 3. Explicit dislike cue ("I hate X" / "never use X" / "don't use X")
+        const dislikeMatch = text.match(/\b(?:i hate|please never|never use|stop using)\s+([^.!?\n]{3,90})/i);
+        if (dislikeMatch) {
+            const d = dislikeMatch[1].trim();
+            if (d && !p.dislikes.some(x => x.toLowerCase() === d.toLowerCase())) {
+                p.dislikes.unshift(d);
+                p.dislikes = p.dislikes.slice(0, 30);
+                changed = true;
+            }
+        }
+
+        // 4. Lightweight zero-cost topic affinity tracking
+        const topicMap = [
+            ['Engineering & Code', /\b(code|bug|api|html|css|javascript|typescript|python|react|node|sql|deploy|vercel|git)\b/i],
+            ['AI & ML', /\b(ai|llm|prompt|model|neural|agent|rag|embedding|gemini|groq)\b/i],
+            ['Design & UI', /\b(ui|ux|design|layout|theme|animation|typography|tailwind|figma)\b/i],
+            ['Business & Strategy', /\b(startup|pricing|revenue|marketing|pitch|growth|saas|product)\b/i],
+            ['Science & Math', /\b(physics|math|equation|calculus|quantum|biology|chemistry|algorithm)\b/i],
+            ['Writing & Research', /\b(essay|article|report|summarize|research|draft|email)\b/i]
+        ];
+        const stats = p.interaction_stats;
+        stats.turns = (stats.turns || 0) + 1;
+        stats.topic_counts = stats.topic_counts || {};
+        let touchedTopic = false;
+        for (const [label, rx] of topicMap) {
+            if (rx.test(text)) {
+                stats.topic_counts[label] = (stats.topic_counts[label] || 0) + 1;
+                touchedTopic = true;
+            }
+        }
+        if (touchedTopic) {
+            stats.top_topics = Object.entries(stats.topic_counts)
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 5)
+                .map(([k]) => k);
+            changed = true;
+        }
+
         if (changed) persistProfile();
     }
 
@@ -13618,9 +13224,11 @@ window.downloadWorkspaceZip = async function() {
             p.profession = (document.getElementById('mv-profession')?.value || '').trim() || null;
             p.expertise_level = (document.getElementById('mv-expertise')?.value || '').trim() || null;
             p.communication_style = (document.getElementById('mv-style')?.value || '').trim() || null;
+            p.working_style = (document.getElementById('mv-working-style')?.value || '').trim() || null;
+            p.current_focus = (document.getElementById('mv-focus')?.value || '').trim() || null;
             p.last_updated = new Date().toISOString();
             persistProfile();
-            if (typeof showToast === 'function') showToast('Personal profile saved!');
+            if (typeof showToast === 'function') showToast('Personal profile saved');
         },
         addPin() {
             const inp = document.getElementById('mv-pin-input');
@@ -13634,7 +13242,7 @@ window.downloadWorkspaceZip = async function() {
                 renderVault();
             }
             inp.value = '';
-            if (typeof showToast === 'function') showToast('Instruction pinned!');
+            if (typeof showToast === 'function') showToast('Instruction pinned');
         },
         removeItem(key, idx) {
             const p = ensureProfileShape();
@@ -13650,9 +13258,10 @@ window.downloadWorkspaceZip = async function() {
                 await updateMemoryAsync(true);
                 persistProfile();
                 renderVault();
-                if (typeof showToast === 'function') showToast('Personal memory updated!');
+                if (typeof showToast === 'function') showToast('Personal memory updated');
             }
         },
+        refreshBadge: updateSummaryBadge,
         captureInstantCues
     };
 
