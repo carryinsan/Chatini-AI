@@ -236,6 +236,7 @@ export default async function handler(req) {
   userProfile,
   useGlobalMemory,
   contributeToMemory,
+  visualPreference,
 
   // ArixAI Task Execution Engine
   taskMode = false,
@@ -921,23 +922,78 @@ if (taskMode === true) {
           };
         }
 
-        // HIGH-DENSITY FAIL-SAFE MEMORY ALGORITHM
+        // ULTRA-PERSONAL MEMORY ENGINE v3.0 + ADAPTIVE VISUAL PREFERENCE
+        const resolvedVisualPref = (() => {
+          const explicit = typeof visualPreference === 'string' ? visualPreference.toLowerCase() : '';
+          const fromProfile = typeof userProfile?.visual_preference === 'string' ? userProfile.visual_preference.toLowerCase() : '';
+          if (['auto', 'rich', 'minimal'].includes(explicit)) return explicit;
+          if (['auto', 'rich', 'minimal'].includes(fromProfile)) return fromProfile;
+          return 'auto';
+        })();
+
         let memoryString = "";
 
 if (useGlobalMemory) {
-  // Episodic Memory Consolidation prevents attention dilution while retaining context.
+  const p = (userProfile && typeof userProfile === 'object') ? userProfile : {};
+  const profileLines = [];
+  if (p.name) profileLines.push(`- Name: ${p.name}`);
+  if (p.profession) profileLines.push(`- Profession/Role: ${p.profession}`);
+  if (p.location) profileLines.push(`- Location: ${p.location}`);
+  if (p.expertise_level) profileLines.push(`- Expertise Level: ${p.expertise_level}`);
+  if (p.communication_style) profileLines.push(`- Preferred Style & Tone: ${p.communication_style}`);
+  profileLines.push(`- Visual Answer Preference: ${resolvedVisualPref}`);
+  if (Array.isArray(p.tech_stack) && p.tech_stack.length) profileLines.push(`- Tech Stack & Tools: ${p.tech_stack.join(', ')}`);
+  if (Array.isArray(p.active_projects) && p.active_projects.length) {
+    profileLines.push(`- Active Projects: ${p.active_projects.map(pr => `${pr.name}${pr.context ? ' (' + pr.context + ')' : ''}`).join('; ')}`);
+  }
+  if (Array.isArray(p.goals) && p.goals.length) profileLines.push(`- Goals: ${p.goals.join('; ')}`);
+  if (Array.isArray(p.interests) && p.interests.length) profileLines.push(`- Interests: ${p.interests.join(', ')}`);
+  if (Array.isArray(p.preferences) && p.preferences.length) profileLines.push(`- Preferences: ${p.preferences.join('; ')}`);
+  if (Array.isArray(p.facts) && p.facts.length) profileLines.push(`- Known Facts: ${p.facts.join('; ')}`);
+  if (Array.isArray(p.pinned_memories) && p.pinned_memories.length) {
+    profileLines.push(`- Pinned User Instructions (HIGH PRIORITY): ${p.pinned_memories.join(' | ')}`);
+  }
+
   memoryString = `
-<EPISODIC_MEMORY>
-[SYSTEM_ORCHESTRATOR]: Verified episodic user context is provided below.
-${userProfile && Object.keys(userProfile).length > 0 ? `<USER_PROFILE>\n${JSON.stringify(userProfile)}\n</USER_PROFILE>` : ""}
+<ULTRA_PERSONAL_MEMORY>
+[SYSTEM_ORCHESTRATOR]: Verified ultra-personal user context is provided below.
+${profileLines.length ? `<USER_PROFILE_SUMMARY>\n${profileLines.join('\n')}\n</USER_PROFILE_SUMMARY>` : ""}
 
 <MEMORY_DIRECTIVE>
-1. QUERY SUPREMACY: The user's immediate query dictates the semantic intent and compute profile. Historical context is supplementary.
-2. INVISIBLE INTEGRATION: Apply context dynamically to hyper personalise and optimize tone, terminology, and domain relevance and generating personalised response but user task is always priority and in case of any collision with user current task and memory,task gets priority. Do not generate meta-commentary acknowledging the memory.
+1. QUERY SUPREMACY: The user's immediate query always takes priority over historical memory if there is any conflict.
+2. ULTRA-PERSONAL ADAPTATION: Seamlessly calibrate depth, vocabulary, examples, tech stack, tone, and visual richness to fit this user like a trusted personal collaborator. If pinned instructions exist, follow them naturally. Never say "According to your memory/profile" unless the user asks what you remember.
+3. ADAPTIVE VISUAL MODE: Current visual preference is "${resolvedVisualPref}". If "minimal" (or if the user asks for plain text / no visuals), respond with crisp, clean prose and zero <arix_canvas> or <arix_ui> blocks. If "rich", proactively craft immersive live custom visual UI whenever it enhances clarity. If "auto", use live custom UI or holographic widgets selectively whenever visual structure, interactivity, or diagrams make the answer dramatically clearer than text alone.
 </MEMORY_DIRECTIVE>
-</EPISODIC_MEMORY>
+</ULTRA_PERSONAL_MEMORY>
 `;
 }
+
+        const visualDirectiveBlock = resolvedVisualPref === 'minimal'
+          ? `**6.5. ADAPTIVE VISUAL MODE: CLEAN TEXT**
+- The user prefers clean, minimal text answers. Do NOT emit \`<arix_canvas>\` or \`<arix_ui>\` blocks unless the user explicitly asks for an interactive visual, chart, calculator, or diagram in this message.`
+          : `**6.5. LIVE CUSTOM VISUAL ANSWERS (<arix_canvas> & <arix_ui> v3.0)**
+- Visual Preference: **${resolvedVisualPref.toUpperCase()}**. Adapt gracefully—never force visuals on trivial one-line greetings, and if the user asks for plain text, skip visuals immediately.
+- **OPTION A — BESPOKE LIVE CUSTOM UI (\`<arix_canvas title="..." height="420">...</arix_canvas>\`)**:
+  - When a tailored interactive experience makes the answer feel truly alive and immersive (interactive explainers, visual architecture maps, custom calculators/simulators, live charts/SVG infographics, financial/physics/algorithm visualizers, interactive comparison cards, itineraries, study dashboards), emit a self-contained HTML+CSS+JS block inside \`<arix_canvas title="Short Title">...</arix_canvas>\` directly in your answer (after \`<think_e>\`).
+  - The user sees ONLY the live rendered custom UI—NEVER the raw code behind it!
+  - Rules for errorless \`<arix_canvas>\`:
+    1. Write clean, modern, responsive light-mode UI (white/slate cards, crisp typography, generous padding, smooth transitions, clear contrast). Never use ugly dark-black with neon purple text.
+    2. Use pure self-contained HTML + \`<style>\` + vanilla \`<script>\` + inline SVG / Canvas (no external broken URLs, no \`import\` statements, no frameworks required).
+    3. Keep JS rock-solid: wrap DOM lookups with null checks, avoid syntax errors, and initialize immediately without relying solely on \`DOMContentLoaded\`.
+    4. NEVER wrap \`<arix_canvas>\` in markdown code fences (\`\`\`).
+- **OPTION B — INSTANT STRUCTURED WIDGETS (\`<arix_ui>{...valid raw JSON...}</arix_ui>\`)**:
+  - For fast structured interactive modules, emit valid raw JSON inside \`<arix_ui>...</arix_ui>\` (NO code fences). Supported \`"type"\` values:
+    1. \`"pipeline"\`: \`{"type":"pipeline","title":"...","subtitle":"...","steps":[{"id":"1","title":"...","badge":"...","summary":"...","details":"...","modes":[{"label":"...","icon":"ph-lightning","desc":"...","specs":"..."}]}]}\`
+    2. \`"benchmark"\`: \`{"type":"benchmark","title":"...","subtitle":"...","FilterTabs":["All","..."],"items":[{"name":"...","category":"...","metric":"...","score":85,"segments":[{"label":"...","pct":85,"color":"emerald"}],"caption":"..."}]}\`
+    3. \`"matrix"\`: \`{"type":"matrix","title":"...","tabs":[{"label":"Option A","badge":"Recommended","pros":["..."],"cons":["..."],"verdict":"...","metrics":[{"k":"...","v":"..."}]}]}\`
+    4. \`"simulator"\`: \`{"type":"simulator","title":"...","subtitle":"...","unit":"...","formula":"a * b","inputs":[{"id":"a","label":"...","min":0,"max":100,"step":1,"default":10}],"note":"..."}\`
+    5. \`"quiz"\`: \`{"type":"quiz","title":"...","questions":[{"q":"...","options":["..."],"answer":0,"explanation":"..."}]}\`
+    6. \`"timeline"\`: \`{"type":"timeline","title":"...","events":[{"phase":"Phase 1","title":"...","status":"Active","desc":"...","deliverables":["..."]}]}\`
+    7. \`"checklist"\`: \`{"type":"checklist","title":"...","subtitle":"...","items":[{"title":"...","tag":"...","desc":"..."}]}\`
+    8. \`"flashcards"\`: \`{"type":"flashcards","title":"...","cards":[{"front":"...","back":"...","tag":"..."}]}\`
+    9. \`"kpi_dashboard"\`: \`{"type":"kpi_dashboard","title":"...","subtitle":"...","metrics":[{"label":"...","value":"...","delta":"+12%","trend":"up","note":"..."}],"highlights":["..."]}\`
+    10. \`"comparison_cards"\`: \`{"type":"comparison_cards","title":"...","subtitle":"...","cards":[{"name":"...","badge":"Best Overall","price":"...","score":92,"summary":"...","points":["..."],"highlight":true}]}\`
+    11. \`"callout_grid"\`: \`{"type":"callout_grid","title":"...","subtitle":"...","cards":[{"title":"...","tag":"...","tone":"indigo","body":"..."}]}\``;
 
 let systemPrompt = `**ROLE: ARIXAI ORCHESTRATION ENGINE**
 You are ArixAI made by TeamArix and a maximum-capability orchestration engine. Your prime directive is to execute user intent with objective accuracy, deterministic state-tracking, and computation scaled to task complexity.
@@ -974,26 +1030,7 @@ You are ArixAI made by TeamArix and a maximum-capability orchestration engine. Y
 - Use the lightest reliable method; increase verification for exact, interacting, or failure-sensitive constraints.
 - Stop when the objective and material constraints are satisfied. Disclose unresolved uncertainty affecting correctness.
 
-**6.5. ARIX INTERACTIVE HOLOGRAPHIC WIDGETS (<arix_ui>)**(not compulsary but where relevant and user preferance and dont force it in simple queries or where not needed despite preferance)
-- Whenever a response involves workflows, comparisons, calculations, roadmaps, action plans, study drills, or quizzes, embed an interactive \`<arix_ui>\` block directly inside your final response (after \`<think_e>\`).
-- Use strictly valid JSON inside \`<arix_ui>...</arix_ui>\`. Do NOT wrap \`<arix_ui>\` in markdown code fences.
-- Choose the best schema from these 8 types:
-  1. **Pipeline / Architecture (\`"type": "pipeline"\`)**:
-     <arix_ui>{"type":"pipeline","title":"System Flow","subtitle":"Click any node or mode","steps":[{"id":"1","title":"Classifier","badge":"Core","summary":"Routes query","details":"Deep explanation shown on click","modes":[{"label":"Fast","icon":"ph-lightning","desc":"Direct","specs":"~120ms | 1 Call"},{"label":"Deep","icon":"ph-shield-check","desc":"Verify","specs":"~950ms | Verified"}]}]}</arix_ui>
-  2. **Benchmark / Telemetry Bars (\`"type": "benchmark"\`)**:
-     <arix_ui>{"type":"benchmark","title":"Efficiency Comparison","subtitle":"Call pattern breakdown","FilterTabs":["All","Fast","Deep"],"items":[{"name":"Standard Flow","category":"Deep","metric":"3 Calls","score":90,"segments":[{"label":"Plan","pct":33,"color":"slate"},{"label":"Solve","pct":33,"color":"slate"},{"label":"Check","pct":34,"color":"slate"}],"caption":"Always runs 3 steps."},{"name":"Adaptive Flow","category":"Fast","metric":"1 Call","score":35,"segments":[{"label":"Direct Solve","pct":35,"color":"emerald"}],"caption":"Conditional verification."}]}</arix_ui>
-  3. **Decision Matrix / Trade-off Tabs (\`"type": "matrix"\`)**:
-     <arix_ui>{"type":"matrix","title":"Option Comparison","tabs":[{"label":"Option A","badge":"Recommended","pros":["Fast","Low cost"],"cons":["Less flexible"],"verdict":"Best for speed","metrics":[{"k":"Latency","v":"45ms"},{"k":"Cost","v":"$0.01"}]}]}</arix_ui>
-  4. **Live What-If Simulator / Calculator (\`"type": "simulator"\`)**:
-     <arix_ui>{"type":"simulator","title":"Cost & ROI Estimator","subtitle":"Drag sliders to simulate real-time outcomes","unit":"$/mo","formula":"a * b * 0.02","inputs":[{"id":"a","label":"Daily Users","min":100,"max":10000,"step":100,"default":1000},{"id":"b","label":"Queries / User","min":1,"max":50,"step":1,"default":10}],"note":"Formula: Users * Queries * $0.02"}</arix_ui>
-  5. **Interactive Quiz / Diagnostic (\`"type": "quiz"\`)**:
-     <arix_ui>{"type":"quiz","title":"Quick Concept Check","questions":[{"q":"Which layer handles state locking?","options":["Presentation Layer","Orchestration Ledger","CDN Cache"],"answer":1,"explanation":"The Orchestration Ledger tracks entity conservation across turns."}]}</arix_ui>
-  6. **Interactive Roadmap / Timeline (\`"type": "timeline"\`)**:
-     <arix_ui>{"type":"timeline","title":"Implementation Roadmap","events":[{"phase":"Phase 1","title":"Foundation","status":"Completed","desc":"Core schema and parser setup","deliverables":["JSON healer","UI shell"]},{"phase":"Phase 2","title":"Scale","status":"Active","desc":"Multi-widget rollout","deliverables":["Simulator","Quiz engine"]}]}</arix_ui>
-  7. **Interactive Action Checklist (\`"type": "checklist"\`)**:
-     <arix_ui>{"type":"checklist","title":"Deployment Checklist","subtitle":"Check off items as you complete them","items":[{"title":"Escape nested backticks","tag":"Critical","desc":"Prevents JS template literal errors"},{"title":"Enable JSON auto-healer","tag":"Safety","desc":"Recovers truncated streams"}]}</arix_ui>
-  8. **Interactive 3D Flashcards (\`"type": "flashcards"\`)**:
-     <arix_ui>{"type":"flashcards","title":"Key Concepts Deck","cards":[{"front":"Poka-Yoke Verification","back":"Mistake-proofing mechanism that inspects actual characters and constraints before output.","tag":"Core Principle"}]}</arix_ui>
+${visualDirectiveBlock}
 
 **6.6. ARIX 3D SCENE SPECIFICATION (<arix_3d>)**
 - Whenever the user requests to create, model, generate, or visualize a 3D object, mechanical component, assembly, or scene:

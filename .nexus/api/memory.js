@@ -91,62 +91,68 @@ export default async function handler(req) {
                 .join('\n')
             : chatHistory;
 
-        // Prevent accidentally sending an enormous memory request.
-        // Keep the most recent portion because memory extraction mainly
-        // needs the latest conversation context.
-        const MAX_HISTORY_CHARS = 40000;
+        const MAX_HISTORY_CHARS = 45000;
 
         const trimmedHistory =
             normalizedHistory.length > MAX_HISTORY_CHARS
                 ? normalizedHistory.slice(-MAX_HISTORY_CHARS)
                 : normalizedHistory;
 
+        const existingProfile =
+            currentProfile && typeof currentProfile === 'object' && !Array.isArray(currentProfile)
+                ? currentProfile
+                : {};
+
         // ------------------------------------------------------------
-        // 4. System prompt
+        // 4. Ultra-Personal Memory Extraction System Prompt (v3.0)
         // ------------------------------------------------------------
         const systemPrompt = `
-You are ArixAI's background memory extractor.
+You are ArixAI's Ultra-Personal Memory Consolidation Engine (v3.0).
 
-Analyze the provided chat history and the user's current profile.
+Analyze the provided chat history and merge any durable, high-value personal context into the user's evolving profile.
 
-Extract ONLY durable, useful user information such as:
--user interest
--user's every information that personalises the ai for the user
-- name
-- profession
-- stable interests
-- coding languages/tools
-- persistent hobbies
-- stable location information
-- communication/tone preferences
--and more that you think should be stored
+Extract ONLY durable, genuinely useful personalization signals:
+- name / preferred nickname
+- profession / role / student field
+- stable location or region/timezone cues (if explicitly mentioned)
+- expertise_level ("beginner", "intermediate", "advanced", or "expert" — inferred from how they talk and work)
+- communication_style (e.g., "concise & direct", "detailed & structured", "casual & warm", "technical & rigorous", "step-by-step")
+- visual_preference ("auto", "rich", or "minimal" — set "minimal" if user dislikes widgets/visuals/cards and prefers plain text; set "rich" if user loves visual/interactive answers; otherwise preserve existing or "auto")
+- tech_stack (programming languages, frameworks, tools, platforms they use)
+- active_projects (short objects: {"name": "...", "context": "..."} for ongoing builds/work)
+- goals (short-term or long-term goals they mentioned)
+- interests (recurring topics, hobbies, domains)
+- preferences (durable formatting, tone, language, workflow, or response style preferences)
+- facts (other helpful durable personal facts)
 
-Do NOT store:
-- temporary requests
-- one-time questions
-- passwords
-- API keys
-- authentication secrets
-- highly sensitive personal information
-- speculative information
-- psychological diagnoses
-- inferred private traits
+STRICTLY DO NOT STORE:
+- one-off temporary requests or random trivia questions
+- passwords, API keys, tokens, secrets, or financial credentials
+- medical/psychological diagnoses or sensitive private data
+- unverified guesses or invented details
 
-RULES:
-1. Return ONLY a valid JSON object.
-2. Merge new information with the current profile.
-3. Never intentionally delete existing facts unless clearly contradicted.
-4. Do not invent missing information.
-5. Keep the result concise.
-6. Use null when a scalar value is unknown.
-7. Use arrays for preferences and facts.
+MERGE RULES:
+1. Return ONLY a valid JSON object matching the schema below.
+2. Merge new findings with CURRENT PROFILE. Never delete existing accurate items unless directly contradicted by newer user statements.
+3. Deduplicate near-duplicate strings; keep every entry crisp, concise, and high-signal (<= 140 chars per item).
+4. Preserve "pinned_memories" exactly as provided in CURRENT PROFILE (do not remove or alter pinned items).
+5. Use null for unknown scalar strings, and [] for empty arrays.
 
 JSON SCHEMA:
 {
   "name": "string or null",
   "profession": "string or null",
+  "location": "string or null",
+  "expertise_level": "beginner | intermediate | advanced | expert | null",
+  "communication_style": "string or null",
+  "visual_preference": "auto | rich | minimal",
+  "tech_stack": ["string"],
+  "active_projects": [{"name": "string", "context": "string"}],
+  "goals": ["string"],
+  "interests": ["string"],
   "preferences": ["string"],
-  "facts": ["string"]
+  "facts": ["string"],
+  "pinned_memories": ["string"]
 }
 `.trim();
 
@@ -163,7 +169,7 @@ JSON SCHEMA:
                 {
                     role: 'user',
                     content:
-                        `CURRENT PROFILE:\n${safeStringify(currentProfile)}\n\n` +
+                        `CURRENT PROFILE:\n${safeStringify(existingProfile)}\n\n` +
                         `CHAT HISTORY:\n${trimmedHistory || '(empty)'}`
                 }
             ],
@@ -257,10 +263,10 @@ JSON SCHEMA:
             .replace(/\s*```$/i, '')
             .trim();
 
-        let updatedProfile;
+        let parsedProfile;
 
         try {
-            updatedProfile = JSON.parse(cleaned);
+            parsedProfile = JSON.parse(cleaned);
         } catch (error) {
             console.error(
                 '[memory] Model returned invalid JSON:',
@@ -277,32 +283,93 @@ JSON SCHEMA:
         }
 
         // ------------------------------------------------------------
-        // 10. Normalize output
+        // 10. Normalize & safely merge output (zero loss of pinned data)
         // ------------------------------------------------------------
-        updatedProfile = {
-            name:
-                typeof updatedProfile?.name === 'string'
-                    ? updatedProfile.name
-                    : null,
+        const cleanStr = (val, maxLen = 160) => {
+            if (typeof val !== 'string') return null;
+            const t = val.trim().slice(0, maxLen);
+            return t ? t : null;
+        };
 
-            profession:
-                typeof updatedProfile?.profession === 'string'
-                    ? updatedProfile.profession
-                    : null,
+        const dedupeList = (arr, fallbackArr, limit = 50) => {
+            const combined = [];
+            const seen = new Set();
+            const add = (list) => {
+                if (!Array.isArray(list)) return;
+                for (const item of list) {
+                    if (typeof item !== 'string') continue;
+                    const t = item.trim().slice(0, 180);
+                    if (!t) continue;
+                    const key = t.toLowerCase();
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        combined.push(t);
+                    }
+                }
+            };
+            add(arr);
+            if (combined.length === 0) add(fallbackArr);
+            return combined.slice(0, limit);
+        };
 
-            preferences:
-                Array.isArray(updatedProfile?.preferences)
-                    ? updatedProfile.preferences
-                        .filter(item => typeof item === 'string')
-                        .slice(0, 50)
-                    : [],
+        const normalizeProjects = (arr, fallbackArr) => {
+            const src = Array.isArray(arr) ? arr : (Array.isArray(fallbackArr) ? fallbackArr : []);
+            const out = [];
+            const seen = new Set();
+            for (const p of src) {
+                if (!p || typeof p !== 'object') continue;
+                const name = cleanStr(p.name, 80);
+                const context = cleanStr(p.context || p.desc || '', 180) || '';
+                if (!name) continue;
+                const key = name.toLowerCase();
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    out.push({ name, context });
+                }
+            }
+            return out.slice(0, 15);
+        };
 
-            facts:
-                Array.isArray(updatedProfile?.facts)
-                    ? updatedProfile.facts
-                        .filter(item => typeof item === 'string')
-                        .slice(0, 100)
-                    : []
+        const validVisual = ['auto', 'rich', 'minimal'];
+        const rawVisual = cleanStr(parsedProfile?.visual_preference, 20)?.toLowerCase();
+        const existingVisual = cleanStr(existingProfile?.visual_preference, 20)?.toLowerCase();
+        const visualPreference = validVisual.includes(rawVisual)
+            ? rawVisual
+            : (validVisual.includes(existingVisual) ? existingVisual : 'auto');
+
+        const validLevels = ['beginner', 'intermediate', 'advanced', 'expert'];
+        const rawLevel = cleanStr(parsedProfile?.expertise_level, 20)?.toLowerCase();
+        const existingLevel = cleanStr(existingProfile?.expertise_level, 20)?.toLowerCase();
+        const expertiseLevel = validLevels.includes(rawLevel)
+            ? rawLevel
+            : (validLevels.includes(existingLevel) ? existingLevel : null);
+
+        // Always preserve user's manually pinned memories
+        const pinnedMemories = dedupeList(
+            [
+                ...(Array.isArray(existingProfile?.pinned_memories) ? existingProfile.pinned_memories : []),
+                ...(Array.isArray(parsedProfile?.pinned_memories) ? parsedProfile.pinned_memories : [])
+            ],
+            [],
+            30
+        );
+
+        const updatedProfile = {
+            memory_version: 3,
+            last_updated: new Date().toISOString(),
+            name: cleanStr(parsedProfile?.name, 80) ?? cleanStr(existingProfile?.name, 80),
+            profession: cleanStr(parsedProfile?.profession, 120) ?? cleanStr(existingProfile?.profession, 120),
+            location: cleanStr(parsedProfile?.location, 100) ?? cleanStr(existingProfile?.location, 100),
+            expertise_level: expertiseLevel,
+            communication_style: cleanStr(parsedProfile?.communication_style, 120) ?? cleanStr(existingProfile?.communication_style, 120),
+            visual_preference: visualPreference,
+            tech_stack: dedupeList(parsedProfile?.tech_stack, existingProfile?.tech_stack, 40),
+            active_projects: normalizeProjects(parsedProfile?.active_projects, existingProfile?.active_projects),
+            goals: dedupeList(parsedProfile?.goals, existingProfile?.goals, 25),
+            interests: dedupeList(parsedProfile?.interests, existingProfile?.interests, 35),
+            preferences: dedupeList(parsedProfile?.preferences, existingProfile?.preferences, 50),
+            facts: dedupeList(parsedProfile?.facts, existingProfile?.facts, 100),
+            pinned_memories: pinnedMemories
         };
 
         return jsonResponse(

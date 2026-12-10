@@ -231,8 +231,9 @@ body {
 
 /* Prose & Typography Overrides */
 .prose { max-width: 100% !important; overflow-wrap: break-word; word-wrap: break-word; word-break: break-word; }
-.prose pre { background-color: #111827 !important; border: 1px solid rgba(0,0,0,0.05); overflow-x: auto; max-width: 100%; padding: 1rem; border-radius: 0.75rem; color: #e5e7eb; }
-.prose code { color: rgb(var(--theme-600)) !important; background: rgba(0,0,0,0.04); padding: 2px 6px; border-radius: 6px; font-weight: 500; word-break: break-all; }
+.prose pre { background-color: #0d1117 !important; border: 1px solid #1e293b; overflow-x: auto; max-width: 100%; padding: 1.1rem 1.25rem; border-radius: 0.9rem; color: #e6edf3 !important; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84rem; line-height: 1.65; }
+.prose pre code { color: #e6edf3 !important; background: transparent !important; padding: 0 !important; border: none !important; border-radius: 0 !important; font-weight: 400 !important; word-break: normal !important; white-space: pre !important; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important; }
+.prose :not(pre) > code { color: #1e293b !important; background: #f1f5f9 !important; border: 1px solid #e2e8f0; padding: 2px 6px; border-radius: 6px; font-weight: 600; font-size: 0.86em; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word; }
 .prose code::before, .prose code::after { content: "" !important; }
 .prose strong { color: #111827 !important; }
 .prose p, .prose ul, .prose ol { margin-bottom: 0.75em; color: #374151; }
@@ -577,6 +578,351 @@ body {
 .study-export-btn.primary:hover{background:#4338ca;color:#fff}
 
 </style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style id="arix-aurora-ui-v3">
+/* ==================== ARIX AURORA UI V3.0 ==================== */
+body {
+    font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+    background: #f8fafc;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+/* Subtle Atmospheric Canvas Wash */
+main {
+    background:
+        radial-gradient(900px 420px at 82% -10%, rgba(var(--theme-400), 0.09), transparent 65%),
+        radial-gradient(720px 380px at 8% 12%, rgba(56, 189, 248, 0.06), transparent 62%),
+        linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
+}
+
+/* Refined Frosted Glass Sidebar */
+#sidebar {
+    background: rgba(255, 255, 255, 0.92) !important;
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-right: 1px solid rgba(15, 23, 42, 0.06) !important;
+    box-shadow: 4px 0 24px -12px rgba(15, 23, 42, 0.06);
+}
+#new-chat-btn {
+    background: linear-gradient(135deg, rgb(var(--theme-600)) 0%, rgb(var(--theme-500)) 100%) !important;
+    box-shadow: 0 8px 20px -6px rgba(var(--theme-600), 0.42), inset 0 1px 0 rgba(255,255,255,0.22) !important;
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease !important;
+}
+#new-chat-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 12px 26px -6px rgba(var(--theme-600), 0.5) !important;
+}
+
+/* Frosted Header */
+main > header {
+    background: rgba(255, 255, 255, 0.82) !important;
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.06) !important;
+}
+
+/* Elevated Floating Composer Dock */
+#chat-input {
+    font-size: 15px;
+    letter-spacing: -0.005em;
+}
+#input-glow {
+    background: linear-gradient(120deg, rgba(var(--theme-500), 0.35), rgba(14, 165, 233, 0.28), rgba(var(--theme-400), 0.35)) !important;
+    opacity: 0.22 !important;
+}
+
+/* Message Typography & Polish */
+.prose {
+    font-size: 15.2px;
+    line-height: 1.72;
+    color: #1e293b;
+}
+.prose h1, .prose h2, .prose h3, .prose h4 {
+    color: #0f172a !important;
+    font-weight: 800 !important;
+    letter-spacing: -0.02em;
+    margin-top: 1.35em;
+    margin-bottom: 0.55em;
+}
+.prose blockquote {
+    border-left: 3px solid rgb(var(--theme-500)) !important;
+    background: linear-gradient(90deg, rgba(var(--theme-50), 0.75), rgba(248, 250, 252, 0.4));
+    padding: 0.8rem 1.1rem !important;
+    border-radius: 0 0.85rem 0.85rem 0;
+    color: #334155 !important;
+    font-style: normal !important;
+    margin: 1rem 0;
+}
+.prose table {
+    border-radius: 0.95rem !important;
+    overflow: hidden;
+    box-shadow: 0 4px 18px -6px rgba(15, 23, 42, 0.07);
+    border: 1px solid #e2e8f0 !important;
+}
+.prose th {
+    background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%) !important;
+    font-size: 12px !important;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #334155 !important;
+}
+.prose tr:nth-child(even) td {
+    background-color: rgba(248, 250, 252, 0.65);
+}
+
+/* ==================== ARIX CODE STUDIO CARDS (NO PURPLE ON BLACK!) ==================== */
+.arix-code-card {
+    margin: 1.25rem 0;
+    border-radius: 1rem;
+    overflow: hidden;
+    background: #0d1117;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    box-shadow: 0 14px 34px -12px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.05);
+}
+.arix-code-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.6rem 0.95rem;
+    background: linear-gradient(180deg, #161b22 0%, #11161d 100%);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    user-select: none;
+}
+.arix-code-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.arix-code-dots span {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    display: inline-block;
+}
+.arix-code-lang {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: #94a3b8;
+    background: rgba(148, 163, 184, 0.1);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    padding: 2px 8px;
+    border-radius: 6px;
+}
+.arix-code-meta {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: #64748b;
+}
+.arix-code-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.arix-code-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: pointer;
+    transition: all 0.16s ease;
+}
+.arix-code-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.18);
+}
+.arix-code-btn.copied {
+    background: rgba(16, 185, 129, 0.18);
+    color: #6ee7b7;
+    border-color: rgba(16, 185, 129, 0.35);
+}
+.arix-code-body {
+    margin: 0 !important;
+    padding: 1rem 1.15rem !important;
+    background: #0d1117 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    overflow-x: auto;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important;
+    font-size: 13px !important;
+    line-height: 1.65 !important;
+    color: #e6edf3 !important;
+    tab-size: 2;
+}
+.arix-code-body.wrap-on code {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+}
+.arix-code-body code {
+    color: #e6edf3 !important;
+    background: transparent !important;
+    padding: 0 !important;
+    border: none !important;
+    font-family: inherit !important;
+    font-weight: 400 !important;
+}
+/* Crisp Syntax Token Palette (Zero Purple-on-Black!) */
+.ax-tok-kw   { color: #7dd3fc !important; font-weight: 500; }
+.ax-tok-str  { color: #86efac !important; }
+.ax-tok-num  { color: #fcd34d !important; }
+.ax-tok-fn   { color: #93c5fd !important; }
+.ax-tok-cmt  { color: #64748b !important; font-style: italic; }
+.ax-tok-type { color: #fda4af !important; }
+.ax-tok-attr { color: #67e8f9 !important; }
+.ax-tok-tag  { color: #7dd3fc !important; }
+
+/* ==================== ARIX LIVE CUSTOM VISUAL STUDIO (<arix_canvas>) ==================== */
+.arix-live-studio {
+    margin: 1.35rem 0;
+    border-radius: 1.25rem;
+    overflow: hidden;
+    background: #ffffff;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow: 0 18px 42px -14px rgba(15, 23, 42, 0.11), 0 0 0 1px rgba(var(--theme-500), 0.06);
+    transition: box-shadow 0.28s ease, border-color 0.28s ease, transform 0.25s ease;
+}
+.arix-live-studio:hover {
+    border-color: rgba(var(--theme-500), 0.3);
+    box-shadow: 0 22px 50px -14px rgba(var(--theme-600), 0.15);
+}
+.arix-live-studio.is-fullscreen {
+    position: fixed !important;
+    inset: 16px !important;
+    z-index: 9999 !important;
+    margin: 0 !important;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 30px 90px rgba(15, 23, 42, 0.38) !important;
+}
+.arix-live-studio.is-fullscreen .arix-live-frame-wrap {
+    flex: 1;
+    min-height: 0;
+}
+.arix-live-studio.is-fullscreen iframe {
+    height: 100% !important;
+    max-height: none !important;
+}
+.arix-live-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: linear-gradient(90deg, rgba(248, 250, 252, 0.96) 0%, #ffffff 55%, rgba(var(--theme-50), 0.55) 100%);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+}
+.arix-live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    background: rgba(var(--theme-500), 0.1);
+    color: rgb(var(--theme-700));
+    border: 1px solid rgba(var(--theme-500), 0.18);
+}
+.arix-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #10b981;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+}
+.arix-live-frame-wrap {
+    position: relative;
+    width: 100%;
+    background: #ffffff;
+}
+.arix-live-iframe {
+    width: 100%;
+    min-height: 240px;
+    max-height: 920px;
+    border: 0;
+    display: block;
+    background: #ffffff;
+    transition: height 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.arix-live-shimmer {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(135deg, #ffffff 0%, #f8fafc 60%, rgba(var(--theme-50), 0.65) 100%);
+    border: 1px solid rgba(var(--theme-500), 0.22);
+    border-radius: 1.25rem;
+    padding: 1.25rem;
+    margin: 1.25rem 0;
+}
+.arix-live-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(100deg, transparent 20%, rgba(255,255,255,0.65) 50%, transparent 80%);
+    transform: translateX(-100%);
+    animation: arixShimmerSlide 1.7s infinite;
+}
+@keyframes arixShimmerSlide {
+    100% { transform: translateX(100%); }
+}
+
+/* Visual Preference Pill in Composer */
+.arix-vpref-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    border: 1px solid #e2e8f0;
+    background: #f8fafc;
+    color: #475569;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+}
+.arix-vpref-pill:hover {
+    border-color: rgb(var(--theme-300));
+    background: #ffffff;
+    color: rgb(var(--theme-700));
+}
+.arix-vpref-pill[data-mode="rich"] {
+    background: rgba(var(--theme-50), 0.9);
+    border-color: rgba(var(--theme-500), 0.32);
+    color: rgb(var(--theme-700));
+}
+.arix-vpref-pill[data-mode="minimal"] {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    color: #334155;
+}
+
+/* Upgraded Holographic Widget Shells */
+.arix-widget-shell {
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
+    border: 1px solid rgba(15, 23, 42, 0.08) !important;
+    box-shadow: 0 14px 36px -12px rgba(15, 23, 42, 0.09), 0 0 0 1px rgba(var(--theme-500), 0.05) !important;
+    border-radius: 1.25rem !important;
+}
+</style>
+
 </head>
 <body class="bg-gray-50 text-gray-800 font-sans h-[100dvh] w-full flex flex-col overflow-hidden selection:bg-theme-200 relative">
 
@@ -702,13 +1048,119 @@ body {
             <!-- App System Updates Widget -->
             <div id="arix-settings-updates-slot"></div>
 
+            <button onclick="window.ArixMemoryVault && window.ArixMemoryVault.open()" class="w-full text-left rounded-2xl border border-theme-200 bg-gradient-to-r from-theme-50/70 via-white to-sky-50/60 hover:border-theme-400 hover:shadow-md transition-all p-4 flex items-center gap-4">
+                <span class="w-11 h-11 rounded-xl bg-theme-600 text-white flex items-center justify-center shrink-0 shadow-sm"><i class="ph-bold ph-brain text-xl"></i></span>
+                <span class="flex-1 min-w-0">
+                    <b class="block text-sm text-gray-900">Ultra-Personal Memory Vault</b>
+                    <small id="arix-settings-memory-summary" class="block text-xs text-gray-500 mt-1">View, pin &amp; customize what ArixAI knows about you</small>
+                </span>
+                <i class="ph-bold ph-caret-right text-theme-500"></i>
+            </button>
+
             <div class="rounded-2xl border border-gray-100 bg-gray-50 p-4">
                 <div class="flex items-center gap-2 text-sm font-bold text-gray-800"><i class="ph-bold ph-sliders-horizontal text-theme-600"></i> Preferences</div>
                 <div class="mt-3 grid gap-2 text-xs text-gray-500">
                     <div class="flex items-center justify-between"><span>Use Memory</span><span id="arix-settings-memory-state">Enabled</span></div>
                     <div class="flex items-center justify-between"><span>Save Data</span><span id="arix-settings-save-state">Enabled</span></div>
+                    <div class="flex items-center justify-between"><span>Answer Visual Style</span><span id="arix-settings-visual-state" class="font-bold text-theme-600">Adaptive</span></div>
                 </div>
             </div>
+        </div>
+    </div>
+</div>
+
+
+<!-- Ultra-Personal Memory Vault Modal -->
+<div id="arix-memory-vault-modal" class="fixed inset-0 z-[225] hidden items-center justify-center bg-slate-900/45 backdrop-blur-md px-4 py-6">
+    <div class="w-full max-w-2xl max-h-[88vh] flex flex-col bg-white rounded-3xl border border-slate-200/80 shadow-2xl overflow-hidden">
+        <div class="p-6 border-b border-slate-100 bg-gradient-to-r from-theme-50/70 via-white to-sky-50/50 flex items-start justify-between gap-4 shrink-0">
+            <div>
+                <div class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-theme-600">
+                    <i class="ph-fill ph-sparkle"></i> Ultra-Personal Memory v3.0
+                </div>
+                <h2 class="text-xl font-extrabold text-slate-900 mt-1">Your Personal Memory Vault</h2>
+                <p class="text-xs text-slate-500 mt-1">ArixAI continuously adapts to your style, projects, tech stack, and visual preferences. Everything stays under your control.</p>
+            </div>
+            <button onclick="window.ArixMemoryVault.close()" class="text-slate-400 hover:text-slate-900 p-2 rounded-xl hover:bg-white/80 transition-colors"><i class="ph-bold ph-x text-lg"></i></button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-6 space-y-5 custom-scrollbar">
+            <!-- Answer Visual Preference Selector -->
+            <div class="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+                <div class="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-2 flex items-center gap-1.5">
+                    <i class="ph-bold ph-sparkle text-theme-600"></i> AI Answer Visual Style
+                </div>
+                <div class="grid grid-cols-3 gap-2" id="mv-visual-modes">
+                    <button type="button" onclick="window.ArixMemoryVault.setVisualPref('auto')" data-mv-visual="auto" class="mv-vbtn p-2.5 rounded-xl border text-left transition-all bg-white border-slate-200">
+                        <div class="text-xs font-bold text-slate-900">Adaptive</div>
+                        <div class="text-[10px] text-slate-500 mt-0.5">Smart visuals when helpful</div>
+                    </button>
+                    <button type="button" onclick="window.ArixMemoryVault.setVisualPref('rich')" data-mv-visual="rich" class="mv-vbtn p-2.5 rounded-xl border text-left transition-all bg-white border-slate-200">
+                        <div class="text-xs font-bold text-slate-900">Ultra Visual</div>
+                        <div class="text-[10px] text-slate-500 mt-0.5">Live custom UI &amp; widgets</div>
+                    </button>
+                    <button type="button" onclick="window.ArixMemoryVault.setVisualPref('minimal')" data-mv-visual="minimal" class="mv-vbtn p-2.5 rounded-xl border text-left transition-all bg-white border-slate-200">
+                        <div class="text-xs font-bold text-slate-900">Clean Text</div>
+                        <div class="text-[10px] text-slate-500 mt-0.5">Pure crisp prose &amp; code</div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Core Identity Grid -->
+            <div class="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+                <div class="text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                    <i class="ph-bold ph-identification-card text-sky-600"></i> Identity &amp; Collaboration Style
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Name</label>
+                        <input id="mv-name" type="text" placeholder="What should Arix call you?" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-theme-400 focus:bg-white">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Role / Profession</label>
+                        <input id="mv-profession" type="text" placeholder="e.g., Full-Stack Developer, Student" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-theme-400 focus:bg-white">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Expertise Level</label>
+                        <select id="mv-expertise" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-theme-400 focus:bg-white">
+                            <option value="">Auto-detect</option>
+                            <option value="beginner">Beginner (Clear foundations)</option>
+                            <option value="intermediate">Intermediate (Balanced depth)</option>
+                            <option value="advanced">Advanced (Skip basics)</option>
+                            <option value="expert">Expert (Deep technical rigor)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Preferred Tone &amp; Style</label>
+                        <input id="mv-style" type="text" placeholder="e.g., Concise, warm, direct, code-first" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-theme-400 focus:bg-white">
+                    </div>
+                </div>
+                <div class="flex justify-end">
+                    <button type="button" onclick="window.ArixMemoryVault.saveIdentity()" class="px-3.5 py-1.5 rounded-xl bg-theme-600 hover:bg-theme-700 text-white text-xs font-bold shadow-sm transition-colors">Save Profile</button>
+                </div>
+            </div>
+
+            <!-- Pin a Custom Memory / Instruction -->
+            <div class="rounded-2xl border border-theme-100 bg-theme-50/40 p-4 space-y-2.5">
+                <div class="text-xs font-extrabold uppercase tracking-wider text-theme-700 flex items-center gap-1.5">
+                    <i class="ph-fill ph-push-pin text-theme-600"></i> Pinned Instructions &amp; Personal Rules
+                </div>
+                <div class="flex gap-2">
+                    <input id="mv-pin-input" type="text" placeholder="e.g., Always explain with real-world analogies, I code in TypeScript..." class="flex-1 bg-white border border-theme-200 rounded-xl px-3.5 py-2 text-xs text-slate-800 outline-none focus:border-theme-500" onkeydown="if(event.key==='Enter'){event.preventDefault();window.ArixMemoryVault.addPin();}">
+                    <button type="button" onclick="window.ArixMemoryVault.addPin()" class="px-4 py-2 rounded-xl bg-theme-600 hover:bg-theme-700 text-white text-xs font-bold shadow-sm shrink-0">Pin</button>
+                </div>
+                <div id="mv-pinned-list" class="flex flex-wrap gap-1.5 pt-1"></div>
+            </div>
+
+            <!-- Learned Memory Categories -->
+            <div id="mv-learned-sections" class="space-y-3"></div>
+        </div>
+
+        <div class="px-6 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between gap-3 shrink-0">
+            <button type="button" onclick="window.ArixMemoryVault.syncNow()" class="text-xs font-bold text-theme-600 hover:text-theme-700 flex items-center gap-1.5 px-3 py-1.5 rounded-xl hover:bg-theme-50 transition-colors">
+                <i class="ph-bold ph-arrows-clockwise"></i> Learn From Current Chat Now
+            </button>
+            <button type="button" onclick="window.ArixMemoryVault.close()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors">Done</button>
         </div>
     </div>
 </div>
@@ -1466,6 +1918,10 @@ body {
                         <button onclick="openSentinelModal()" class="p-2 sm:p-2.5 text-gray-400 hover:text-purple-600 hover:bg-purple-50 rounded-xl transition-colors flex items-center justify-center" title="Deploy Sentinel Agent">
                             <i class="ph-bold ph-robot text-lg"></i>
                         </button>
+                        <button type="button" id="arix-vpref-toggle" onclick="window.ArixVisualPrefs && window.ArixVisualPrefs.cycle()" data-mode="auto" class="arix-vpref-pill ml-1" title="Switch AI Answer Visual Style (Adaptive / Ultra Visual / Clean Text)">
+                            <i class="ph-fill ph-sparkle text-xs"></i>
+                            <span id="arix-vpref-label">Adaptive UI</span>
+                        </button>
                     </div>
 
                     <!-- Right Tools -->
@@ -1687,8 +2143,8 @@ function safeLocalJSON(key, fallback) {
 let userProfile = safeLocalJSON('Arix_user_profile', {});
 let msgCountForMemory = 0;
 
-async function updateMemoryAsync() {
-    if (messages.length < 5) return;
+async function updateMemoryAsync(force = false) {
+    if (!force && messages.length < 2) return;
     const recentHistory = messages.slice(-10).map(m => `${m.role} : ${m.content}`).join('\n');
     try {
         const res = await fetch('/api/memory', { 
@@ -2585,10 +3041,142 @@ function toggleStudyMode() {
 }
 
 // ====== RENDERERS & FORMATTERS ======
+// Zero-dependency semantic syntax highlighter & Code Studio Card builder (zero purple-on-black!)
+window.ArixCodeStudio = window.ArixCodeStudio || (function() {
+    const store = Object.create(null);
+    let seq = 0;
+
+    function escHtml(str) {
+        return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function highlight(rawCode, lang) {
+        const l = String(lang || '').toLowerCase().trim();
+        const src = String(rawCode ?? '');
+        if (!src) return '';
+
+        // Tokenize strings & comments first so keywords inside them are never recolored
+        const tokens = [];
+        const pushTok = (cls, text) => {
+            const id = `%%AXTOK_${tokens.length}%%`;
+            tokens.push(`<span class="${cls}">${escHtml(text)}</span>`);
+            return id;
+        };
+
+        let work = src;
+        // 1. Multi-line comments & HTML comments
+        work = work.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, m => pushTok('ax-tok-cmt', m));
+        // 2. Strings (double, single, backtick)
+        work = work.replace(/`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, m => pushTok('ax-tok-str', m));
+        // 3. Single-line comments (// or # for python/bash/yaml)
+        if (['py', 'python', 'bash', 'sh', 'shell', 'zsh', 'yaml', 'yml', 'toml', 'ruby', 'r'].includes(l)) {
+            work = work.replace(/#[^\n]*/g, m => pushTok('ax-tok-cmt', m));
+        } else {
+            work = work.replace(/(^|[^:])\/\/[^\n]*/g, (m, pre) => pre + pushTok('ax-tok-cmt', m.slice(pre.length)));
+        }
+
+        // Escape remaining raw HTML safely
+        work = escHtml(work);
+
+        // 4. HTML/XML tags
+        if (['html', 'xml', 'svg', 'jsx', 'tsx', 'vue'].includes(l)) {
+            work = work.replace(/(&lt;\/?)([a-zA-Z][\w:-]*)/g, '$1<span class="ax-tok-tag">$2</span>');
+        }
+
+        // 5. Numbers & Booleans
+        work = work.replace(/\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b/g, '<span class="ax-tok-num">$&</span>');
+
+        // 6. Keywords
+        const kwRegex = /\b(?:const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|default|try|catch|finally|throw|new|class|extends|super|import|export|from|async|await|yield|typeof|instanceof|in|of|def|elif|pass|lambda|with|as|None|True|False|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|CREATE|TABLE|GROUP|ORDER|BY|LIMIT|public|private|protected|static|void|int|float|double|string|bool|boolean|struct|enum|interface|type|fn|pub|impl|match|go|defer|package)\b/g;
+        work = work.replace(kwRegex, '<span class="ax-tok-kw">$&</span>');
+
+        // 7. Function calls
+        work = work.replace(/\b([a-zA-Z_$][\w$]*)(?=\s*\()/g, '<span class="ax-tok-fn">$1</span>');
+
+        // 8. PascalCase Types / Classes
+        work = work.replace(/\b([A-Z][a-zA-Z0-9_]{2,})\b/g, '<span class="ax-tok-type">$1</span>');
+
+        // Restore protected tokens
+        work = work.replace(/%%AXTOK_(\d+)%%/g, (_, idx) => tokens[Number(idx)] || '');
+        return work;
+    }
+
+    function buildCard(rawCode, lang) {
+        const id = 'axc_' + (++seq);
+        const cleanLang = (lang || 'code').replace(/[^a-zA-Z0-9+#._-]/g, '').slice(0, 18) || 'code';
+        const codeStr = String(rawCode ?? '').replace(/\n$/, '');
+        store[id] = codeStr;
+        const lines = codeStr ? codeStr.split('\n').length : 1;
+        const highlighted = highlight(codeStr, cleanLang);
+        const canPreview = ['html', 'svg', 'htm'].includes(cleanLang.toLowerCase());
+
+        return `<div class="arix-code-card not-prose" id="${id}">
+            <div class="arix-code-header">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="arix-code-dots"><span style="background:#ef4444"></span><span style="background:#f59e0b"></span><span style="background:#10b981"></span></div>
+                    <span class="arix-code-lang">${escHtml(cleanLang)}</span>
+                    <span class="arix-code-meta">${lines} ${lines === 1 ? 'line' : 'lines'}</span>
+                </div>
+                <div class="arix-code-actions">
+                    ${canPreview ? `<button type="button" class="arix-code-btn" onclick="window.ArixCodeStudio.preview('${id}')"><i class="ph-bold ph-play"></i> Preview</button>` : ''}
+                    <button type="button" class="arix-code-btn" onclick="window.ArixCodeStudio.toggleWrap('${id}')"><i class="ph-bold ph-text-align-left"></i> Wrap</button>
+                    <button type="button" class="arix-code-btn" onclick="window.ArixCodeStudio.copy('${id}', this)"><i class="ph-bold ph-copy"></i> Copy</button>
+                </div>
+            </div>
+            <pre class="arix-code-body"><code>${highlighted}</code></pre>
+        </div>`;
+    }
+
+    function copy(id, btn) {
+        const text = store[id] ?? document.querySelector(`#${id} code`)?.innerText ?? '';
+        navigator.clipboard?.writeText(text).then(() => {
+            if (btn) {
+                const orig = btn.innerHTML;
+                btn.classList.add('copied');
+                btn.innerHTML = '<i class="ph-bold ph-check"></i> Copied';
+                setTimeout(() => { btn.classList.remove('copied'); btn.innerHTML = orig; }, 1600);
+            }
+            if (typeof showToast === 'function') showToast('Code copied!');
+        }).catch(() => {});
+    }
+
+    function toggleWrap(id) {
+        const pre = document.querySelector(`#${id} .arix-code-body`);
+        if (pre) pre.classList.toggle('wrap-on');
+    }
+
+    function preview(id) {
+        const code = store[id] || '';
+        if (!code || typeof openCanvas !== 'function') return;
+        const artId = 'code_prev_' + id;
+        window.ARTIFACT_STORE = window.ARTIFACT_STORE || {};
+        window.ARTIFACT_STORE[artId] = code;
+        openCanvas(artId, 'Live Code Preview', 'html');
+    }
+
+    return { highlight, buildCard, copy, toggleWrap, preview };
+})();
+
 function renderMathAndMarkdown(text) {
     if (!text) return "";
-    let processedText = text;
-    
+    let processedText = String(text);
+
+    // Protect fenced code blocks BEFORE KaTeX so $variables inside code never trigger math mode
+    const codePlaceholders = [];
+    processedText = processedText.replace(/```([a-zA-Z0-9+#._-]*)[ \t]*\r?\n([\s\S]*?)(?:```|$)/g, (match, lang, codeBody) => {
+        const idx = codePlaceholders.length;
+        codePlaceholders.push(window.ArixCodeStudio.buildCard(codeBody, lang || 'code'));
+        return `\n\n%%ARIX_CODE_CARD_${idx}%%\n\n`;
+    });
+
+    // Protect inline code spans from KaTeX
+    const inlineCodeSlots = [];
+    processedText = processedText.replace(/`([^`\n]+)`/g, (m) => {
+        const idx = inlineCodeSlots.length;
+        inlineCodeSlots.push(m);
+        return `%%ARIX_INLCODE_${idx}%%`;
+    });
+
     processedText = processedText.replace(/(\$\$|\\\[)([\s\S]*?)(\$\$|\\\])/g, (match, p1, math) => {
         try { return katex.renderToString(math, { displayMode: true, throwOnError: false }); } catch(e) { return match; }
     });
@@ -2598,8 +3186,20 @@ function renderMathAndMarkdown(text) {
     processedText = processedText.replace(/(^|[^\\])\$([^\$\n]+?)\$/g, (match, prefix, math) => {
         try { return prefix + katex.renderToString(math, { displayMode: false, throwOnError: false }); } catch(e) { return match; }
     });
-    
-    return marked.parse(processedText);
+
+    // Restore inline code spans
+    processedText = processedText.replace(/%%ARIX_INLCODE_(\d+)%%/g, (_, idx) => inlineCodeSlots[Number(idx)] || '');
+
+    let rendered = marked.parse(processedText);
+
+    // Inject Code Studio Cards cleanly
+    codePlaceholders.forEach((cardHtml, idx) => {
+        const ph = `%%ARIX_CODE_CARD_${idx}%%`;
+        const rx = new RegExp(`<p>\\s*${ph}\\s*<\\/p>|${ph}`, 'g');
+        rendered = rendered.replace(rx, () => cardHtml);
+    });
+
+    return rendered;
 }
 
 function renderMathUI(payload, artifactId) {
@@ -4502,60 +5102,457 @@ ${marked.parse(unclosedContent.trim())}
         };
     }
 
+    // ====================================================================
+    // ARIX HYPER-ADVANCED SELF-HEALING FAILSAFE ENGINE (v3.0)
+    // Solves AI JSON/HTML/CSS/JS syntax errors & renders errorless live UI
+    // ====================================================================
     const healAndParseArixJSON = (rawStr) => {
         if (!rawStr || typeof rawStr !== 'string') return null;
-        let s = rawStr.trim()
-            .replace(/^```(?:json)?/i, '')
-            .replace(/```$/i, '')
+
+        const normalizeSchema = (obj) => {
+            if (!obj || typeof obj !== 'object') return null;
+            if (Array.isArray(obj)) {
+                return { type: 'callout_grid', title: 'Visual Breakdown', cards: obj.map((it, i) => typeof it === 'string' ? { title: 'Point ' + (i + 1), body: it } : { title: it.title || it.name || ('Item ' + (i + 1)), tag: it.tag || it.badge || '', body: it.body || it.desc || it.summary || JSON.stringify(it) }) };
+            }
+            if (!obj.type) {
+                if (Array.isArray(obj.metrics) && !Array.isArray(obj.tabs)) obj.type = 'kpi_dashboard';
+                else if (Array.isArray(obj.steps)) obj.type = 'pipeline';
+                else if (Array.isArray(obj.inputs) && obj.formula) obj.type = 'simulator';
+                else if (Array.isArray(obj.questions)) obj.type = 'quiz';
+                else if (Array.isArray(obj.events)) obj.type = 'timeline';
+                else if (Array.isArray(obj.tabs)) obj.type = 'matrix';
+                else if (Array.isArray(obj.cards) && obj.cards[0] && (obj.cards[0].front || obj.cards[0].q)) obj.type = 'flashcards';
+                else if (Array.isArray(obj.cards) && obj.cards[0] && (obj.cards[0].points || obj.cards[0].price)) obj.type = 'comparison_cards';
+                else if (Array.isArray(obj.cards)) obj.type = 'callout_grid';
+                else if (Array.isArray(obj.items) && obj.items[0] && (obj.items[0].segments || obj.items[0].score != null)) obj.type = 'benchmark';
+                else if (Array.isArray(obj.items)) obj.type = 'checklist';
+                else obj.type = 'callout_grid';
+            }
+            return obj;
+        };
+
+        // Stage 1: Strip fences, zero-width chars, XML wrappers
+        let s = rawStr.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
+            .replace(/^```(?:json|arix_ui|javascript|js)?\s*/i, '')
+            .replace(/\s*```$/i, '')
             .trim();
 
-        try { return JSON.parse(s); } catch (e) {}
+        // Fast-path valid JSON
+        try { return normalizeSchema(JSON.parse(s)); } catch (_) {}
 
-        let start = s.indexOf('{');
+        // Stage 2: Locate JSON root
+        const objStart = s.indexOf('{');
+        const arrStart = s.indexOf('[');
+        const start = (objStart !== -1 && (arrStart === -1 || objStart < arrStart)) ? objStart : arrStart;
         if (start === -1) return null;
         s = s.slice(start);
-        s = s.replace(/,\s*([\]}])/g, '$1');
-        s = s.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
-        try { return JSON.parse(s); } catch (e) {}
 
-        let balanced = s;
-        const quoteCount = (balanced.match(/(?<!\\)"/g) || []).length;
-        if (quoteCount % 2 !== 0) balanced += '"';
-        let openBraces = 0, openBrackets = 0, inStr = false, esc = false;
-        for (let i = 0; i < balanced.length; i++) {
-            const ch = balanced[i];
+        // Stage 3: Normalize smart quotes, JS comments, Python literals, NaN/Infinity
+        s = s
+            .replace(/[\u201C\u201D]/g, '"')
+            .replace(/[\u2018\u2019]/g, "'")
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1')
+            .replace(/\bTrue\b/g, 'true')
+            .replace(/\bFalse\b/g, 'false')
+            .replace(/\bNone\b/g, 'null')
+            .replace(/\b(?:NaN|Infinity|-Infinity)\b/g, '0')
+            .replace(/,\s*([\]}])/g, '$1');
+
+        try { return normalizeSchema(JSON.parse(s)); } catch (_) {}
+
+        // Stage 4: Escape literal newlines inside strings & quote unquoted keys
+        let fixed = '';
+        let inStr = false, esc = false;
+        for (let i = 0; i < s.length; i++) {
+            const ch = s[i];
+            if (esc) { fixed += ch; esc = false; continue; }
+            if (ch === '\\') { fixed += ch; esc = true; continue; }
+            if (ch === '"') { inStr = !inStr; fixed += ch; continue; }
+            if (inStr && ch === '\n') { fixed += '\\n'; continue; }
+            if (inStr && ch === '\r') { continue; }
+            if (inStr && ch === '\t') { fixed += '\\t'; continue; }
+            fixed += ch;
+        }
+        // Quote unquoted object keys safely
+        fixed = fixed.replace(/([{,]\s*)([a-zA-Z_$][\w$]*)(\s*:)/g, '$1"$2"$3');
+        fixed = fixed.replace(/,\s*([\]}])/g, '$1');
+        try { return normalizeSchema(JSON.parse(fixed)); } catch (_) {}
+
+        // Stage 5: Exact LIFO Stack-Based Truncation Balancer
+        let bal = fixed;
+        const stack = [];
+        inStr = false; esc = false;
+        for (let i = 0; i < bal.length; i++) {
+            const ch = bal[i];
             if (esc) { esc = false; continue; }
             if (ch === '\\') { esc = true; continue; }
             if (ch === '"') { inStr = !inStr; continue; }
             if (!inStr) {
-                if (ch === '{') openBraces++;
-                else if (ch === '}') openBraces = Math.max(0, openBraces - 1);
-                else if (ch === '[') openBrackets++;
-                else if (ch === ']') openBrackets = Math.max(0, openBrackets - 1);
+                if (ch === '{') stack.push('}');
+                else if (ch === '[') stack.push(']');
+                else if ((ch === '}' || ch === ']') && stack.length && stack[stack.length - 1] === ch) {
+                    stack.pop();
+                }
             }
         }
-        balanced = balanced.replace(/,\s*$/, '');
-        while (openBrackets > 0) { balanced += ']'; openBrackets--; }
-        while (openBraces > 0) { balanced += '}'; openBraces--; }
-        balanced = balanced.replace(/,\s*([\]}])/g, '$1');
-        try { return JSON.parse(balanced); } catch (e) {}
+        if (inStr) bal += '"';
+        bal = bal.replace(/[,:]\s*$/, '');
+        while (stack.length) bal += stack.pop();
+        bal = bal.replace(/,\s*([\]}])/g, '$1');
+        try { return normalizeSchema(JSON.parse(bal)); } catch (_) {}
 
+        // Stage 6: Last-resort semantic extraction (NEVER shows raw JSON!)
         const titleMatch = s.match(/"title"\s*:\s*"([^"]+)"/);
-        const summaryMatch = s.match(/"summary"\s*:\s*"([^"]+)"/) || s.match(/"subtitle"\s*:\s*"([^"]+)"/);
-        if (titleMatch) {
+        const subMatch = s.match(/"(?:subtitle|summary)"\s*:\s*"([^"]+)"/);
+        const itemMatches = [...s.matchAll(/"(?:title|name|label|q|front)"\s*:\s*"([^"]{2,120})"/g)].map(m => m[1]).slice(0, 6);
+        if (titleMatch || itemMatches.length) {
             return {
-                type: 'pipeline',
-                title: titleMatch[1],
-                subtitle: summaryMatch ? summaryMatch[1] : 'Interactive Module',
-                steps: [{ id: '1', title: titleMatch[1], badge: 'ArixAI', summary: summaryMatch ? summaryMatch[1] : 'Interactive View Ready' }]
+                type: 'callout_grid',
+                title: titleMatch ? titleMatch[1] : 'Interactive Visual Summary',
+                subtitle: subMatch ? subMatch[1] : 'Auto-recovered visual layout',
+                cards: (itemMatches.length ? itemMatches : [subMatch ? subMatch[1] : 'Key Insight']).map((t, i) => ({
+                    title: t,
+                    tag: 'Highlight ' + (i + 1),
+                    tone: ['indigo', 'emerald', 'sky', 'amber'][i % 4],
+                    body: subMatch && i === 0 ? subMatch[1] : 'Interactive detail ready for exploration.'
+                }))
             };
         }
         return null;
     };
 
+    // Hyper-Advanced Live Custom UI Healer & Sandboxed Runtime Shield
+    if (!window.ArixLiveStudio) {
+        window.ArixLiveStudio = (function() {
+            const rawStore = Object.create(null);
+
+            function esc(v) {
+                return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            }
+
+            // Repair common AI JavaScript syntax bugs before execution
+            function healScriptBlock(jsCode) {
+                let code = String(jsCode || '').trim();
+                if (!code) return '';
+                // Strip accidental markdown fences
+                code = code.replace(/^```(?:js|javascript)?\s*/i, '').replace(/\s*```$/i, '');
+                // Normalize smart quotes outside? Quick pass on smart quotes
+                code = code.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
+                // Fix DOMContentLoaded deadlock in srcdoc
+                code = code.replace(/document\.addEventListener\s*\(\s*['"]DOMContentLoaded['"]\s*,\s*/g, 'window.__arixOnReady(');
+
+                const isValidJS = (src) => {
+                    try { new Function(src); return true; } catch (_) { return false; }
+                };
+
+                if (!isValidJS(code)) {
+                    // Attempt auto-repair: balance braces/parens/brackets
+                    let attempt = code.replace(/,\s*([}\]\)])/g, '$1');
+                    const stk = [];
+                    let inS = null, escCh = false;
+                    for (let i = 0; i < attempt.length; i++) {
+                        const c = attempt[i];
+                        if (escCh) { escCh = false; continue; }
+                        if (c === '\\') { escCh = true; continue; }
+                        if (inS) { if (c === inS) inS = null; continue; }
+                        if (c === '"' || c === "'" || c === '`') { inS = c; continue; }
+                        if (c === '{') stk.push('}');
+                        else if (c === '[') stk.push(']');
+                        else if (c === '(') stk.push(')');
+                        else if ((c === '}' || c === ']' || c === ')') && stk.length && stk[stk.length - 1] === c) stk.pop();
+                    }
+                    if (inS) attempt += inS;
+                    while (stk.length) attempt += stk.pop();
+                    if (isValidJS(attempt)) {
+                        code = attempt;
+                    } else {
+                        // Unrecoverable script syntax: skip broken script so HTML/CSS/SVG still renders cleanly!
+                        return '/* Auto-isolated invalid AI script block to preserve visual rendering */';
+                    }
+                }
+                return `try {\n${code}\n} catch(__e) { window.__arixNotifyErr && window.__arixNotifyErr(__e); }`;
+            }
+
+            // Repair HTML structure, close unclosed tags, strip fences & wrap with Runtime Shield
+            function buildSafeDocument(rawHtml, uid, title) {
+                let body = String(rawHtml || '').trim()
+                    .replace(/^```(?:html|htm|svg)?\s*/i, '')
+                    .replace(/\s*```$/i, '')
+                    .replace(/<\/?arix_canvas[^>]*>/gi, '')
+                    .replace(/<\/?arix_custom_ui[^>]*>/gi, '')
+                    .trim();
+
+                // Close unclosed <style> or <script> tags if stream was truncated
+                const openStyles = (body.match(/<style\b/gi) || []).length;
+                const closeStyles = (body.match(/<\/style>/gi) || []).length;
+                if (openStyles > closeStyles) body += '</style>';
+                const openScripts = (body.match(/<script\b/gi) || []).length;
+                const closeScripts = (body.match(new RegExp('<' + '/script>', 'gi')) || []).length;
+                if (openScripts > closeScripts) body += '<' + '/script>';
+
+                // Strip external script tags pointing to untrusted/broken URLs (keep inline scripts + trusted CDNs)
+                const trustedCdns = /https:\/\/(cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|unpkg\.com|cdn\.tailwindcss\.com)/i;
+                body = body.replace(new RegExp('<script\\b([^>]*)>([\\s\\S]*?)<' + '/script>', 'gi'), (m, attrs, inner) => {
+                    const srcMatch = attrs.match(/src\s*=\s*["']([^"']+)["']/i);
+                    if (srcMatch) {
+                        return trustedCdns.test(srcMatch[1]) ? m : '';
+                    }
+                    const healed = healScriptBlock(inner);
+                    return '<' + 'script>' + healed + '<' + '/script>';
+                });
+
+                // If full HTML document was emitted, extract <head> styles & <body> content cleanly
+                let extraHead = '';
+                const headMatch = body.match(/<head[^>]*>([\s\S]*?)<\/head>/i);
+                if (headMatch) extraHead = headMatch[1];
+                const bodyMatch = body.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+                if (bodyMatch) {
+                    body = bodyMatch[1];
+                } else {
+                    body = body.replace(/<!DOCTYPE[^>]*>/gi, '').replace(/<\/?html[^>]*>/gi, '').replace(/<head[^>]*>[\s\S]*?<\/head>/gi, '');
+                }
+
+                // Store raw semantic fallback text in case runtime crashes
+                rawStore[uid] = { html: body, title: title || 'Custom Visual' };
+
+                return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+${extraHead}
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #0f172a;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  #arix-canvas-root {
+    padding: 20px;
+    width: 100%;
+  }
+  svg { max-width: 100%; height: auto; }
+  button, input, select { font-family: inherit; }
+</style>
+${'<' + 'script>'}
+  window.__arixUid = ${JSON.stringify(uid)};
+  window.__arixErrCount = 0;
+  window.__arixOnReady = function(fn) {
+    if (typeof fn !== 'function') return;
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn);
+    else { try { fn(); } catch(e) { window.__arixNotifyErr(e); } }
+  };
+  window.__arixNotifyErr = function(err) {
+    window.__arixErrCount++;
+    try {
+      window.parent.postMessage({ type: 'ARIX_LIVE_ERR', uid: window.__arixUid, message: String(err && err.message ? err.message : err) }, '*');
+    } catch(_) {}
+  };
+  window.addEventListener('error', function(ev) { window.__arixNotifyErr(ev.message || 'Runtime error'); });
+  window.addEventListener('unhandledrejection', function(ev) { window.__arixNotifyErr(ev.reason || 'Promise error'); });
+  function __arixSendHeight() {
+    try {
+      var root = document.getElementById('arix-canvas-root') || document.body;
+      var h = Math.max(root.scrollHeight, document.documentElement.scrollHeight, 180);
+      window.parent.postMessage({ type: 'ARIX_LIVE_HEIGHT', uid: window.__arixUid, height: Math.min(Math.max(h + 8, 180), 920), empty: (root.innerText.trim().length === 0 && !root.querySelector('svg,canvas,img,table')) }, '*');
+    } catch(_) {}
+  }
+  window.addEventListener('load', function() {
+    __arixSendHeight();
+    setTimeout(__arixSendHeight, 150);
+    setTimeout(__arixSendHeight, 600);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(__arixSendHeight).observe(document.body);
+    }
+  });
+${'<' + '/script>'}
+</head>
+<body>
+  <div id="arix-canvas-root">${body}</div>
+  ${'<' + 'script>'}setTimeout(__arixSendHeight, 60);${'<' + '/script>'}
+
+</body>
+</html>`;
+            }
+
+            // Build native fallback visual card if iframe somehow renders empty or crashes
+            function renderFallbackCard(uid) {
+                const entry = rawStore[uid];
+                const wrap = document.getElementById('arix-live-wrap-' + uid);
+                if (!wrap || !entry) return;
+                const tmp = document.createElement('div');
+                tmp.innerHTML = entry.html;
+                tmp.querySelectorAll('script,style').forEach(el => el.remove());
+                const textLines = (tmp.innerText || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 8);
+                const cardsHtml = (textLines.length ? textLines : ['Interactive visual overview ready.']).map((line, i) =>
+                    `<div class="p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 font-medium flex items-start gap-2.5"><span class="w-5 h-5 rounded-md bg-theme-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">${i + 1}</span><span>${esc(line)}</span></div>`
+                ).join('');
+                wrap.innerHTML = `<div class="p-5 space-y-2.5 bg-white">${cardsHtml}</div>`;
+            }
+
+            // Listen for iframe height & error self-healing signals
+            window.addEventListener('message', (ev) => {
+                const d = ev && ev.data;
+                if (!d || typeof d !== 'object' || !d.uid) return;
+                if (d.type === 'ARIX_LIVE_HEIGHT') {
+                    const ifr = document.getElementById('arix-live-iframe-' + d.uid);
+                    if (ifr && Number.isFinite(d.height)) {
+                        ifr.style.height = d.height + 'px';
+                    }
+                    if (d.empty) {
+                        setTimeout(() => {
+                            const f = document.getElementById('arix-live-iframe-' + d.uid);
+                            if (f && f.dataset.healed !== '1') {
+                                f.dataset.healed = '1';
+                                renderFallbackCard(d.uid);
+                            }
+                        }, 1200);
+                    }
+                } else if (d.type === 'ARIX_LIVE_ERR') {
+                    // Only swap to native fallback if the visual actually failed to render content
+                    const ifr = document.getElementById('arix-live-iframe-' + d.uid);
+                    if (ifr && !ifr.dataset.hasContent && ifr.offsetHeight < 90) {
+                        renderFallbackCard(d.uid);
+                    }
+                }
+            });
+
+            function toggleFullscreen(uid) {
+                const el = document.getElementById('arix-live-shell-' + uid);
+                if (!el) return;
+                el.classList.toggle('is-fullscreen');
+            }
+
+            function refresh(uid) {
+                const ifr = document.getElementById('arix-live-iframe-' + uid);
+                if (!ifr) return;
+                const doc = ifr.getAttribute('srcdoc');
+                ifr.setAttribute('srcdoc', '');
+                setTimeout(() => ifr.setAttribute('srcdoc', doc), 30);
+            }
+
+            function mountFrame(rawHtml, title, initHeight) {
+                const uid = 'lv_' + Math.random().toString(36).slice(2, 9);
+                const safeTitle = esc(title || 'Interactive Visual Experience');
+                const safeDoc = buildSafeDocument(rawHtml, uid, title);
+                const h = Math.min(Math.max(parseInt(initHeight, 10) || 340, 220), 760);
+
+                return `<div id="arix-live-shell-${uid}" class="arix-live-studio not-prose">
+                    <div class="arix-live-topbar">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span class="arix-live-badge"><span class="arix-live-dot"></span> Live Custom UI</span>
+                            <span class="text-xs font-extrabold text-slate-800 truncate">${safeTitle}</span>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                            <button type="button" onclick="window.ArixVisualPrefs && window.ArixVisualPrefs.set('minimal', true)" class="px-2 py-1 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors" title="Prefer clean text instead of rich visuals">Plain Text?</button>
+                            <button type="button" onclick="window.ArixLiveStudio.refresh('${uid}')" class="p-1.5 rounded-lg text-slate-400 hover:text-theme-600 hover:bg-white border border-transparent hover:border-slate-200 transition-colors" title="Refresh Visual"><i class="ph-bold ph-arrows-clockwise text-xs"></i></button>
+                            <button type="button" onclick="window.ArixLiveStudio.toggleFullscreen('${uid}')" class="p-1.5 rounded-lg text-slate-400 hover:text-theme-600 hover:bg-white border border-transparent hover:border-slate-200 transition-colors" title="Expand Fullscreen"><i class="ph-bold ph-arrows-out-simple text-xs"></i></button>
+                        </div>
+                    </div>
+                    <div id="arix-live-wrap-${uid}" class="arix-live-frame-wrap">
+                        <iframe id="arix-live-iframe-${uid}" class="arix-live-iframe" style="height:${h}px" sandbox="allow-scripts allow-forms allow-modals" srcdoc="${esc(safeDoc)}"></iframe>
+                    </div>
+                </div>`;
+            }
+
+            return { mountFrame, toggleFullscreen, refresh, renderFallbackCard };
+        })();
+    }
+
     const renderArixWidgetHTML = (data, uid) => {
         const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         const type = String(data.type || 'pipeline').toLowerCase();
+
+        // 0A. KPI / METRICS DASHBOARD
+        if (type === 'kpi_dashboard' || (Array.isArray(data.metrics) && !Array.isArray(data.tabs))) {
+            const metrics = Array.isArray(data.metrics) ? data.metrics : [];
+            const highlights = Array.isArray(data.highlights) ? data.highlights : [];
+            const cardsHtml = metrics.map(m => {
+                const tr = String(m.trend || '').toLowerCase();
+                const deltaCls = tr === 'down' ? 'bg-rose-50 text-rose-700 border-rose-200' : (tr === 'up' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200');
+                const deltaIcon = tr === 'down' ? 'ph-trend-down' : (tr === 'up' ? 'ph-trend-up' : 'ph-minus');
+                return '<div class="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:border-theme-300 transition-all">' +
+                    '<div class="flex items-center justify-between gap-2 mb-1.5">' +
+                        '<span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">' + esc(m.label || 'Metric') + '</span>' +
+                        (m.delta ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ' + deltaCls + '"><i class="ph-bold ' + deltaIcon + '"></i> ' + esc(m.delta) + '</span>' : '') +
+                    '</div>' +
+                    '<div class="text-2xl font-extrabold text-slate-900 tracking-tight">' + esc(m.value ?? '-') + '</div>' +
+                    (m.note ? '<p class="text-[11px] text-slate-500 mt-1">' + esc(m.note) + '</p>' : '') +
+                '</div>';
+            }).join('');
+            const hlHtml = highlights.length ? '<div class="px-5 pb-4 flex flex-wrap gap-2">' + highlights.map(h => '<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-theme-50 text-theme-700 border border-theme-100 text-[11px] font-semibold"><i class="ph-fill ph-sparkle text-xs"></i> ' + esc(h) + '</span>').join('') + '</div>' : '';
+            return '<div class="arix-widget-shell not-prose">' +
+                '<div class="px-5 py-3.5 bg-white border-b border-slate-100 flex items-center gap-2.5">' +
+                    '<div class="w-8 h-8 rounded-xl bg-theme-600 text-white flex items-center justify-center shadow-sm"><i class="ph-bold ph-chart-line-up text-base"></i></div>' +
+                    '<div><h4 class="text-sm font-extrabold text-slate-900">' + esc(data.title || 'Key Metrics Overview') + '</h4><p class="text-[11px] text-slate-500">' + esc(data.subtitle || 'Live structured snapshot') + '</p></div>' +
+                '</div>' +
+                '<div class="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">' + cardsHtml + '</div>' + hlHtml +
+            '</div>';
+        }
+
+        // 0B. VISUAL COMPARISON CARDS
+        if (type === 'comparison_cards') {
+            const cards = Array.isArray(data.cards) ? data.cards : [];
+            const cardsHtml = cards.map(c => {
+                const hi = Boolean(c.highlight);
+                const pts = (Array.isArray(c.points) ? c.points : []).map(pt => '<li class="flex items-start gap-1.5 text-xs text-slate-600"><i class="ph-bold ph-check text-emerald-500 mt-0.5 shrink-0"></i><span>' + esc(pt) + '</span></li>').join('');
+                const scoreBar = c.score != null ? '<div class="mt-3"><div class="flex justify-between text-[10px] font-bold text-slate-500 mb-1"><span>Score</span><span>' + esc(c.score) + '/100</span></div><div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden"><div class="h-full bg-gradient-to-r from-theme-600 to-sky-500 rounded-full" style="width:' + Math.max(5, Math.min(100, Number(c.score) || 75)) + '%"></div></div></div>' : '';
+                return '<div class="p-4 rounded-2xl border flex flex-col justify-between transition-all ' + (hi ? 'bg-gradient-to-b from-theme-50/50 to-white border-theme-400 shadow-md ring-1 ring-theme-200' : 'bg-white border-slate-200 shadow-sm') + '">' +
+                    '<div>' +
+                        '<div class="flex items-center justify-between gap-2 mb-1.5">' +
+                            '<h5 class="text-sm font-extrabold text-slate-900">' + esc(c.name || c.title) + '</h5>' +
+                            (c.badge ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold ' + (hi ? 'bg-theme-600 text-white' : 'bg-slate-100 text-slate-600') + '">' + esc(c.badge) + '</span>' : '') +
+                        '</div>' +
+                        (c.price ? '<div class="text-lg font-black text-theme-700 mb-1.5">' + esc(c.price) + '</div>' : '') +
+                        (c.summary ? '<p class="text-xs text-slate-500 mb-3 leading-relaxed">' + esc(c.summary) + '</p>' : '') +
+                        '<ul class="space-y-1.5">' + pts + '</ul>' +
+                    '</div>' + scoreBar +
+                '</div>';
+            }).join('');
+            return '<div class="arix-widget-shell not-prose">' +
+                '<div class="px-5 py-3.5 bg-white border-b border-slate-100 flex items-center gap-2.5">' +
+                    '<div class="w-8 h-8 rounded-xl bg-sky-50 text-sky-600 border border-sky-200 flex items-center justify-center"><i class="ph-bold ph-columns text-base"></i></div>' +
+                    '<div><h4 class="text-sm font-extrabold text-slate-900">' + esc(data.title || 'Side-by-Side Comparison') + '</h4><p class="text-[11px] text-slate-500">' + esc(data.subtitle || 'Visual option breakdown') + '</p></div>' +
+                '</div>' +
+                '<div class="p-5 grid grid-cols-1 sm:grid-cols-' + Math.min(Math.max(cards.length, 1), 3) + ' gap-3.5">' + cardsHtml + '</div>' +
+            '</div>';
+        }
+
+        // 0C. CALLOUT / INSIGHT GRID
+        if (type === 'callout_grid') {
+            const cards = Array.isArray(data.cards) ? data.cards : [];
+            const toneMap = {
+                indigo: 'bg-indigo-50/70 border-indigo-200 text-indigo-900',
+                emerald: 'bg-emerald-50/70 border-emerald-200 text-emerald-900',
+                amber: 'bg-amber-50/70 border-amber-200 text-amber-900',
+                sky: 'bg-sky-50/70 border-sky-200 text-sky-900',
+                rose: 'bg-rose-50/70 border-rose-200 text-rose-900'
+            };
+            const cardsHtml = cards.map(c => {
+                const cls = toneMap[String(c.tone || '').toLowerCase()] || 'bg-white border-slate-200 text-slate-900';
+                return '<div class="p-4 rounded-2xl border shadow-sm ' + cls + '">' +
+                    '<div class="flex items-center justify-between gap-2 mb-1">' +
+                        '<h5 class="text-xs font-extrabold">' + esc(c.title || 'Insight') + '</h5>' +
+                        (c.tag ? '<span class="px-2 py-0.5 rounded-md bg-white/80 text-[10px] font-bold opacity-80">' + esc(c.tag) + '</span>' : '') +
+                    '</div>' +
+                    '<p class="text-xs opacity-85 leading-relaxed">' + esc(c.body || c.desc || '') + '</p>' +
+                '</div>';
+            }).join('');
+            return '<div class="arix-widget-shell not-prose">' +
+                '<div class="px-5 py-3.5 bg-white border-b border-slate-100 flex items-center gap-2.5">' +
+                    '<div class="w-8 h-8 rounded-xl bg-theme-50 text-theme-600 border border-theme-200 flex items-center justify-center"><i class="ph-bold ph-squares-four text-base"></i></div>' +
+                    '<div><h4 class="text-sm font-extrabold text-slate-900">' + esc(data.title || 'Visual Highlights') + '</h4>' + (data.subtitle ? '<p class="text-[11px] text-slate-500">' + esc(data.subtitle) + '</p>' : '') + '</div>' +
+                '</div>' +
+                '<div class="p-5 grid grid-cols-1 sm:grid-cols-2 gap-3">' + cardsHtml + '</div>' +
+            '</div>';
+        }
 
         // 1. PIPELINE / ARCHITECTURE EXPLORER
         if (type === 'pipeline' || Array.isArray(data.steps)) {
@@ -4883,7 +5880,7 @@ ${marked.parse(unclosedContent.trim())}
     if (!isStreaming && markdownContent.includes('<arix_3d>') && !markdownContent.includes('</arix_3d>')) {
         markdownContent += '</arix_3d>';
     }
-    markdownContent = markdownContent.replace(/<arix_3d>([\s\S]*?)(?:<\/arix_3d>|\$)/gi, (match, rawJson) => {
+    markdownContent = markdownContent.replace(/<arix_3d>([\s\S]*?)(?:<\/arix_3d>|$)/gi, (match, rawJson) => {
         const trimmed = (rawJson || '').trim();
         if (!trimmed) return '';
         const idx = arix3dWidgets.length;
@@ -4963,12 +5960,63 @@ ${marked.parse(unclosedContent.trim())}
         return `\n\n%%ARIX_3D_BLOCK_${idx}%%\n\n`;
     });
 
+    // ====================================================================
+    // ARIX LIVE CUSTOM UI ENGINE (<arix_canvas> / <arix_custom_ui>)
+    // User sees ONLY the live custom rendered UI — NEVER the raw code!
+    // ====================================================================
+    const arixLiveCanvases = [];
+    if (!isStreaming) {
+        if (/<arix_canvas\b/i.test(markdownContent) && !/<\/arix_canvas>/i.test(markdownContent)) {
+            markdownContent += '</arix_canvas>';
+        }
+        if (/<arix_custom_ui\b/i.test(markdownContent) && !/<\/arix_custom_ui>/i.test(markdownContent)) {
+            markdownContent += '</arix_custom_ui>';
+        }
+    }
+    markdownContent = markdownContent.replace(/<(?:arix_canvas|arix_custom_ui)([^>]*)>([\s\S]*?)(?:<\/(?:arix_canvas|arix_custom_ui)>|$)/gi, (match, attrs, rawInner) => {
+        const inner = (rawInner || '').trim();
+        if (!inner && !isStreaming) return '';
+        const idx = arixLiveCanvases.length;
+        const titleM = (attrs || '').match(/title\s*=\s*["']([^"']+)["']/i);
+        const heightM = (attrs || '').match(/height\s*=\s*["']?(\d+)["']?/i);
+        const title = titleM ? titleM[1] : 'Interactive Visual Experience';
+        const hasClosed = /<\/(?:arix_canvas|arix_custom_ui)>/i.test(match);
+
+        if (isStreaming && !hasClosed) {
+            arixLiveCanvases.push(`
+                <div class="arix-live-shimmer not-prose">
+                    <div class="flex items-center justify-between gap-3 relative z-10">
+                        <div class="flex items-center gap-3">
+                            <div class="w-9 h-9 rounded-xl bg-theme-600 text-white flex items-center justify-center shadow-sm">
+                                <i class="ph-bold ph-sparkle animate-spin text-base"></i>
+                            </div>
+                            <div>
+                                <div class="text-xs font-extrabold text-slate-900">Crafting Live Custom UI: ${safeEscHtml(title)}</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5">Designing layout, wiring interactivity &amp; verifying visual integrity...</div>
+                            </div>
+                        </div>
+                        <span class="arix-live-badge"><span class="arix-live-dot"></span> Building</span>
+                    </div>
+                    <div class="mt-4 grid grid-cols-3 gap-2.5 opacity-60">
+                        <div class="h-12 rounded-xl bg-slate-200/70"></div>
+                        <div class="h-12 rounded-xl bg-slate-200/70"></div>
+                        <div class="h-12 rounded-xl bg-slate-200/70"></div>
+                    </div>
+                </div>
+            `);
+            return `\n\n%%ARIX_LIVE_CANVAS_${idx}%%\n\n`;
+        }
+
+        arixLiveCanvases.push(window.ArixLiveStudio.mountFrame(inner, title, heightM ? heightM[1] : 340));
+        return `\n\n%%ARIX_LIVE_CANVAS_${idx}%%\n\n`;
+    });
+
     // Intercept <arix_ui> blocks (Auto-heals incomplete/malformed JSON)
     const arixWidgets = [];
     if (!isStreaming && markdownContent.includes('<arix_ui>') && !markdownContent.includes('</arix_ui>')) {
         markdownContent += '</arix_ui>';
     }
-    markdownContent = markdownContent.replace(/<arix_ui>([\s\S]*?)(?:<\/arix_ui>|\$)/gi, (match, rawJson) => {
+    markdownContent = markdownContent.replace(/<arix_ui>([\s\S]*?)(?:<\/arix_ui>|$)/gi, (match, rawJson) => {
         const trimmedJson = rawJson ? rawJson.trim() : '';
         if (!trimmedJson) return '';
         const idx = arixWidgets.length;
@@ -4984,7 +6032,7 @@ ${marked.parse(unclosedContent.trim())}
     });
 
     // Process <chart> into modern target UI blocks
-    markdownContent = markdownContent.replace(/<chart>([\s\S]*?)(<\/chart>|\$)/g, (match, jsonStr, closeTag) => {
+    markdownContent = markdownContent.replace(/<chart>([\s\S]*?)(<\/chart>|$)/g, (match, jsonStr, closeTag) => {
         if (!closeTag) return `<div class="mt-4 p-4 border border-cyan-200 bg-cyan-50 rounded-xl text-cyan-700 text-xs font-semibold flex items-center gap-2 animate-pulse"><i class="ph ph-circle-notch animate-spin text-lg"></i> Rendering Data Model...</div>`;
         try {
             const data = JSON.parse(jsonStr.replace(/```json/gi, "").replace(/```/g, "").trim()); 
@@ -5025,6 +6073,12 @@ ${marked.parse(unclosedContent.trim())}
         const placeholder = `%%ARIX_3D_BLOCK_${idx}%%`;
         const regex = new RegExp(`<p>\\s*${placeholder}\\s*<\\/p>|${placeholder}`, 'g');
         renderedProse = renderedProse.replace(regex, () => widgetHtml);
+    });
+
+    arixLiveCanvases.forEach((canvasHtml, idx) => {
+        const placeholder = `%%ARIX_LIVE_CANVAS_${idx}%%`;
+        const regex = new RegExp(`<p>\\s*${placeholder}\\s*<\\/p>|${placeholder}`, 'g');
+        renderedProse = renderedProse.replace(regex, () => canvasHtml);
     });
 
     return `<div class="prose prose-sm md:prose-base max-w-none text-gray-800 leading-relaxed group${isBusinessWelcome ? ' arix-business-welcome' : ''}">${renderedProse}</div>${extractedHtml}${actionBarHtml}`;
@@ -5192,9 +6246,15 @@ async function handleSend() {
     triggerPulseDetection(text);
     msgCountForMemory++;
     
-    // 4. Global Memory Save Hook
+    // 4. Global Memory Save Hook + Instant Visual & Personal Adaptation
+    if (window.ArixVisualPrefs && typeof window.ArixVisualPrefs.detectFromText === 'function') {
+        window.ArixVisualPrefs.detectFromText(text);
+    }
+    if (window.ArixMemoryVault && typeof window.ArixMemoryVault.captureInstantCues === 'function') {
+        window.ArixMemoryVault.captureInstantCues(text);
+    }
     const shouldSaveToMemory = document.getElementById('toggle-save-memory') ? document.getElementById('toggle-save-memory').checked : true;
-    if (shouldSaveToMemory && msgCountForMemory % 5 === 0) {
+    if (shouldSaveToMemory && (msgCountForMemory === 2 || msgCountForMemory % 3 === 0)) {
         updateMemoryAsync();
     }
     
@@ -6351,7 +7411,8 @@ if (
                 researchContext: compiledResearchContext, 
                 userProfile: userProfile,
                 useGlobalMemory: shouldReadMemory,
-                contributeToMemory: shouldSaveToMemory
+                contributeToMemory: shouldSaveToMemory,
+                visualPreference: (window.ArixVisualPrefs ? window.ArixVisualPrefs.get() : (userProfile?.visual_preference || 'auto'))
             })
         });
         
@@ -12360,6 +13421,251 @@ window.downloadWorkspaceZip = async function() {
 })();
 </script>
 <!-- ================== END ARIXAI DIWALI ADAPTIVE INTERACTIONS V3 ================== -->
+
+
+<!-- ================== ARIX ADAPTIVE VISUAL PREFS & ULTRA-PERSONAL MEMORY VAULT V3 ================== -->
+<script id="arix-personal-memory-v3">
+(function() {
+    const STORAGE_VPREF_KEY = 'Arix_visual_preference';
+    const LABELS = {
+        auto: { text: 'Adaptive UI', icon: 'ph-sparkle' },
+        rich: { text: 'Ultra Visual', icon: 'ph-magic-wand' },
+        minimal: { text: 'Clean Text', icon: 'ph-text-aa' }
+    };
+
+    function getVisualPref() {
+        const stored = localStorage.getItem(STORAGE_VPREF_KEY);
+        if (['auto', 'rich', 'minimal'].includes(stored)) return stored;
+        if (typeof userProfile !== 'undefined' && ['auto', 'rich', 'minimal'].includes(userProfile?.visual_preference)) {
+            return userProfile.visual_preference;
+        }
+        return 'auto';
+    }
+
+    function syncVisualPrefUI() {
+        const mode = getVisualPref();
+        const btn = document.getElementById('arix-vpref-toggle');
+        const lbl = document.getElementById('arix-vpref-label');
+        const settingsState = document.getElementById('arix-settings-visual-state');
+        if (btn) btn.setAttribute('data-mode', mode);
+        if (lbl) lbl.textContent = (LABELS[mode] || LABELS.auto).text;
+        if (settingsState) settingsState.textContent = (LABELS[mode] || LABELS.auto).text;
+
+        document.querySelectorAll('[data-mv-visual]').forEach(el => {
+            const active = el.getAttribute('data-mv-visual') === mode;
+            el.className = active
+                ? 'mv-vbtn p-2.5 rounded-xl border-2 text-left transition-all bg-theme-50/70 border-theme-500 shadow-sm'
+                : 'mv-vbtn p-2.5 rounded-xl border text-left transition-all bg-white border-slate-200 hover:border-slate-300';
+        });
+    }
+
+    function setVisualPref(mode, notify = false) {
+        if (!['auto', 'rich', 'minimal'].includes(mode)) return;
+        localStorage.setItem(STORAGE_VPREF_KEY, mode);
+        if (typeof userProfile !== 'undefined' && userProfile && typeof userProfile === 'object') {
+            userProfile.visual_preference = mode;
+            try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile)); } catch(_) {}
+        }
+        syncVisualPrefUI();
+        if (notify && typeof showToast === 'function') {
+            showToast('Answer style adapted: ' + LABELS[mode].text);
+        }
+    }
+
+    function cycleVisualPref() {
+        const order = ['auto', 'rich', 'minimal'];
+        const cur = getVisualPref();
+        const next = order[(order.indexOf(cur) + 1) % order.length];
+        setVisualPref(next, true);
+    }
+
+    function detectFromText(text) {
+        if (!text || typeof text !== 'string') return;
+        if (/\b(plain text only|no visuals|no widgets|stop using widgets|less visual|just text|simple text only|don't use visuals|dont use visuals)\b/i.test(text)) {
+            setVisualPref('minimal', true);
+        } else if (/\b(more visual|ultra visual|rich visuals|always use visual|interactive ui|custom ui)\b/i.test(text)) {
+            setVisualPref('rich', true);
+        }
+    }
+
+    window.ArixVisualPrefs = { get: getVisualPref, set: setVisualPref, cycle: cycleVisualPref, syncUI: syncVisualPrefUI, detectFromText };
+
+    // Ultra-Personal Memory Vault Controller
+    function esc(v) {
+        return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function ensureProfileShape() {
+        if (typeof userProfile === 'undefined' || !userProfile || typeof userProfile !== 'object') {
+            window.userProfile = {};
+        }
+        if (!Array.isArray(userProfile.pinned_memories)) userProfile.pinned_memories = [];
+        if (!Array.isArray(userProfile.tech_stack)) userProfile.tech_stack = [];
+        if (!Array.isArray(userProfile.active_projects)) userProfile.active_projects = [];
+        if (!Array.isArray(userProfile.goals)) userProfile.goals = [];
+        if (!Array.isArray(userProfile.interests)) userProfile.interests = [];
+        if (!Array.isArray(userProfile.preferences)) userProfile.preferences = [];
+        if (!Array.isArray(userProfile.facts)) userProfile.facts = [];
+        return userProfile;
+    }
+
+    function persistProfile() {
+        try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch(_) {}
+        updateSummaryBadge();
+    }
+
+    function updateSummaryBadge() {
+        const p = ensureProfileShape();
+        const count =
+            (p.name ? 1 : 0) + (p.profession ? 1 : 0) + (p.communication_style ? 1 : 0) +
+            p.pinned_memories.length + p.tech_stack.length + p.active_projects.length +
+            p.goals.length + p.interests.length + p.preferences.length + p.facts.length;
+        const el = document.getElementById('arix-settings-memory-summary');
+        if (el) {
+            el.textContent = count > 0
+                ? `${count} personalized insights active • Click to manage`
+                : 'View, pin & customize what ArixAI knows about you';
+        }
+    }
+
+    function renderVault() {
+        const p = ensureProfileShape();
+        syncVisualPrefUI();
+
+        const nameEl = document.getElementById('mv-name');
+        const profEl = document.getElementById('mv-profession');
+        const expEl = document.getElementById('mv-expertise');
+        const styleEl = document.getElementById('mv-style');
+        if (nameEl) nameEl.value = p.name || '';
+        if (profEl) profEl.value = p.profession || '';
+        if (expEl) expEl.value = p.expertise_level || '';
+        if (styleEl) styleEl.value = p.communication_style || '';
+
+        const pinnedEl = document.getElementById('mv-pinned-list');
+        if (pinnedEl) {
+            pinnedEl.innerHTML = p.pinned_memories.length
+                ? p.pinned_memories.map((item, idx) => `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-theme-200 text-xs font-semibold text-theme-800 shadow-sm"><i class="ph-fill ph-push-pin text-[10px] text-theme-500"></i> ${esc(item)} <button type="button" onclick="window.ArixMemoryVault.removeItem('pinned_memories', ${idx})" class="text-slate-400 hover:text-red-500 ml-0.5"><i class="ph-bold ph-x text-[10px]"></i></button></span>`).join('')
+                : '<span class="text-[11px] text-slate-400 italic">No pinned rules yet. Pin any instruction above and ArixAI will always honor it.</span>';
+        }
+
+        const sections = [
+            { key: 'tech_stack', label: 'Tech Stack & Tools', icon: 'ph-code', color: 'sky' },
+            { key: 'goals', label: 'Goals', icon: 'ph-target', color: 'emerald' },
+            { key: 'interests', label: 'Interests', icon: 'ph-heart', color: 'rose' },
+            { key: 'preferences', label: 'Learned Preferences', icon: 'ph-sliders', color: 'amber' },
+            { key: 'facts', label: 'Personal Facts', icon: 'ph-notebook', color: 'slate' }
+        ];
+
+        const container = document.getElementById('mv-learned-sections');
+        if (!container) return;
+
+        let htmlOut = '';
+        if (p.active_projects.length) {
+            htmlOut += `<div class="rounded-2xl border border-slate-200 bg-white p-4">
+                <div class="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-2 flex items-center gap-1.5"><i class="ph-bold ph-rocket-launch text-theme-600"></i> Active Projects</div>
+                <div class="space-y-2">${p.active_projects.map((pr, idx) => `<div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs"><div><strong class="text-slate-900">${esc(pr.name)}</strong>${pr.context ? `<span class="text-slate-500"> — ${esc(pr.context)}</span>` : ''}</div><button type="button" onclick="window.ArixMemoryVault.removeItem('active_projects', ${idx})" class="text-slate-400 hover:text-red-500 p-1"><i class="ph-bold ph-trash"></i></button></div>`).join('')}</div>
+            </div>`;
+        }
+
+        sections.forEach(sec => {
+            const arr = Array.isArray(p[sec.key]) ? p[sec.key] : [];
+            if (!arr.length) return;
+            htmlOut += `<div class="rounded-2xl border border-slate-200 bg-white p-4">
+                <div class="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-2.5 flex items-center gap-1.5"><i class="ph-bold ${sec.icon} text-${sec.color}-600"></i> ${sec.label} <span class="text-[10px] font-mono text-slate-400">(${arr.length})</span></div>
+                <div class="flex flex-wrap gap-1.5">${arr.map((val, idx) => `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700">${esc(val)} <button type="button" onclick="window.ArixMemoryVault.removeItem('${sec.key}', ${idx})" class="text-slate-400 hover:text-red-500"><i class="ph-bold ph-x text-[10px]"></i></button></span>`).join('')}</div>
+            </div>`;
+        });
+
+        if (!htmlOut) {
+            htmlOut = '<div class="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">As you chat, ArixAI will automatically organize your tech stack, active projects, goals, and style preferences here.</div>';
+        }
+        container.innerHTML = htmlOut;
+    }
+
+    function captureInstantCues(text) {
+        if (!text || typeof text !== 'string') return;
+        const p = ensureProfileShape();
+        let changed = false;
+        const remMatch = text.match(/\bremember\s+that\s+([^.!?\n]{4,140})/i);
+        if (remMatch) {
+            const note = remMatch[1].trim();
+            if (note && !p.pinned_memories.some(x => x.toLowerCase() === note.toLowerCase())) {
+                p.pinned_memories.unshift(note);
+                p.pinned_memories = p.pinned_memories.slice(0, 30);
+                changed = true;
+                if (typeof showToast === 'function') showToast('Pinned to Personal Memory!');
+            }
+        }
+        if (changed) persistProfile();
+    }
+
+    window.ArixMemoryVault = {
+        open() {
+            renderVault();
+            const m = document.getElementById('arix-memory-vault-modal');
+            if (m) { m.classList.remove('hidden'); m.classList.add('flex'); }
+        },
+        close() {
+            const m = document.getElementById('arix-memory-vault-modal');
+            if (m) { m.classList.add('hidden'); m.classList.remove('flex'); }
+        },
+        setVisualPref(mode) {
+            setVisualPref(mode, true);
+        },
+        saveIdentity() {
+            const p = ensureProfileShape();
+            p.name = (document.getElementById('mv-name')?.value || '').trim() || null;
+            p.profession = (document.getElementById('mv-profession')?.value || '').trim() || null;
+            p.expertise_level = (document.getElementById('mv-expertise')?.value || '').trim() || null;
+            p.communication_style = (document.getElementById('mv-style')?.value || '').trim() || null;
+            p.last_updated = new Date().toISOString();
+            persistProfile();
+            if (typeof showToast === 'function') showToast('Personal profile saved!');
+        },
+        addPin() {
+            const inp = document.getElementById('mv-pin-input');
+            const val = (inp?.value || '').trim();
+            if (!val) return;
+            const p = ensureProfileShape();
+            if (!p.pinned_memories.some(x => x.toLowerCase() === val.toLowerCase())) {
+                p.pinned_memories.unshift(val.slice(0, 180));
+                p.pinned_memories = p.pinned_memories.slice(0, 30);
+                persistProfile();
+                renderVault();
+            }
+            inp.value = '';
+            if (typeof showToast === 'function') showToast('Instruction pinned!');
+        },
+        removeItem(key, idx) {
+            const p = ensureProfileShape();
+            if (Array.isArray(p[key])) {
+                p[key].splice(idx, 1);
+                persistProfile();
+                renderVault();
+            }
+        },
+        async syncNow() {
+            if (typeof updateMemoryAsync === 'function') {
+                if (typeof showToast === 'function') showToast('Consolidating personal memory...');
+                await updateMemoryAsync(true);
+                persistProfile();
+                renderVault();
+                if (typeof showToast === 'function') showToast('Personal memory updated!');
+            }
+        },
+        captureInstantCues
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+        syncVisualPrefUI();
+        updateSummaryBadge();
+    });
+    if (document.readyState !== 'loading') {
+        syncVisualPrefUI();
+        updateSummaryBadge();
+    }
+})();
+</script>
 
 </body>
 </html>
