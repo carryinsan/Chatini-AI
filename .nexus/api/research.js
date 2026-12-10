@@ -299,6 +299,17 @@ async function parallelMap(items, worker, concurrency = 6, signal = null) {
 // ============================================================================
 // LLM CALLERS — GEMINI PRIMARY + GROQ FALLBACK
 // ============================================================================
+const KEY_COOLDOWN_UNTIL = new Map();
+function isKeyCoolingDown(tag) {
+  const until = KEY_COOLDOWN_UNTIL.get(tag);
+  if (!until) return false;
+  if (Date.now() >= until) { KEY_COOLDOWN_UNTIL.delete(tag); return false; }
+  return true;
+}
+function markKeyCooldown(tag, ms = 60_000) {
+  KEY_COOLDOWN_UNTIL.set(tag, Date.now() + ms);
+}
+
 function rotateKeys(keys, offset = 0) {
   if (!Array.isArray(keys) || keys.length <= 1 || !offset) return keys || [];
   const shift = ((offset % keys.length) + keys.length) % keys.length;
@@ -312,6 +323,8 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
   for (const model of [GEMINI_RESEARCH_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL]) {
     for (const key of geminiKeys) {
       if (remainingMs(deadline) < 2000 || signal?.aborted) break;
+      const kTag = `g:${model}:${key.slice(-8)}`;
+      if (isKeyCoolingDown(kTag)) continue;
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
         const genCfg = { temperature, responseMimeType: 'application/json', maxOutputTokens: maxTokens };
@@ -326,8 +339,13 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
             contents: [{ role: 'user', parts: [{ text: user }] }],
             generationConfig: genCfg
           })
-        }, 16000, deadline, signal);
-        if (!res.ok) continue;
+        }, 12000, deadline, signal);
+        if (!res.ok) {
+          if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 400) {
+            markKeyCooldown(kTag, res.status === 429 ? 45_000 : 120_000);
+          }
+          continue;
+        }
         const data = await res.json();
         const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
         const parsed = safeJsonParse(text, null);
@@ -339,6 +357,8 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
   for (const groqModel of [GROQ_RESEARCH_MODEL, GROQ_FAST_MODEL]) {
     for (const key of groqKeys) {
       if (remainingMs(deadline) < 1800 || signal?.aborted) break;
+      const kTag = `q:${groqModel}:${key.slice(-8)}`;
+      if (isKeyCoolingDown(kTag)) continue;
       try {
         const res = await fetchCoordinated('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
@@ -353,8 +373,13 @@ async function callModelJson({ system, user, deadline, signal, temperature = 0.1
               { role: 'user', content: user.slice(0, 18000) }
             ]
           })
-        }, 15000, deadline, signal);
-        if (!res.ok) continue;
+        }, 12000, deadline, signal);
+        if (!res.ok) {
+          if (res.status === 429 || res.status === 401 || res.status === 403) {
+            markKeyCooldown(kTag, res.status === 429 ? 45_000 : 120_000);
+          }
+          continue;
+        }
         const data = await res.json();
         const text = data?.choices?.[0]?.message?.content || '';
         const parsed = safeJsonParse(text, null);
@@ -372,6 +397,8 @@ async function callModelText({ system, user, deadline, signal, temperature = 0.2
   for (const model of [GEMINI_RESEARCH_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL]) {
     for (const key of geminiKeys) {
       if (remainingMs(deadline) < 2200 || signal?.aborted) break;
+      const kTag = `g:${model}:${key.slice(-8)}`;
+      if (isKeyCoolingDown(kTag)) continue;
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
         const genCfg = { temperature, maxOutputTokens: maxTokens };
@@ -386,8 +413,13 @@ async function callModelText({ system, user, deadline, signal, temperature = 0.2
             contents: [{ role: 'user', parts: [{ text: user }] }],
             generationConfig: genCfg
           })
-        }, 28000, deadline, signal);
-        if (!res.ok) continue;
+        }, 18000, deadline, signal);
+        if (!res.ok) {
+          if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 400) {
+            markKeyCooldown(kTag, res.status === 429 ? 45_000 : 120_000);
+          }
+          continue;
+        }
         const data = await res.json();
         const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
         if (text && text.trim().length > 80) return text.trim();
@@ -398,6 +430,8 @@ async function callModelText({ system, user, deadline, signal, temperature = 0.2
   for (const groqModel of [GROQ_RESEARCH_MODEL, GROQ_FAST_MODEL]) {
     for (const key of groqKeys) {
       if (remainingMs(deadline) < 1800 || signal?.aborted) break;
+      const kTag = `q:${groqModel}:${key.slice(-8)}`;
+      if (isKeyCoolingDown(kTag)) continue;
       try {
         // Bound payload for Groq TPM limits while preserving the full user prompt at the top
         const boundedUser = user.length > 22000 ? user.slice(0, 22000) : user;
@@ -413,8 +447,13 @@ async function callModelText({ system, user, deadline, signal, temperature = 0.2
               { role: 'user', content: boundedUser }
             ]
           })
-        }, 24000, deadline, signal);
-        if (!res.ok) continue;
+        }, 16000, deadline, signal);
+        if (!res.ok) {
+          if (res.status === 429 || res.status === 401 || res.status === 403) {
+            markKeyCooldown(kTag, res.status === 429 ? 45_000 : 120_000);
+          }
+          continue;
+        }
         const data = await res.json();
         const text = data?.choices?.[0]?.message?.content || '';
         if (text && text.trim().length > 80) return text.trim();
@@ -1758,9 +1797,9 @@ ${sourceList}`;
   let report = await callModelText({ system, user: userTier1, deadline, signal, temperature: 0.22, maxTokens: 8192 });
   if (report) return { report, writerTeam: { ...writerTeamMeta, succeededWriters: 1, fallbackSingleWriter: true } };
 
-  // Tier 2: Compact high-signal retry (guarantees fit under tight TPM limits like Groq while keeping the FULL user prompt)
-  if (!signal?.aborted) {
-    const compactRetryDeadline = Math.max(deadline, Date.now() + 14_000);
+  // Tier 2: Compact high-signal retry (strictly clamped to remaining invocation budget so Vercel NEVER kills stream)
+  if (!signal?.aborted && remainingMs(deadline) >= 4000) {
+    const compactRetryDeadline = deadline;
     const compactExcerpts = excerptCandidates.slice(0, 12)
       .map(s => `[${s.source_id}] ${s.title} (${s.domain}): ${(s.fullText || s.snippet || '').slice(0, 320)}`)
       .join('\n\n');
@@ -1781,9 +1820,9 @@ ${compactExcerpts || topSources.slice(0, 10).map(s => `[${s.source_id}] ${s.titl
     if (report) return { report, writerTeam: { ...writerTeamMeta, succeededWriters: 1, fallbackSingleWriter: true } };
   }
 
-  // Tier 3: Ultra-focused failsafe retry (ensures user prompt is ALWAYS answered by an LLM if any key is alive)
-  if (!signal?.aborted) {
-    const emergencyDeadline = Math.max(deadline, Date.now() + 10_000);
+  // Tier 3: Ultra-focused failsafe retry (strictly clamped to remaining invocation budget)
+  if (!signal?.aborted && remainingMs(deadline) >= 3000) {
+    const emergencyDeadline = deadline;
     const userTier3 = `Answer the following user prompt directly, thoroughly, and analytically using the user's supplied facts and the retrieved source snippets below. Cite source IDs like [S001] where relevant.
 
 USER PROMPT:
@@ -1912,19 +1951,19 @@ function serializeSourcesForCheckpoint(sources, includeBoundedFullText = true) {
   }));
 }
 
-// Compact stateless checkpoint payload (< 250KB) sent to client so multi-step durable continuation
+// Ultra-compact stateless checkpoint payload (< 100 KB) sent to client so multi-step durable continuation
 // works 100% reliably across Vercel serverless cold starts EVEN WITHOUT Upstash Redis!
 function buildCompactClientCheckpoint(checkpoint, includeExcerptsForSynthesis = false) {
   if (!checkpoint) return null;
   const rawSources = Array.isArray(checkpoint.sources) ? checkpoint.sources : [];
-  const compactSources = rawSources.slice(0, includeExcerptsForSynthesis ? 80 : 120).map((s, idx) => ({
+  const compactSources = rawSources.slice(0, includeExcerptsForSynthesis ? 70 : 100).map((s, idx) => ({
     source_id: s.source_id,
     originalUrl: s.originalUrl,
     canonicalUrl: s.canonicalUrl,
     domain: s.domain,
     favicon: s.favicon,
-    title: String(s.title || '').slice(0, 220),
-    snippet: String(s.snippet || '').slice(0, 500),
+    title: String(s.title || '').slice(0, 180),
+    snippet: String(s.snippet || '').slice(0, 280),
     publishedDate: s.publishedDate || null,
     sourceType: s.sourceType,
     documentType: s.documentType,
@@ -1934,34 +1973,65 @@ function buildCompactClientCheckpoint(checkpoint, includeExcerptsForSynthesis = 
     relevanceScore: s.relevanceScore ?? s.score?.relevanceScore ?? 0,
     independenceScore: s.independenceScore ?? s.score?.independenceScore ?? 0,
     discoveryBreadth: s.discoveryBreadth ?? 1,
-    discoveredByQueries: (s.discoveredByQueries || []).slice(0, 8),
-    discoveredDimensions: (s.discoveredDimensions || []).slice(0, 6),
-    targetSubquestions: (s.targetSubquestions || []).slice(0, 6),
-    waves: (s.waves || []).slice(0, 6),
+    discoveredByQueries: (s.discoveredByQueries || []).slice(0, 4),
+    discoveredDimensions: (s.discoveredDimensions || []).slice(0, 4),
+    targetSubquestions: (s.targetSubquestions || []).slice(0, 4),
+    waves: (s.waves || []).slice(0, 4),
     extractionStatus: s.extractionStatus || 'pending',
     extractionConfidence: s.extractionConfidence || 0,
     contentHash: s.contentHash || null,
     documentStoreKey: s.documentStoreKey || null,
     fullTextCharLength: s.fullTextCharLength || 0,
     chunkCount: s.chunkCount || 0,
-    fullText: (includeExcerptsForSynthesis && idx < 24) ? String(s.fullText || '').slice(0, 2200) : '',
+    fullText: (includeExcerptsForSynthesis && idx < 18) ? String(s.fullText || '').slice(0, 1500) : '',
     chunks: [],
-    references: (s.references || []).slice(0, 4),
+    references: [],
     independentRootId: s.independentRootId || null,
     syndicatedFromId: s.syndicatedFromId || null
   }));
+  const compactQueries = (Array.isArray(checkpoint.allQueries) ? checkpoint.allQueries : []).map(q => ({
+    query_id: q.query_id,
+    exact_query: q.exact_query,
+    search_string: q.exact_query,
+    category: q.category,
+    query_class: q.query_class,
+    subquestion_id: q.subquestion_id,
+    preset_source: q.preset_source,
+    preset_label: q.preset_label,
+    wave: q.wave,
+    priority: q.priority,
+    priority_score: q.priority_score,
+    status: q.status,
+    execution_status: q.execution_status || q.status,
+    results_returned: q.results_returned || 0,
+    valid_urls: q.valid_urls || 0,
+    sources_discovered: q.sources_discovered || 0,
+    new_unique_sources: q.new_unique_sources || 0,
+    duplicates: q.duplicates || 0,
+    yield_score: q.yield_score || 0,
+    failure_reason: q.failure_reason || null
+  }));
+  const compactPlan = checkpoint.plan ? {
+    scope: checkpoint.plan.scope,
+    intentProfile: checkpoint.plan.intentProfile,
+    liveQueryPresets: (checkpoint.plan.liveQueryPresets || []).slice(0, 10),
+    adaptiveReportStructure: checkpoint.plan.adaptiveReportStructure || [],
+    subquestions: checkpoint.plan.subquestions || [],
+    plannerMode: checkpoint.plan.plannerMode,
+    semanticReview: checkpoint.plan.semanticReview || null
+  } : null;
   return {
     stage: checkpoint.stage || 'discovery',
     stepCount: checkpoint.stepCount || 1,
     globalElapsedMs: checkpoint.globalElapsedMs || 0,
     coreSearchTopic: checkpoint.coreSearchTopic || '',
-    plan: checkpoint.plan || null,
-    allQueries: Array.isArray(checkpoint.allQueries) ? checkpoint.allQueries : [],
+    plan: compactPlan,
+    allQueries: compactQueries,
     sources: compactSources,
-    claims: Array.isArray(checkpoint.claims) ? checkpoint.claims.slice(0, 60) : [],
-    gaps: Array.isArray(checkpoint.gaps) ? checkpoint.gaps.slice(0, 20) : [],
+    claims: Array.isArray(checkpoint.claims) ? checkpoint.claims.slice(0, 45) : [],
+    gaps: Array.isArray(checkpoint.gaps) ? checkpoint.gaps.slice(0, 16) : [],
     rounds: Array.isArray(checkpoint.rounds) ? checkpoint.rounds : [],
-    discoveredEntities: Array.isArray(checkpoint.discoveredEntities) ? checkpoint.discoveredEntities.slice(0, 25) : [],
+    discoveredEntities: Array.isArray(checkpoint.discoveredEntities) ? checkpoint.discoveredEntities.slice(0, 20) : [],
     totalPassagesVerified: checkpoint.totalPassagesVerified || 0,
     totalPassagesRejected: checkpoint.totalPassagesRejected || 0,
     totalPagesFetched: checkpoint.totalPagesFetched || 0,
@@ -1973,9 +2043,11 @@ function buildCompactClientCheckpoint(checkpoint, includeExcerptsForSynthesis = 
 async function executeOraclePipeline({ job, previousDossier, continuationAction, continuationInstruction, resumeCheckpoint, send, signal }) {
   const stepStartMs = Date.now();
   const budget = getResearchBudget(job.mode, job.originalQuery);
-  const stepDeadline = stepStartMs + budget.stepDeadlineMs;
+  // HARD UNBREAKABLE VERCEL CEILING: 44s max per serverless invocation (16s safety margin before Vercel 60s SIGKILL!)
+  const HARD_STEP_DEADLINE = stepStartMs + 44_000;
+  const stepDeadline = Math.min(stepStartMs + budget.stepDeadlineMs, HARD_STEP_DEADLINE);
   // Protected synthesis reserve: discovery/extraction MUST yield before this cutoff so synthesis NEVER starves!
-  const workCutoff = stepDeadline - Math.min(budget.synthesisReserveMs, Math.floor(budget.stepDeadlineMs * 0.42));
+  const workCutoff = stepDeadline - Math.min(budget.synthesisReserveMs, Math.floor((stepDeadline - stepStartMs) * 0.42));
 
   const logEvent = (stage, phaseLabel, message, status = 'info', data = null) => {
     const ev = { ts: new Date().toISOString(), stage, phaseLabel, status, message, ...(data ? { data } : {}) };
@@ -2081,9 +2153,11 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
   }
 
   const isResumeSynthesize = resumeCheckpoint?.stage === 'synthesize';
+  const isResumeExtract = resumeCheckpoint?.stage === 'extract';
 
   // Stage 4: Complete Multi-Wave Arix Search Discovery (Runs ALL queries — zero stuck pending after 29!)
   if (!isResumeSynthesize) {
+  if (!isResumeExtract) {
   const waveNames = {
     1: 'Running adaptive primary searches',
     2: 'Investigating data, evidence, and comparisons',
@@ -2330,6 +2404,51 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     return;
   }
 
+  } // end if (!isResumeExtract)
+
+  // Clean Extract Checkpoint (Vercel 60s Limit Protection):
+  // After all 50-72+ searches finish, if < 18s remain in this Vercel step, open a fresh window for
+  // full-article crawling & claim extraction so they NEVER get truncated or push past 60s!
+  if (
+    !isResumeExtract &&
+    remainingMs(HARD_STEP_DEADLINE) < 18_000 &&
+    stepCount < 12 &&
+    !signal?.aborted
+  ) {
+    job.status = 'checkpointed';
+    job.checkpoint = {
+      stage: 'extract',
+      stepCount,
+      globalElapsedMs: globalElapsedBeforeStep + (Date.now() - stepStartMs),
+      coreSearchTopic,
+      plan,
+      allQueries,
+      sources: serializeSourcesForCheckpoint(registry.getAll(), false),
+      claims,
+      gaps,
+      rounds,
+      discoveredEntities: Array.from(allDiscoveredEntities),
+      totalPassagesVerified,
+      totalPassagesRejected,
+      totalPagesFetched,
+      totalFilteredJunk,
+      stoppedReason: 'checkpointed_extract'
+    };
+    await saveJobCheckpoint(job);
+    logEvent(PIPELINE_STAGES_10[4], 'Opening document reading window', `All ${allQueries.length} searches finished (${registry.getAll().length} unique sources); opening fresh step to read top articles & extract verified findings...`, 'running');
+    send({
+      checkpointed: true,
+      done: false,
+      jobId: job.jobId,
+      stage: 'extract',
+      stepCount,
+      nextStepUrl: `/api/research/${job.jobId}/step`,
+      clientCheckpoint: buildCompactClientCheckpoint(job.checkpoint, false),
+      uniqueSources: registry.getAll().length
+    });
+    return;
+  }
+
   // Stage 5: Document Intelligence (Guaranteed Protected Reading Window — ALWAYS reads top articles!)
   const crawlBatchLimit = Math.min(budget.maxCrawlDocs, budget.mode === 'quick' ? 8 : 14);
   const unreadTargets = registry.selectForExtraction(crawlBatchLimit);
@@ -2551,11 +2670,11 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
   }
 
   // Dedicated Multi-Writer Synthesis Checkpoint (Vercel 60s Limit Trick):
-  // When < 24s remains before Stage 9, hand off to a fresh Vercel invocation (works WITH or WITHOUT Redis via clientCheckpoint!)
-  // so the Multi-Writer Report Team gets a full, uninterrupted ~50s synthesis & audit window!
+  // When < 28s remains before Stage 9, hand off to a fresh Vercel invocation (works WITH or WITHOUT Redis via clientCheckpoint!)
+  // so the Multi-Writer Report Team gets a full, uninterrupted 44s synthesis & audit window!
   if (
     !isResumeSynthesize &&
-    remainingMs(stepDeadline) < 24_000 &&
+    remainingMs(HARD_STEP_DEADLINE) < 28_000 &&
     stepCount < 14 &&
     !signal?.aborted
   ) {
@@ -2593,10 +2712,10 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
     return;
   }
 
-  // Stage 9: Multi-Writer Parallel Report Synthesis (PROTECTED BUDGET — NEVER STARVES!)
-  const synthesisDeadline = Math.max(stepDeadline, Date.now() + Math.max(budget.synthesisReserveMs, 28_000));
-  const reportOnlyDeadline = Math.max(Date.now() + 25_000, synthesisDeadline - 4_000);
-  logEvent(PIPELINE_STAGES_10[8], 'Writing your research report', `Coordinating parallel AI writers to answer your prompt directly from ${claims.length} verified findings and ${fullDiscoveryPool.length} clean sources...`, 'running');
+  // Stage 9: Multi-Writer Parallel Report Synthesis (STRICTLY CLAMPED INSIDE HARD_STEP_DEADLINE — NEVER HITS VERCEL 60s KILL!)
+  const synthesisDeadline = HARD_STEP_DEADLINE;
+  const reportOnlyDeadline = Math.max(Date.now() + 8_000, HARD_STEP_DEADLINE - 5_500);
+  logEvent(PIPELINE_STAGES_10[8], 'Writing your research report', `Coordinating 4 parallel AI writers to answer every part of your prompt directly from ${claims.length} verified findings and ${fullDiscoveryPool.length} clean sources...`, 'running');
   const synthResult = await synthesizeVerifiedReport({
     rawUserPrompt: job.originalQuery,
     coreSearchTopic,
@@ -2614,8 +2733,8 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
   const report = typeof synthResult === 'string' ? synthResult : (synthResult?.report || '');
   const writerTeam = (synthResult && typeof synthResult === 'object') ? (synthResult.writerTeam || null) : null;
 
-  // Stage 10: Three Independent Verification Audits (Audit A, Audit B with protected window, Rigorous Audit C)
-  const auditBDeadline = Math.max(synthesisDeadline, Date.now() + 5_500);
+  // Stage 10: Three Independent Verification Audits (STRICTLY CLAMPED INSIDE HARD_STEP_DEADLINE!)
+  const auditBDeadline = Math.min(HARD_STEP_DEADLINE - 1_000, Date.now() + 4_500);
   logEvent(PIPELINE_STAGES_10[9], 'Verifying citations & completeness', 'Running 3 independent checks: quote verification, factual accuracy, and coverage completeness...', 'running');
   const auditA = runDeterministicAudit({ report, sources: fullDiscoveryPool, claims, subquestions: plan.subquestions });
   const auditB = await runSemanticAudit({ query: coreSearchTopic, report, claims, sources: fullDiscoveryPool, gaps, deadline: auditBDeadline, signal });

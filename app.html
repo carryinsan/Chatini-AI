@@ -8260,75 +8260,125 @@ if (
                 continuationInstruction: contInstruction || undefined
             };
             const MAX_DURABLE_STEPS = 16;
+            const MAX_STEP_RETRIES = 3;
             for (let stepIdx = 0; stepIdx < MAX_DURABLE_STEPS; stepIdx++) {
                 if (activeAbortController.signal.aborted) {
                     oracleAborted = true;
                     break;
                 }
-                const res = await fetch(nextUrl, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    signal: activeAbortController.signal,
-                    body: JSON.stringify(nextBody)
-                });
-                const hdrJobId = res.headers.get('X-Oracle-Job-Id');
-                if (hdrJobId && oracleTerm) oracleTerm.setJobId(hdrJobId);
-                if (!res.ok || !res.body) {
-                    throw new Error('ArixAI Research service returned HTTP ' + res.status);
-                }
-
-                const reader = res.body.getReader();
-                activeStreamReader = reader;
-                const decoder = new TextDecoder();
-                let buffer = "";
                 let stepCheckpointedUrl = null;
                 let stepClientCheckpoint = null;
                 let stepFinished = false;
+                let stepSucceeded = false;
+                let lastStepErr = null;
 
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (value) {
-                        buffer += decoder.decode(value, { stream: true });
-                        let lines = buffer.split('\n');
-                        buffer = lines.pop();
-                        for (const line of lines) {
-                            if (line.startsWith('data: ')) {
-                                const dataStr = line.slice(6).trim();
-                                if (!dataStr) continue;
-                                try {
-                                    const data = JSON.parse(dataStr);
-                                    if (data.jobId && oracleTerm) oracleTerm.setJobId(data.jobId);
-                                    if (data.log) {
-                                        if (oracleTerm) oracleTerm.appendLog(data.log, data.status || 'info', data.phaseLabel || '');
-                                        els.canvas.scrollTop = els.canvas.scrollHeight;
+                for (let attempt = 1; attempt <= MAX_STEP_RETRIES; attempt++) {
+                    if (activeAbortController.signal.aborted) {
+                        oracleAborted = true;
+                        break;
+                    }
+                    try {
+                        const res = await fetch(nextUrl, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            signal: activeAbortController.signal,
+                            body: JSON.stringify(nextBody)
+                        });
+                        const hdrJobId = res.headers.get('X-Oracle-Job-Id');
+                        if (hdrJobId && oracleTerm) oracleTerm.setJobId(hdrJobId);
+
+                        // If payload was ever too large (413), trim fullText from clientCheckpoint and retry cleanly
+                        if (res.status === 413 && nextBody?.clientCheckpoint?.sources) {
+                            nextBody = {
+                                ...nextBody,
+                                clientCheckpoint: {
+                                    ...nextBody.clientCheckpoint,
+                                    sources: nextBody.clientCheckpoint.sources.slice(0, 50).map(s => ({ ...s, fullText: '', chunks: [] }))
+                                }
+                            };
+                            throw new Error('HTTP 413 payload trimmed for retry');
+                        }
+                        if (!res.ok || !res.body) {
+                            throw new Error('ArixAI Research service returned HTTP ' + res.status);
+                        }
+
+                        const reader = res.body.getReader();
+                        activeStreamReader = reader;
+                        const decoder = new TextDecoder();
+                        let buffer = "";
+
+                        const processSseLine = (line) => {
+                            if (!line || !line.startsWith('data: ')) return;
+                            const dataStr = line.slice(6).trim();
+                            if (!dataStr) return;
+                            try {
+                                const data = JSON.parse(dataStr);
+                                if (data.jobId && oracleTerm) oracleTerm.setJobId(data.jobId);
+                                if (data.log) {
+                                    if (oracleTerm) oracleTerm.appendLog(data.log, data.status || 'info', data.phaseLabel || '');
+                                    els.canvas.scrollTop = els.canvas.scrollHeight;
+                                }
+                                if (data.checkpointed && data.nextStepUrl) {
+                                    stepCheckpointedUrl = data.nextStepUrl;
+                                    if (data.clientCheckpoint) stepClientCheckpoint = data.clientCheckpoint;
+                                }
+                                if (data.done) {
+                                    compiledResearchContext = data.context || data.report || '';
+                                    oracleFinalReportText = data.report || '';
+                                    window.__arixLastOracleDossier = data.dossier || null;
+                                    if (oracleTerm) {
+                                        oracleTerm.complete(data.dossier, oracleFinalReportText);
+                                        oracleRenderedComplete = Boolean(oracleFinalReportText || compiledResearchContext);
                                     }
-                                    if (data.checkpointed && data.nextStepUrl) {
-                                        stepCheckpointedUrl = data.nextStepUrl;
-                                        if (data.clientCheckpoint) stepClientCheckpoint = data.clientCheckpoint;
-                                    }
-                                    if (data.done) {
-                                        compiledResearchContext = data.context || data.report || '';
-                                        oracleFinalReportText = data.report || '';
-                                        window.__arixLastOracleDossier = data.dossier || null;
-                                        if (oracleTerm) {
-                                            oracleTerm.complete(data.dossier, oracleFinalReportText);
-                                            oracleRenderedComplete = Boolean(oracleFinalReportText || compiledResearchContext);
-                                        }
-                                        els.canvas.scrollTop = els.canvas.scrollHeight;
-                                        stepFinished = true;
-                                        break;
-                                    }
-                                    if (data.error) {
-                                        if (oracleTerm) oracleTerm.appendLog('Error: ' + data.error, 'error', 'Research encountered an issue');
-                                        sendTelemetry(currentAction, activeModelId, 'error', data.error);
-                                        stepFinished = true;
-                                        break;
-                                    }
-                                } catch (e) {}
+                                    els.canvas.scrollTop = els.canvas.scrollHeight;
+                                    stepFinished = true;
+                                }
+                                if (data.error) {
+                                    if (oracleTerm) oracleTerm.appendLog('Error: ' + data.error, 'error', 'Research encountered an issue');
+                                    sendTelemetry(currentAction, activeModelId, 'error', data.error);
+                                    stepFinished = true;
+                                }
+                            } catch (e) {}
+                        };
+
+                        while (true) {
+                            const { done, value } = await reader.read();
+                            if (value) {
+                                buffer += decoder.decode(value, { stream: true });
+                                let lines = buffer.split('\n');
+                                buffer = lines.pop();
+                                for (const line of lines) {
+                                    processSseLine(line);
+                                    if (stepFinished) break;
+                                }
                             }
+                            if (done) {
+                                if (buffer && buffer.trim()) processSseLine(buffer.trim());
+                                break;
+                            }
+                            if (stepFinished) break;
+                        }
+
+                        if (stepFinished || stepCheckpointedUrl) {
+                            stepSucceeded = true;
+                            break;
+                        }
+                        throw new Error('Stream closed before step completion');
+                    } catch (stepErr) {
+                        if (stepErr && stepErr.name === 'AbortError') throw stepErr;
+                        lastStepErr = stepErr;
+                        if (attempt < MAX_STEP_RETRIES && !activeAbortController.signal.aborted) {
+                            if (oracleTerm) {
+                                oracleTerm.appendLog(`Connection hiccup (${stepErr?.message || 'retrying'}); automatically resuming step (attempt ${attempt + 1}/${MAX_STEP_RETRIES})...`, 'info', 'Reconnecting');
+                            }
+                            await new Promise(r => setTimeout(r, 1200 * attempt));
+                            continue;
                         }
                     }
-                    if (done || stepFinished) break;
+                }
+
+                if (!stepSucceeded && !oracleAborted) {
+                    throw lastStepErr || new Error('Research step failed after retries');
                 }
                 if (stepFinished || !stepCheckpointedUrl) break;
                 nextUrl = stepCheckpointedUrl;
