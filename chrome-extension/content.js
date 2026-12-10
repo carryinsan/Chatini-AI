@@ -40,7 +40,7 @@
       host = document.createElement('div');
       host.id = 'arix-extension-host';
       host.style.cssText = 'position:fixed;top:0;right:0;width:420px;height:100vh;z-index:2147483647;pointer-events:none;';
-      document.body.appendChild(host);
+      (document.body || document.documentElement).appendChild(host);
     }
 
     const shadow = host.attachShadow ? (host.shadowRoot || host.attachShadow({ mode: 'open' })) : host;
@@ -64,7 +64,7 @@
       </style>
       <div class="canvas-card">
         <div class="header">
-          <div class="title"><span>ArixAI Gods-Eye</span> <span class="badge">${payload.modelId}</span></div>
+          <div class="title"><span>ArixAI Gods-Eye</span> <span class="badge">${escapeHtml(payload.modelId || 'arix')}</span></div>
           <button class="close-btn" id="close-arix-overlay">&times;</button>
         </div>
         <div class="body" id="arix-overlay-content">${escapeHtml(payload.responseText)}</div>
@@ -77,6 +77,6 @@
   }
 
   function escapeHtml(text) {
-    return text.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
+    return String(text ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
   }
 })();

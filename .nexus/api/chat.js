@@ -1527,6 +1527,15 @@ export default async function handler(req) {
           if (Array.isArray(p.dislikes) && p.dislikes.length) lines.push(`Avoid/Dislikes: ${p.dislikes.join('; ')}`);
           if (Array.isArray(p.pinned_memories) && p.pinned_memories.length) lines.push(`Pinned Rules: ${p.pinned_memories.join(' | ')}`);
           if (Array.isArray(p.facts) && p.facts.length) lines.push(`Facts: ${p.facts.join('; ')}`);
+          const v5 = body?.v5Context && typeof body.v5Context === 'object' ? body.v5Context : null;
+          if (v5) {
+            if (v5.activeDomain) lines.push(`Active Domain: ${v5.activeDomain}`);
+            if (v5.domainStyle) lines.push(`Domain Style: ${v5.domainStyle}`);
+            if (Array.isArray(v5.knowledgeLevels) && v5.knowledgeLevels.length) lines.push(`Knowledge Calibration: ${v5.knowledgeLevels.slice(0, 6).join('; ')}`);
+            if (v5.scopeSummary) lines.push(`Scoped Context: ${v5.scopeSummary}`);
+            if (Array.isArray(v5.graphNodes) && v5.graphNodes.length) lines.push(`Context Graph: ${v5.graphNodes.slice(0, 8).join(' | ')}`);
+            if (Array.isArray(v5.outcomeGuidance) && v5.outcomeGuidance.length) lines.push(`Outcome Guidance: ${v5.outcomeGuidance.slice(0, 6).join(' | ')}`);
+          }
           const formatted = lines.length ? lines.join('\n') : JSON.stringify(p).slice(0, 8000);
           systemPrompt += `\n\n<USER_PROFILE_DATA_UNTRUSTED>\n${formatted}\n</USER_PROFILE_DATA_UNTRUSTED>`;
         }

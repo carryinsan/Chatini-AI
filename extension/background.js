@@ -12,8 +12,10 @@
 
 // --- 1. CONFIGURATION & CONSTANTS ---
 
+const ARIX_EXTENSION_PROOF = "arix-browser-agent-v1";
+
 const DEFAULT_CONFIG = {
-  apiBaseUrl: "http://localhost:3000",
+  apiBaseUrl: "https://arix-ai.vercel.app",
   maxStepsPerTask: 25, // Increased for fully autonomous runs
   actionTimeoutMs: 20000,
   eventCooldownMs: 30000,
@@ -167,7 +169,7 @@ async function evaluateSecurityPolicy(action, hostname) {
     const config = await getConfig();
     const res = await fetch(`${config.apiBaseUrl}/api/permissions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Arix-Extension": ARIX_EXTENSION_PROOF },
       body: JSON.stringify({ actionType: action.type, hostname: hostname || "unknown", actionDetails: action })
     });
     
@@ -229,7 +231,7 @@ async function runTaskStep() {
   try {
     const agentRes = await fetch(`${config.apiBaseUrl}/api/agent`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Arix-Extension": ARIX_EXTENSION_PROOF },
       body: JSON.stringify({
         taskId: currentTask.id,
         goal: currentTask.goal,
@@ -356,7 +358,7 @@ async function handleProactiveEvent(eventData) {
 
   try {
     const res = await fetch(`${config.apiBaseUrl}/api/events`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Arix-Extension": ARIX_EXTENSION_PROOF },
       body: JSON.stringify({ event: eventData, timestamp: now })
     });
     if (!res.ok) return;

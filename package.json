@@ -1,11 +1,13 @@
 {
   "name": "arix-ai",
-  "version": "1.0.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "description": "Secure AI browser agent with human-in-the-loop approvals, proactive monitoring, and multi-provider model routing.",
   "scripts": {
-    "dev": "vercel dev"
+    "lint:syntax": "node scripts/verify-all.mjs --syntax-only",
+    "test": "node scripts/verify-all.mjs",
+    "verify": "node scripts/verify-all.mjs"
   },
   "engines": {
     "node": ">=18.0.0"

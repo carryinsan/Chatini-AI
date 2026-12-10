@@ -3,6 +3,7 @@ let pageContext = null;
 
 // Domain URL for your deployed Vercel Backend
 const BACKEND_URL = "https://arix-ai.vercel.app";
+const ARIX_EXTENSION_PROOF = "arix-gods-eye-v1";
 
 document.addEventListener('DOMContentLoaded', async () => {
   // Model Selector Logic
@@ -25,8 +26,11 @@ document.addEventListener('DOMContentLoaded', async () => {
           return;
         }
         pageContext = response.context;
-        const selText = pageContext.selectedText ? `<br><strong>Selected:</strong> "${pageContext.selectedText.substring(0, 50)}..."` : '';
-        info.innerHTML = `<strong>Page:</strong> ${escapeHtml(pageContext.title.substring(0, 35))}...${selText}`;
+        const safeTitle = escapeHtml(String(pageContext.title || 'Untitled').substring(0, 35));
+        const safeSel = pageContext.selectedText
+          ? `<br><strong>Selected:</strong> "${escapeHtml(String(pageContext.selectedText).substring(0, 50))}..."`
+          : '';
+        info.innerHTML = `<strong>Page:</strong> ${safeTitle}...${safeSel}`;
       });
     }
   });
@@ -39,7 +43,7 @@ async function handlePageAnalysis() {
   const inputEl = document.getElementById('extension-input');
   const btn = document.getElementById('analyze-btn');
   const statusEl = document.getElementById('status-text');
-  
+
   const userText = inputEl.value.trim() || "Analyze this webpage and summarize key insights, risks, and facts.";
 
   btn.disabled = true;
@@ -54,7 +58,10 @@ async function handlePageAnalysis() {
   try {
     const response = await fetch(`${BACKEND_URL}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Arix-Extension': ARIX_EXTENSION_PROOF
+      },
       body: JSON.stringify({
         messages: [{ role: 'user', content: compiledPrompt }],
         modelId: selectedModel,
@@ -63,48 +70,71 @@ async function handlePageAnalysis() {
       })
     });
 
+    if (!response.ok) {
+      let errMsg = `Request failed (${response.status}).`;
+      try {
+        const errData = await response.json();
+        if (errData?.error) errMsg = String(errData.error);
+      } catch (_) {}
+      statusEl.innerText = errMsg;
+      btn.disabled = false;
+      btn.innerText = "Analyze Web Page";
+      return;
+    }
+
+    if (!response.body) {
+      throw new Error("Empty response stream from server.");
+    }
+
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let fullText = "";
+    let sseBuffer = "";
 
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      const chunks = decoder.decode(value, { stream: true }).split('\n\n').filter(Boolean);
-      for (let chunk of chunks) {
-        if (chunk.startsWith('data: ')) {
+      if (value) {
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split('\n');
+        sseBuffer = lines.pop() || "";
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data: ')) continue;
+          const payloadStr = line.slice(6).trim();
+          if (!payloadStr || payloadStr === '[DONE]') continue;
           try {
-            const data = JSON.parse(chunk.substring(6));
+            const data = JSON.parse(payloadStr);
             if (data.ui_error) {
               fullText = `[Quota Exceeded]: ${data.ui_error}`;
               break;
             }
             const chunkText = data.choices?.[0]?.delta?.content || data.candidates?.[0]?.content?.parts?.[0]?.text || "";
             fullText += chunkText;
-          } catch(e) {}
+          } catch (_) {}
         }
       }
+      if (done) break;
     }
 
-    // Send final result to be injected in the active tab as floating canvas
+    // Wait for message handoff before closing popup so injection is never aborted
     chrome.runtime.sendMessage({
       action: "EXECUTE_OVERLAY_QUERY",
       payload: {
         modelId: selectedModel,
         responseText: fullText || "Analysis complete."
       }
+    }, () => {
+      statusEl.innerText = "Canvas Injected into Tab!";
+      window.close();
     });
 
-    statusEl.innerText = "Canvas Injected into Tab!";
-    window.close(); // Close popup once injected
-
-  } catch(err) {
-    statusEl.innerText = "Network Error communicating with Vercel.";
+  } catch (err) {
+    statusEl.innerText = "Network Error communicating with ArixAI backend.";
     btn.disabled = false;
     btn.innerText = "Analyze Web Page";
   }
 }
 
 function escapeHtml(text) {
-  return text.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
+  return String(text ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
 }

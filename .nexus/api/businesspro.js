@@ -896,7 +896,7 @@ router.post('/:id/upload', async (req, res) => {
         res.status(200).json(biReport);
     } catch (error) {
         Logger.error("Data Upload Error", error);
-        res.status(200).json(RealWorldDataEngine.generateBIFallback(biz));
+        res.status(502).json({ ok: false, success: false, fallbackTriggered: true, error: 'BI analysis pipeline failed; deterministic fallback attached.', fallback: RealWorldDataEngine.generateBIFallback(biz) });
     }
 });
 
@@ -961,7 +961,7 @@ router.post('/:id/chat', async (req, res) => {
         res.status(200).json(chatRes);
     } catch (error) {
         Logger.error("Chat Pipeline Failed", error);
-        res.status(200).json(fallbackChat); // ABSOLUTE FAIL-SAFE 200 OK
+        res.status(502).json({ ok: false, success: false, fallbackTriggered: true, error: 'AI chat pipeline failed.', ...fallbackChat });
     }
 });
 
@@ -977,7 +977,7 @@ app.use('/', router);
 // Global Error Catcher guarantees Vercel never gets a 500
 app.use((err, req, res, next) => {
     Logger.error("Uncaught Express Error", err);
-    res.status(200).json({ error: "System Self-Corrected", notice: "Proceeding with operations.", fallbackTriggered: true });
+    res.status(500).json({ ok: false, success: false, error: "Internal Business Pro error.", fallbackTriggered: true });
 });
 
 // Local Development Server Support (ESM compatible check)

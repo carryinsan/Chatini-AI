@@ -8,6 +8,7 @@ import {
   getMaxBodyBytes,
   stripPrototypePollution,
   isTrustedOrigin,
+  inspectExtensionRequest,
   checkRateLimit,
   recordAuthOutcome,
   inspectGatewayRequest,
@@ -27,7 +28,9 @@ const PROXY_ROUTES = new Map([
 const MODULES = {
   'accessibility': () => import('../.nexus/api/accessibility.js'),
   'admin': () => import('../.nexus/api/admin.js'),
+  'auth': () => import('../.nexus/api/auth.js'),
   'app-builder': () => import('../.nexus/api/app-builder.js'),
+  // Note: .nexus/api/safe.js is an internal safety/helper library, intentionally not a public HTTP route.
   'brain-map': () => import('../.nexus/api/brain-map.js'),
   'chat': () => import('../.nexus/api/chat.js'),
   'chat1': () => import('../.nexus/api/chat1.js'),
@@ -163,7 +166,7 @@ async function writeWebResponse(response, res, secCtx) {
   // Zero-leak secret scrubbing on JSON/text/error responses (keeps SSE/binary streaming untouched)
   if (shouldScrubResponse(response)) {
     const rawText = await response.text();
-    const scrubbed = scrubSecretsFromText(rawText);
+    const scrubbed = scrubSecretsFromText(rawText, { allowPublicJwt: Boolean(secCtx?.isPublicCacheable) });
     res.removeHeader('content-length');
     res.end(scrubbed);
     return;
@@ -247,6 +250,12 @@ export default async function handler(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Not found.' }, secCtx);
     }
 
+    // Enforce zero-env browser extension origin, route scoping & client proof
+    const extCheck = inspectExtensionRequest({ origin, method, route, headers: req.headers });
+    if (!extCheck.allowed) {
+      return sendJson(res, extCheck.status || 403, { ok: false, error: extCheck.reason }, secCtx);
+    }
+
     // Handle CORS preflight safely
     if (method === 'OPTIONS') {
       if (origin && !isTrustedOrigin(origin, url)) {
@@ -255,13 +264,13 @@ export default async function handler(req, res) {
       res.statusCode = 204;
       applySecurityHeaders(res, secCtx);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Device-Id, X-Chat-Password');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Arix-Extension, X-Device-Id, X-Chat-Password');
       res.setHeader('Access-Control-Max-Age', '600');
       return res.end();
     }
 
     // Rate limiting, scanner auto-ban & brute-force lockout
-    const rate = checkRateLimit(ip, route);
+    const rate = await checkRateLimit(ip, route);
     secCtx.rateInfo = rate;
     if (!rate.allowed) {
       return sendJson(
@@ -322,7 +331,7 @@ export default async function handler(req, res) {
 
     if (EXPRESS_ROUTES.has(route)) {
       applySecurityHeaders(res, secCtx);
-      res.once('finish', () => recordAuthOutcome(ip, route, res.statusCode || 200));
+      res.once('finish', () => { Promise.resolve(recordAuthOutcome(ip, route, res.statusCode || 200)).catch(() => {}); });
       return mod.default(req, res);
     }
 
@@ -330,7 +339,7 @@ export default async function handler(req, res) {
       await prepareNodeRequest(req, url, maxBytes);
       applySecurityHeaders(res, secCtx);
       const out = await mod.default(req, res);
-      recordAuthOutcome(ip, route, res.statusCode || 200);
+      await recordAuthOutcome(ip, route, res.statusCode || 200);
       return out;
     }
 
@@ -349,7 +358,7 @@ export default async function handler(req, res) {
       return sendJson(res, 500, { ok: false, error: 'API handler returned an invalid response.' }, secCtx);
     }
 
-    recordAuthOutcome(ip, route, result.status);
+    await recordAuthOutcome(ip, route, result.status);
     return await writeWebResponse(result, res, secCtx);
   } catch (error) {
     return respondError(res, error, secCtx);

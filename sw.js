@@ -1,65 +1,77 @@
-self.addEventListener('install', (event) => {
-    self.skipWaiting(); // Instantly take over
+self.addEventListener('install', () => {
+    self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
     event.waitUntil(self.clients.claim());
 });
 
-self.addEventListener('message', (event) => {
-    if (event.data && event.data.action === 'SCHEDULE_TASK') {
-        const { task, timestamp } = event.data;
-        const delay = timestamp - Date.now();
-        
-        // Wrap everything in waitUntil so the OS doesn't kill the worker before scheduling finishes
-        event.waitUntil(
-            (async () => {
-                if (delay <= 0) {
-                    await self.registration.showNotification('ArixAI Sentinel', { 
-                        body: task, 
-                        icon: 'https://cdn-icons-png.flaticon.com/512/6819/6819071.png',
-                        vibrate: [200, 100, 200]
-                    });
-                    return;
-                }
+const scheduledTags = new Map();
 
-                // ====================================================================
-                // THE 24x7 OS INJECTION: Notification Triggers API
-                // Runs natively in the OS background even if the browser tab is closed!
-                // ====================================================================
-                if ('showTrigger' in Notification.prototype) {
-                    await self.registration.showNotification('ArixAI Sentinel', {
-                        body: task,
-                        icon: 'https://cdn-icons-png.flaticon.com/512/6819/6819071.png',
-                        vibrate: [200, 100, 200, 100, 200], // Professional alert buzz
-                        showTrigger: new TimestampTrigger(timestamp) // Hands the timer over to the OS!
-                    });
-                } else {
-                    // Fallback for browsers (like Safari/Firefox) that don't support OS-level triggers yet.
-                    // The Service Worker stays awake as long as possible using setTimeout.
-                    setTimeout(() => {
-                        self.registration.showNotification('ArixAI Sentinel', { 
-                            body: task,
-                            icon: 'https://cdn-icons-png.flaticon.com/512/6819/6819071.png',
-                            vibrate: [200, 100, 200]
-                        });
-                    }, delay);
-                }
-            })()
-        );
+self.addEventListener('message', (event) => {
+    if (!event.data) return;
+    if (event.data.action === 'CANCEL_TASK') {
+        const cancelTag = String(event.data.id || '');
+        if (cancelTag && scheduledTags.has(cancelTag)) {
+            clearTimeout(scheduledTags.get(cancelTag));
+            scheduledTags.delete(cancelTag);
+        }
+        return;
     }
+    if (event.data.action !== 'SCHEDULE_TASK') return;
+    const { id, task, timestamp } = event.data;
+    const safeTask = String(task || 'Scheduled reminder').slice(0, 240);
+    const ts = Number(timestamp);
+    if (!Number.isFinite(ts)) return;
+    const tag = String(id || ('sentinel_' + ts));
+    const delay = ts - Date.now();
+
+    // Prevent duplicate scheduling for the same task ID
+    if (scheduledTags.has(tag)) {
+        clearTimeout(scheduledTags.get(tag));
+        scheduledTags.delete(tag);
+    }
+
+    event.waitUntil((async () => {
+        const opts = {
+            body: safeTask,
+            tag,
+            renotify: false,
+            icon: '/favicon.png?v=2',
+            vibrate: [200, 100, 200]
+        };
+
+        if (delay <= 0) {
+            await self.registration.showNotification('ArixAI Sentinel', opts);
+            return;
+        }
+
+        // OS-level Notification Triggers API (when supported by browser)
+        if (typeof Notification !== 'undefined' && Notification.prototype && 'showTrigger' in Notification.prototype && typeof TimestampTrigger !== 'undefined') {
+            await self.registration.showNotification('ArixAI Sentinel', {
+                ...opts,
+                showTrigger: new TimestampTrigger(ts)
+            });
+            return;
+        }
+
+        // Best-effort foreground/active-worker fallback (clearly labeled in UI as non-durable if browser closes)
+        if (delay < 2147483647) {
+            const timerId = setTimeout(() => {
+                scheduledTags.delete(tag);
+                self.registration.showNotification('ArixAI Sentinel', opts).catch(() => {});
+            }, delay);
+            scheduledTags.set(tag, timerId);
+        }
+    })());
 });
 
-// If the user clicks the notification, open the ArixAI app back up
 self.addEventListener('notificationclick', (event) => {
     event.notification.close();
     event.waitUntil(
-        clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clientsArr => {
-            if (clientsArr.length) {
-                return clientsArr[0].focus(); // Focus existing tab
-            } else {
-                return clients.openWindow('/'); // Open new tab
-            }
+        clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsArr) => {
+            if (clientsArr.length) return clientsArr[0].focus();
+            return clients.openWindow('/app.html');
         })
     );
 });

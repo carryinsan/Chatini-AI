@@ -53,9 +53,7 @@ const ENV = Object.freeze({
 
 const APP_ORIGINS = new Set([
     'https://arix-ai.vercel.app',
-    '/app.html',
-    '/app123.html',
-    'https://arix-ai.vercel.app',
+    'https://arix.ai',
     'http://localhost:3000',
     'http://localhost:5173',
     'http://127.0.0.1:3000',
@@ -178,10 +176,10 @@ function requireBrowserOrigin(req) {
 }
 
 function getClientIp(req) {
+    const trusted = String(req.headers.get('x-real-ip') || req.headers.get('x-vercel-forwarded-for') || '').split(',')[0].trim();
+    if (trusted) return trusted.slice(0, 80);
     const forwarded = String(req.headers.get('x-forwarded-for') || '').split(',')[0].trim();
-    if (forwarded) return forwarded.slice(0, 80);
-    const real = String(req.headers.get('x-real-ip') || '').trim();
-    return (real || 'unknown').slice(0, 80);
+    return (forwarded || 'unknown').slice(0, 80);
 }
 
 async function sha256Hex(value) {
@@ -711,30 +709,50 @@ async function handleChat(req, uid, body) {
     return reply(req, { success: true, version: VERSION, data: result || {} });
 }
 
-async function supabaseDirectDelete(table, queryFilter) {
-    const url = `${ENV.supabaseUrl}/rest/v1/${table}?${queryFilter}`;
+async function resolveScopedUserIds(uid) {
+    const raw = String(uid || '').trim();
+    if (!raw) return [];
+    const ids = [raw];
     try {
-        await fetch(url, {
-            method: 'DELETE',
-            headers: {
-                apikey: ENV.supabaseKey,
-                Authorization: `Bearer ${ENV.supabaseKey}`,
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-            },
-        });
-    } catch (e) {
-        console.warn(`[ArixAI storage] Direct delete on ${table} failed:`, e);
+        const uuid = await supabaseCompatibleUserId(raw);
+        if (uuid && !ids.includes(uuid)) ids.push(uuid);
+    } catch (_) {}
+    return ids;
+}
+
+async function supabaseScopedDelete(table, uid, extraFilter) {
+    if (!ENV.supabaseUrl || !ENV.supabaseKey || !uid || !extraFilter) return false;
+    const userIds = await resolveScopedUserIds(uid);
+    let anyOk = false;
+    for (const candidateUid of userIds) {
+        const scopedFilter = `user_id=eq.${encodeURIComponent(candidateUid)}&${extraFilter}`;
+        const url = `${ENV.supabaseUrl}/rest/v1/${table}?${scopedFilter}`;
+        try {
+            const res = await fetch(url, {
+                method: 'DELETE',
+                headers: {
+                    apikey: ENV.supabaseKey,
+                    Authorization: `Bearer ${ENV.supabaseKey}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                },
+            });
+            if (res.ok) anyOk = true;
+        } catch (e) {
+            console.warn(`[ArixAI storage] Scoped delete on ${table} failed:`, e?.message || e);
+        }
     }
+    return anyOk;
 }
 
 async function handleDirectDeleteChat(uid, chatId) {
-    if (!chatId) return;
-    await supabaseDirectDelete('messages', `chat_id=eq.${encodeURIComponent(chatId)}`);
-    await supabaseDirectDelete('project_chats', `chat_id=eq.${encodeURIComponent(chatId)}`);
-    await supabaseDirectDelete('pinned_chats', `chat_id=eq.${encodeURIComponent(chatId)}`);
-    await supabaseDirectDelete('pinned', `chat_id=eq.${encodeURIComponent(chatId)}`);
-    await supabaseDirectDelete('chats', `id=eq.${encodeURIComponent(chatId)}`);
+    if (!uid || !chatId) return;
+    // Strict tenant isolation: EVERY direct delete is constrained by authenticated user_id!
+    await supabaseScopedDelete('messages', uid, `chat_id=eq.${encodeURIComponent(chatId)}`);
+    await supabaseScopedDelete('project_chats', uid, `chat_id=eq.${encodeURIComponent(chatId)}`);
+    await supabaseScopedDelete('pinned_chats', uid, `chat_id=eq.${encodeURIComponent(chatId)}`);
+    await supabaseScopedDelete('pinned', uid, `chat_id=eq.${encodeURIComponent(chatId)}`);
+    await supabaseScopedDelete('chats', uid, `id=eq.${encodeURIComponent(chatId)}`);
 
     try {
         await supabaseRpc('arix_storage_sync', {
@@ -745,8 +763,8 @@ async function handleDirectDeleteChat(uid, chatId) {
 }
 
 async function handleDirectDeleteTask(uid, taskId) {
-    if (!taskId) return;
-    await supabaseDirectDelete('tasks', `id=eq.${encodeURIComponent(taskId)}`);
+    if (!uid || !taskId) return;
+    await supabaseScopedDelete('tasks', uid, `id=eq.${encodeURIComponent(taskId)}`);
     try {
         await supabaseRpc('arix_storage_sync', {
             p_user_id: uid,
@@ -758,12 +776,19 @@ async function handleDirectDeleteTask(uid, taskId) {
 async function handleSync(req, uid, body) {
     await enforceLimits(req, 'sync', uid);
     const changes = normalizeSyncChanges(body.changes);
+    // Explicit complete-chat scope: ONLY prune stale messages for chats declared as
+    // complete single-batch replacements (prevents multi-batch chunked sync data loss!)
+    const rawCompleteIds = Array.isArray(body?.completeChatIds)
+        ? body.completeChatIds
+        : (Array.isArray(body?.changes?.completeChatIds) ? body.changes.completeChatIds : []);
+    const completeChatSet = new Set(rawCompleteIds.map(id => String(id || '').trim()).filter(Boolean));
 
     const primary = {
         p_user_id: uid,
         p_changes: changes,
     };
-    
+
+    // Transactional integrity: NEVER simulate success if the principal RPC write fails!
     let result = null;
     try {
         result = await supabaseRpc('arix_storage_sync', primary, {
@@ -773,10 +798,11 @@ async function handleSync(req, uid, body) {
             }],
         });
     } catch (rpcErr) {
-        console.warn('[ArixAI storage] arix_storage_sync RPC warning/fallback:', rpcErr?.message);
+        console.error('[ArixAI storage] Principal arix_storage_sync RPC failed:', rpcErr?.message || rpcErr);
+        return fail(req, 'Cloud synchronization write failed. Local changes were preserved for retry.', 502, 'SYNC_RPC_FAILED');
     }
 
-    // 1. Process deletes directly in Supabase to eliminate foreign-key stalls
+    // 1. Process explicit user-owned deletes (strictly scoped by authenticated user_id)
     if (changes.deletes && changes.deletes.length > 0) {
         for (const del of changes.deletes) {
             if (del.kind === 'chat') {
@@ -784,73 +810,82 @@ async function handleSync(req, uid, body) {
             } else if (del.kind === 'task') {
                 await handleDirectDeleteTask(uid, del.id);
             } else if (del.kind === 'message') {
-                await supabaseDirectDelete('messages', `id=eq.${encodeURIComponent(del.id)}`);
+                await supabaseScopedDelete('messages', uid, `id=eq.${encodeURIComponent(del.id)}`);
             } else if (del.kind === 'project') {
-                await supabaseDirectDelete('project_chats', `project_id=eq.${encodeURIComponent(del.id)}`);
-                await supabaseDirectDelete('projects', `id=eq.${encodeURIComponent(del.id)}`);
+                await supabaseScopedDelete('project_chats', uid, `project_id=eq.${encodeURIComponent(del.id)}`);
+                await supabaseScopedDelete('projects', uid, `id=eq.${encodeURIComponent(del.id)}`);
             }
         }
     }
 
-    // 2. Prune old/stale messages for updated chats so rewritten prompts replace earlier versions
-    if (changes.messages && changes.messages.length > 0) {
+    // 2. Prune stale messages ONLY for chats explicitly marked complete in this single batch
+    //    AND strictly scoped to the authenticated user_id (zero cross-account & zero multi-batch loss!)
+    if (completeChatSet.size > 0 && changes.messages && changes.messages.length > 0) {
         const messagesByChat = new Map();
         for (const m of changes.messages) {
-            if (!m.chatId) continue;
+            if (!m.chatId || !completeChatSet.has(String(m.chatId))) continue;
             if (!messagesByChat.has(m.chatId)) messagesByChat.set(m.chatId, new Set());
             messagesByChat.get(m.chatId).add(m.id);
         }
 
+        const userIds = await resolveScopedUserIds(uid);
         for (const [chatId, activeIds] of messagesByChat.entries()) {
-            try {
-                const checkUrl = `${ENV.supabaseUrl}/rest/v1/messages?chat_id=eq.${encodeURIComponent(chatId)}&select=id`;
-                const res = await fetch(checkUrl, {
-                    headers: {
-                        apikey: ENV.supabaseKey,
-                        Authorization: `Bearer ${ENV.supabaseKey}`,
-                        Accept: 'application/json',
-                    },
-                });
-                if (res.ok) {
-                    const rows = await res.json();
-                    if (Array.isArray(rows)) {
-                        const staleIds = rows.map(r => r.id).filter(id => id && !activeIds.has(id));
-                        for (const staleId of staleIds) {
-                            await supabaseDirectDelete('messages', `chat_id=eq.${encodeURIComponent(chatId)}&id=eq.${encodeURIComponent(staleId)}`);
+            for (const candidateUid of userIds) {
+                try {
+                    const checkUrl = `${ENV.supabaseUrl}/rest/v1/messages?user_id=eq.${encodeURIComponent(candidateUid)}&chat_id=eq.${encodeURIComponent(chatId)}&select=id`;
+                    const res = await fetch(checkUrl, {
+                        headers: {
+                            apikey: ENV.supabaseKey,
+                            Authorization: `Bearer ${ENV.supabaseKey}`,
+                            Accept: 'application/json',
+                        },
+                    });
+                    if (res.ok) {
+                        const rows = await res.json();
+                        if (Array.isArray(rows) && rows.length > 0) {
+                            const staleIds = rows.map(r => r.id).filter(id => id && !activeIds.has(id));
+                            for (const staleId of staleIds) {
+                                await supabaseScopedDelete('messages', candidateUid, `chat_id=eq.${encodeURIComponent(chatId)}&id=eq.${encodeURIComponent(staleId)}`);
+                            }
+                            break;
                         }
                     }
+                } catch (pruneErr) {
+                    console.warn('[ArixAI storage] Scoped message prune warning:', pruneErr?.message || pruneErr);
                 }
-            } catch (pruneErr) {
-                console.warn('[ArixAI storage] Message prune warning:', pruneErr);
             }
         }
     }
 
-    // 3. Directly patch updated tasks so "done" and "status" state persist in Supabase
+    // 3. Patch updated user-owned tasks strictly scoped by user_id
     if (changes.tasks && changes.tasks.length > 0) {
+        const userIds = await resolveScopedUserIds(uid);
         for (const t of changes.tasks) {
-            try {
-                const patchUrl = `${ENV.supabaseUrl}/rest/v1/tasks?id=eq.${encodeURIComponent(t.id)}`;
-                await fetch(patchUrl, {
-                    method: 'PATCH',
-                    headers: {
-                        apikey: ENV.supabaseKey,
-                        Authorization: `Bearer ${ENV.supabaseKey}`,
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({
-                        title: t.title || '',
-                        data: t.data || {},
-                        updated_at: t.updatedAt || new Date().toISOString(),
-                    }),
-                });
-            } catch (tErr) {
-                console.warn('[ArixAI storage] Direct task patch warning:', tErr);
+            for (const candidateUid of userIds) {
+                try {
+                    const patchUrl = `${ENV.supabaseUrl}/rest/v1/tasks?user_id=eq.${encodeURIComponent(candidateUid)}&id=eq.${encodeURIComponent(t.id)}`;
+                    const pRes = await fetch(patchUrl, {
+                        method: 'PATCH',
+                        headers: {
+                            apikey: ENV.supabaseKey,
+                            Authorization: `Bearer ${ENV.supabaseKey}`,
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({
+                            title: t.title || '',
+                            data: t.data || {},
+                            updated_at: t.updatedAt || new Date().toISOString(),
+                        }),
+                    });
+                    if (pRes.ok) break;
+                } catch (tErr) {
+                    console.warn('[ArixAI storage] Scoped task patch warning:', tErr?.message || tErr);
+                }
             }
         }
     }
 
-    return reply(req, { success: true, version: VERSION, result: result || { saved: 1, deleted: 1 } });
+    return reply(req, { success: true, version: VERSION, result: result || { saved: 1 } });
 }
 
 async function handleModeSet(req, uid, body) {

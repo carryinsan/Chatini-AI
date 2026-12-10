@@ -237,6 +237,7 @@ export default async function handler(req) {
   useGlobalMemory,
   contributeToMemory,
   visualPreference,
+  v5Context = null,
 
   // ArixAI Task Execution Engine
   taskMode = false,
@@ -968,6 +969,20 @@ if (taskMode === true) {
             const topTopics = Array.isArray(p.interaction_stats.top_topics) ? p.interaction_stats.top_topics.slice(0, 5) : [];
             if (topTopics.length) profileLines.push(`- Frequent Domains: ${topTopics.join(', ')}`);
           }
+          if (v5Context && typeof v5Context === 'object') {
+            if (v5Context.activeDomain) profileLines.push(`- Active Task Domain: ${v5Context.activeDomain}`);
+            if (v5Context.domainStyle) profileLines.push(`- Domain-Specific Style (${v5Context.activeDomain || 'current'}): ${v5Context.domainStyle}`);
+            if (Array.isArray(v5Context.knowledgeLevels) && v5Context.knowledgeLevels.length) {
+              profileLines.push(`- Subject Knowledge Calibration: ${v5Context.knowledgeLevels.slice(0, 6).join('; ')}`);
+            }
+            if (v5Context.scopeSummary) profileLines.push(`- Active Scoped Context (Personal/Project/Session): ${v5Context.scopeSummary}`);
+            if (Array.isArray(v5Context.graphNodes) && v5Context.graphNodes.length) {
+              profileLines.push(`- Relevant Context Graph Entities: ${v5Context.graphNodes.slice(0, 8).join(' | ')}`);
+            }
+            if (Array.isArray(v5Context.outcomeGuidance) && v5Context.outcomeGuidance.length) {
+              profileLines.push(`- Learned From Past Outcomes (Follow What Worked, Avoid What Failed): ${v5Context.outcomeGuidance.slice(0, 6).join(' | ')}`);
+            }
+          }
 
           memoryString = `
 <ULTRA_PERSONAL_MEMORY>
@@ -992,7 +1007,7 @@ ${profileLines.length ? `<USER_PROFILE_SUMMARY>\n${profileLines.join('\n')}\n</U
   - Layout: \`.ax-stack\`, \`.ax-grid-2\`, \`.ax-grid-3\`, \`.ax-grid-4\`, \`.ax-row\`
   - Surfaces: \`.ax-hero\` (\`.ax-eyebrow\`, \`.ax-title\`, \`.ax-sub\`), \`.ax-card\`, \`.ax-card-soft\`, \`.ax-glass\`, \`.ax-callout\`
   - Data/Controls: \`.ax-kpi\` (\`.ax-kpi-label\`, \`.ax-kpi-val\`, \`.ax-kpi-delta\`), \`.ax-badge\` / \`.ax-badge-ok\` / \`.ax-badge-warn\` / \`.ax-badge-info\`, \`.ax-bar\` > \`.ax-bar-fill\`, \`.ax-step\`, \`.ax-table\`, \`.ax-tabs\` + \`.ax-tab-btn\`, \`.ax-btn\` / \`.ax-btn-primary\`, \`.ax-input\`, \`.ax-range\`
-  - Clean HTML + tiny vanilla \`<script>\` if interactive (Chart.js auto-loads if you call \`new Chart\`). NEVER wrap \`<arix_canvas>\` in markdown code fences.
+  - Clean HTML + tiny vanilla \`<script>\` if interactive (Chart.js auto-loads if you call \`new Chart\`, and KaTeX auto-renders \`$...$\` / \`$$...$$\` math formulas natively inside \`<arix_canvas>\`). NEVER wrap \`<arix_canvas>\` in markdown code fences.
 - **Ultra-Lean JSON Widgets (\`<arix_ui>{...valid JSON...}</arix_ui>\`, no fences)**: Use for fast structured cards (\`kpi_dashboard\`, \`comparison_cards\`, \`callout_grid\`, \`pipeline\`, \`benchmark\`, \`matrix\`, \`simulator\`, \`quiz\`, \`timeline\`, \`checklist\`, \`flashcards\`).
 - Skip visuals when pure prose or direct code is clearly better.`;
 

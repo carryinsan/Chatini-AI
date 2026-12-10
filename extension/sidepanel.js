@@ -298,7 +298,7 @@ function initialize() {
   // Sync config
   chrome.runtime.sendMessage({ type: "GET_CONFIG" }, (res) => {
     if (res && res.ok && res.config) {
-      configApiUrl.value = res.config.apiBaseUrl || "http://localhost:3000";
+      configApiUrl.value = res.config.apiBaseUrl || "https://arix-ai.vercel.app";
     }
   });
 

@@ -6,8 +6,16 @@
 const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
 const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
 
+import { isValidExtensionOrigin, verifyExtensionProof } from '../../lib/arix-shield/gateway-guard.js';
+
 // Strict hostname allowlist for Web App (Modal) Quota System (prevents substring Origin/Referer spoofing)
 const ALLOWED_HOSTNAMES = new Set(['arix-ai.vercel.app', 'arix.ai', 'localhost', '127.0.0.1', '::1']);
+
+function isVerifiedExtensionClient(req) {
+    const rawOrigin = String(req.headers.get('origin') || '').trim();
+    if (!rawOrigin || !isValidExtensionOrigin(rawOrigin)) return false;
+    return verifyExtensionProof(req.headers);
+}
 
 function isVerifiedWebAppOrigin(req) {
     const rawOrigin = String(req.headers.get('origin') || req.headers.get('referer') || '').trim();
@@ -48,7 +56,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         // 1. SPARK BYPASS (Always 100% Free & Unlimited for Everyone)
         if (requestedModel === 'spark') return { authorized: true, isCreator: false };
 
-        const isWebAppOrigin = isVerifiedWebAppOrigin(req);
+        const isWebAppOrigin = isVerifiedWebAppOrigin(req) || isVerifiedExtensionClient(req);
         const today = new Date().toISOString().split('T')[0];
         const multiExec = [];
 
@@ -243,4 +251,34 @@ async function logError(type) {
         ["INCR", "stats:total_errors"],
         ["INCR", `stats:errors:${type}`]
     ]);
+}
+
+export default async function handler(req) {
+    const json = (payload, status = 200) => new Response(JSON.stringify(payload), {
+        status,
+        headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store'
+        }
+    });
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204 });
+    if (req.method === 'GET') {
+        return json({ ok: true, service: 'arix-auth', status: 'active' });
+    }
+    if (req.method !== 'POST') {
+        return json({ ok: false, error: 'Method not allowed.' }, 405);
+    }
+    let body = {};
+    try {
+        body = await req.json();
+    } catch {
+        return json({ ok: false, error: 'Invalid JSON request body.' }, 400);
+    }
+    const model = String(body?.model || 'spark').slice(0, 64);
+    const feature = String(body?.feature || 'none').slice(0, 64);
+    const check = await verifyAndLimit(req, model, feature);
+    if (!check.authorized) {
+        return json({ ok: false, authorized: false, error: check.error || 'Unauthorized' }, check.status || 429);
+    }
+    return json({ ok: true, authorized: true, isCreator: Boolean(check.isCreator) });
 }

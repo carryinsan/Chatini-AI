@@ -137,11 +137,11 @@ function fail(req, status, code, message) {
     return reply(req, { success: false, error: message, code }, status);
 }
 
-function requireConfig() {
+function requireConfig({ requireBrevo = true } = {}) {
     const missing = [];
     if (!ENV.redisUrl) missing.push('UPSTASH_REDIS_REST_URL');
     if (!ENV.redisToken) missing.push('UPSTASH_REDIS_REST_TOKEN');
-    if (!ENV.brevoApiKey) missing.push('BREVO_API_KEY');
+    if (requireBrevo && !ENV.brevoApiKey) missing.push('BREVO_API_KEY');
     if (!ENV.authSecret || ENV.authSecret.length < 32) missing.push('ARIX_AUTH_SECRET');
     if (missing.length) {
         const error = new Error(`Server authentication configuration incomplete: ${missing.join(', ')}`);
@@ -151,7 +151,9 @@ function requireConfig() {
 }
 
 function allowedOrigin(req) {
-    return true; // Bypassed to prevent strict Origin errors during testing
+    const origin = String(req.headers.get('origin') || '').trim();
+    if (!origin) return true;
+    return isTrustedOtpOrigin(origin, req.url);
 }
 
 function requireBrowserOrigin(req) {
@@ -621,6 +623,7 @@ async function sendBrevoOtp({ email, arixName, otp, purpose }) {
         tags: ['arixai-otp', purpose],
     };
 
+    requireConfig({ requireBrevo: true });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 9000);
 
@@ -1074,7 +1077,7 @@ async function logout(req) {
 }
 
 export async function authenticateArixSession(req) {
-    requireConfig();
+    requireConfig({ requireBrevo: false });
     requireBrowserOrigin(req);
     const current = await readSession(req);
     if (!current) return { authenticated: false, user: null, session: null };
@@ -1088,7 +1091,7 @@ export async function authenticateArixSession(req) {
 
 export default async function handler(req) {
     try {
-        requireConfig();
+        requireConfig({ requireBrevo: false });
 
         if (req.method === 'OPTIONS') {
             if (!allowedOrigin(req)) return new Response(null, { status: 403, headers: responseHeaders(req) });

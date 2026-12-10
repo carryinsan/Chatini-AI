@@ -387,6 +387,15 @@ JSON SCHEMA:
             pinned_memories: pinnedMemories,
             interaction_stats: (existingProfile?.interaction_stats && typeof existingProfile.interaction_stats === 'object')
                 ? existingProfile.interaction_stats
+                : undefined,
+            v5_intelligence: (existingProfile?.v5_intelligence && typeof existingProfile.v5_intelligence === 'object')
+                ? existingProfile.v5_intelligence
+                : undefined,
+            v5_context_graph: (existingProfile?.v5_context_graph && typeof existingProfile.v5_context_graph === 'object')
+                ? existingProfile.v5_context_graph
+                : undefined,
+            v5_outcomes: Array.isArray(existingProfile?.v5_outcomes)
+                ? existingProfile.v5_outcomes.slice(0, 60)
                 : undefined
         };
 

@@ -1051,6 +1051,7 @@ main > header {
 }
 </style>
 
+    <script type="module" src="./lib/arix-v5-engine.js"></script>
 </head>
 <body class="bg-gray-50 text-gray-800 font-sans h-[100dvh] w-full flex flex-col overflow-hidden selection:bg-theme-200 relative">
 
@@ -1203,6 +1204,7 @@ main > header {
                     <div class="flex items-center justify-between"><span>Save Workspace Data</span><span id="arix-settings-save-state" class="font-semibold text-gray-700">Enabled</span></div>
                     <div class="flex items-center justify-between"><span>Adaptive Live UI Status</span><span id="arix-settings-visual-state" class="font-bold text-theme-600">On (Adaptive)</span></div>
                 </div>
+                <div id="arix-v5-settings-slot"></div>
             </div>
         </div>
     </div>
@@ -1713,6 +1715,7 @@ main > header {
             <div id="adv-int-content" class="hidden space-y-0.5 pl-2 border-l-2 border-gray-100 ml-3 py-1">
                 <button onclick="if(window.innerWidth < 1024) toggleSidebar(); openPulseModal();" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-cyan-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-lightning text-sm text-cyan-500 group-hover:scale-110 transition-transform"></i> Your Tasks</button>
                 <a href="./nexus.html" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-slate-100 text-gray-700 py-2 rounded-xl text-xs font-bold transition-colors group"><i class="ph-bold ph-orbit text-sm text-slate-900 group-hover:scale-110 transition-transform"></i> ARIXAI NEXUS</a>
+                <button onclick="window.ArixV5Bridge && window.ArixV5Bridge.openGraph('graph')" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-sky-50 text-sky-700 py-2 rounded-xl text-xs font-bold transition-colors group"><i class="ph-bold ph-circles-three-plus text-sm text-sky-600 group-hover:scale-110 transition-transform"></i> Context Graph</button>
                 <a href="./arixchat.html" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-emerald-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-chats-circle text-sm text-emerald-600 group-hover:scale-110 transition-transform"></i> ArixChat</a>
                 <button onclick="openExtModal()" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-purple-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-brain text-sm text-purple-500 group-hover:scale-110 transition-transform"></i> Manage Extensions</button>
                 <button onclick="generateBrainMap()" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-blue-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-graph text-sm text-blue-500 group-hover:scale-110 transition-transform"></i> Constellation Map</button>
@@ -1877,6 +1880,10 @@ main > header {
                 </div>
                 <div id="pulse-today-list" class="space-y-2.5 max-h-48 overflow-y-auto custom-scrollbar pr-2"></div>
             </div>
+
+            <!-- Arix v5 Continuity Briefing & Adaptive Quick-Dock (shown on fresh/empty session) -->
+            <div id="arix-v5-continuity-slot"></div>
+            <div id="arix-v5-dock-slot"></div>
 
             <!-- Chat Message Container -->
             <div id="message-container" class="space-y-6 sm:space-y-8 w-full"></div>
@@ -2876,35 +2883,59 @@ let activeSentinelTasks = safeLocalJSON('Arix_sentinel_tasks', []);
 
 function renderSentinelTasks() {
     const list = document.getElementById('sentinel-task-list');
+    if (!list) return;
     const now = Date.now();
     
-    // Auto-clean expired tasks that are more than 1 day old
-    activeSentinelTasks = activeSentinelTasks.filter(t => (now - t.timestamp) < 86400000);
+    activeSentinelTasks = (Array.isArray(activeSentinelTasks) ? activeSentinelTasks : [])
+        .filter(t => t && typeof t.id === 'string' && Number.isFinite(Number(t.timestamp)) && (now - Number(t.timestamp)) < 86400000);
     localStorage.setItem('Arix_sentinel_tasks', JSON.stringify(activeSentinelTasks));
     
+    list.textContent = '';
     if (activeSentinelTasks.length === 0) {
-        list.innerHTML = '<div class="text-center text-gray-500 text-xs font-medium py-10">No active tasks.</div>';
+        const empty = document.createElement('div');
+        empty.className = 'text-center text-gray-500 text-xs font-medium py-10';
+        empty.textContent = 'No active tasks.';
+        list.appendChild(empty);
         return;
     }
     
-    // Sort by soonest first
-    activeSentinelTasks.sort((a, b) => a.timestamp - b.timestamp);
-    list.innerHTML = activeSentinelTasks.map(t => {
-        const isPast = t.timestamp < now;
-        const timeStr = new Date(t.timestamp).toLocaleString([], {month:'short', day:'numeric', hour: '2-digit', minute:'2-digit'});
-        const statusColor = isPast ? 'text-gray-400' : 'text-emerald-600';
-        const icon = isPast ? 'ph-check-circle' : 'ph-clock-countdown animate-pulse';
-        const bgClass = isPast ? 'bg-gray-50' : 'bg-white';
-        
-        return `
-        <div class="p-3 ${bgClass} border border-gray-100 rounded-lg flex justify-between items-center group shadow-sm">
-            <div class="flex flex-col overflow-hidden pr-2">
-                <span class="text-xs text-gray-800 truncate font-semibold">${t.task}</span>
-                <span class="text-[10px] ${statusColor} font-medium mt-0.5 flex items-center gap-1"><i class="ph-fill ${icon}"></i> ${timeStr}</span>
-            </div>
-            <button onclick="deleteSentinelTask('${t.id}')" class="text-gray-400 hover:text-red-500 p-1.5 rounded-md transition-colors hover:bg-red-50 opacity-0 group-hover:opacity-100"><i class="ph-bold ph-trash"></i></button>
-        </div>`;
-    }).join('');
+    activeSentinelTasks.sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
+    for (const t of activeSentinelTasks) {
+        const ts = Number(t.timestamp);
+        const isPast = ts < now;
+        const timeStr = new Date(ts).toLocaleString([], {month:'short', day:'numeric', hour: '2-digit', minute:'2-digit'});
+        const row = document.createElement('div');
+        row.className = `p-3 ${isPast ? 'bg-gray-50' : 'bg-white'} border border-gray-100 rounded-lg flex justify-between items-center group shadow-sm`;
+
+        const col = document.createElement('div');
+        col.className = 'flex flex-col overflow-hidden pr-2';
+
+        const taskSpan = document.createElement('span');
+        taskSpan.className = 'text-xs text-gray-800 truncate font-semibold';
+        taskSpan.textContent = String(t.task || 'Untitled reminder');
+
+        const metaSpan = document.createElement('span');
+        metaSpan.className = `text-[10px] ${isPast ? 'text-gray-400' : 'text-emerald-600'} font-medium mt-0.5 flex items-center gap-1`;
+        const iconEl = document.createElement('i');
+        iconEl.className = `ph-fill ${isPast ? 'ph-check-circle' : 'ph-clock-countdown animate-pulse'}`;
+        metaSpan.appendChild(iconEl);
+        metaSpan.appendChild(document.createTextNode(' ' + timeStr));
+
+        col.appendChild(taskSpan);
+        col.appendChild(metaSpan);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'text-gray-400 hover:text-red-500 p-1.5 rounded-md transition-colors hover:bg-red-50 opacity-0 group-hover:opacity-100';
+        const trash = document.createElement('i');
+        trash.className = 'ph-bold ph-trash';
+        delBtn.appendChild(trash);
+        delBtn.addEventListener('click', () => deleteSentinelTask(String(t.id)));
+
+        row.appendChild(col);
+        row.appendChild(delBtn);
+        list.appendChild(row);
+    }
 }
 
 function deleteSentinelTask(id) {
@@ -2920,7 +2951,7 @@ function openSentinelModal() {
                 document.getElementById('sentinel-modal').classList.remove('hidden');
                 renderSentinelTasks();
             } else {
-                alert("OS Notifications are strictly required for 24x7 background alerts.");
+                alert("Browser notification permission is required for Sentinel reminders while the browser or active service worker is running.");
             }
         });
     } else {
@@ -2955,27 +2986,31 @@ async function deploySentinel() {
         });
         const data = await res.json();
         
-        if (data.success && data.timestamp) {
-            // 1. Send to OS Service Worker
-            if (navigator.serviceWorker.controller) {
+        if (data.success && Number.isFinite(Number(data.timestamp))) {
+            const taskId = 'tsk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+            const safeTaskText = String(data.task || prompt).slice(0, 300);
+            const triggerTs = Number(data.timestamp);
+
+            if (navigator.serviceWorker && navigator.serviceWorker.controller) {
                 navigator.serviceWorker.controller.postMessage({
                     action: 'SCHEDULE_TASK',
-                    task: data.task,
-                    timestamp: data.timestamp
+                    id: taskId,
+                    task: safeTaskText,
+                    timestamp: triggerTs
                 });
+            } else {
+                const delay = triggerTs - Date.now();
+                if (delay > 0 && delay < 2147483647) {
+                    setTimeout(() => {
+                        new Notification("ArixAI Sentinel", { body: safeTaskText, tag: taskId, icon: '/favicon.png?v=2' });
+                    }, delay);
+                }
             }
-            
-            // 2. Local Tab Fail-safe Backup
-            const delay = data.timestamp - Date.now();
-            if (delay > 0 && delay < 2147483647) { 
-                setTimeout(() => { new Notification("ArixAI Sentinel", { body: data.task }); }, delay);
-            }
-            
-            // 3. Save to UI History
+
             activeSentinelTasks.push({
-                id: 'tsk_' + Math.random().toString(36).substr(2,9),
-                task: data.task,
-                timestamp: data.timestamp
+                id: taskId,
+                task: safeTaskText,
+                timestamp: triggerTs
             });
             localStorage.setItem('Arix_sentinel_tasks', JSON.stringify(activeSentinelTasks));
             document.getElementById('sentinel-prompt').value = "";
@@ -5374,7 +5409,7 @@ ${marked.parse(unclosedContent.trim())}
         return null;
     };
 
-    // Hyper-Advanced Live Custom UI Healer & Sandboxed Runtime Shield (v4.0)
+    // Hyper-Advanced Interactive Visual Healer & Sandboxed Runtime Shield (v4.0)
     // Solves AI HTML/CSS/JS/SVG errors deterministically client-side (ZERO extra API calls!)
     if (!window.ArixLiveStudio) {
         window.ArixLiveStudio = (function() {
@@ -5572,6 +5607,9 @@ ${marked.parse(unclosedContent.trim())}
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js">${'<' + '/script>'}
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js">${'<' + '/script>'}
 ${autoDeps}${extraHead}
 <style>
   *, *::before, *::after { box-sizing: border-box; }
@@ -5674,12 +5712,37 @@ ${'<' + 'script>'}
       window.parent.postMessage({ type: 'ARIX_LIVE_HEIGHT', uid: window.__arixUid, height: Math.min(Math.max(h + 8, 160), 940), empty: empty }, '*');
     } catch(_) {}
   }
+  function __arixRenderMath() {
+    try {
+      if (typeof window.renderMathInElement !== 'function') return;
+      var root = document.getElementById('arix-canvas-root') || document.body;
+      window.renderMathInElement(root, {
+        delimiters: [
+          { left: '$$', right: '$$', display: true },
+          { left: '\\[', right: '\\]', display: true },
+          { left: '$', right: '$', display: false },
+          { left: '\\(', right: '\\)', display: false }
+        ],
+        throwOnError: false,
+        ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+      });
+    } catch (_) {}
+  }
   window.addEventListener('load', function() {
+    __arixRenderMath();
     __arixSendHeight();
-    setTimeout(__arixSendHeight, 140);
-    setTimeout(__arixSendHeight, 550);
+    setTimeout(function() { __arixRenderMath(); __arixSendHeight(); }, 160);
+    setTimeout(function() { __arixRenderMath(); __arixSendHeight(); }, 550);
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(__arixSendHeight).observe(document.body);
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      var mathTimer = null;
+      var root = document.getElementById('arix-canvas-root') || document.body;
+      new MutationObserver(function() {
+        if (mathTimer) clearTimeout(mathTimer);
+        mathTimer = setTimeout(function() { __arixRenderMath(); __arixSendHeight(); }, 120);
+      }).observe(root, { childList: true, subtree: true, characterData: true });
     }
   });
 ${'<' + '/script>'}
@@ -5757,7 +5820,7 @@ ${'<' + '/script>'}
                 return `<div id="arix-live-shell-${uid}" class="arix-live-studio not-prose">
                     <div class="arix-live-topbar">
                         <div class="flex items-center gap-2.5 min-w-0">
-                            <span class="arix-live-badge"><span class="arix-live-dot"></span> Live Custom UI</span>
+                            <span class="arix-live-dot"></span>
                             <span class="text-xs font-extrabold text-slate-800 truncate">${safeTitle}</span>
                         </div>
                         <div class="flex items-center gap-1 shrink-0">
@@ -6304,7 +6367,7 @@ ${'<' + '/script>'}
                                 <i class="ph-bold ${hasClosed ? 'ph-check-circle' : 'ph-sparkle animate-spin'} text-base"></i>
                             </div>
                             <div>
-                                <div class="text-xs font-extrabold text-slate-900">${hasClosed ? 'Live Custom UI Ready' : 'Crafting Live Custom UI'}: ${safeEscHtml(title)}</div>
+                                <div class="text-xs font-extrabold text-slate-900">${hasClosed ? 'Interactive View Ready' : 'Preparing Interactive View'}: ${safeEscHtml(title)}</div>
                                 <div class="text-[11px] text-slate-500 mt-0.5">${statusText}</div>
                             </div>
                         </div>
@@ -6559,16 +6622,21 @@ async function handleSend() {
     triggerPulseDetection(text);
     msgCountForMemory++;
     
-    // 4. Global Memory Save Hook + Instant Visual & Personal Adaptation
-    if (window.ArixVisualPrefs && typeof window.ArixVisualPrefs.detectFromText === 'function') {
-        window.ArixVisualPrefs.detectFromText(text);
-    }
-    if (window.ArixMemoryVault && typeof window.ArixMemoryVault.captureInstantCues === 'function') {
-        window.ArixMemoryVault.captureInstantCues(text);
-    }
+    // 4. Global Memory Save Hook + Authoritative Consent Gate
     const shouldSaveToMemory = document.getElementById('toggle-save-memory') ? document.getElementById('toggle-save-memory').checked : true;
-    if (shouldSaveToMemory && (msgCountForMemory === 2 || msgCountForMemory % 3 === 0)) {
-        updateMemoryAsync();
+    const isExplicitPinRequest = /^\s*(?:remember\s+that|save\s+to\s+memory|pin\s+this|always\s+remember)\b/i.test(text);
+    if (shouldSaveToMemory) {
+        if (window.ArixVisualPrefs && typeof window.ArixVisualPrefs.detectFromText === 'function') {
+            window.ArixVisualPrefs.detectFromText(text);
+        }
+        if (window.ArixMemoryVault && typeof window.ArixMemoryVault.captureInstantCues === 'function') {
+            window.ArixMemoryVault.captureInstantCues(text);
+        }
+        if (msgCountForMemory === 2 || msgCountForMemory % 3 === 0) {
+            updateMemoryAsync();
+        }
+    } else if (isExplicitPinRequest && window.ArixMemoryVault && typeof window.ArixMemoryVault.captureInstantCues === 'function') {
+        window.ArixMemoryVault.captureInstantCues(text);
     }
     
 
@@ -7714,6 +7782,17 @@ if (
         }
         // ==========================================
 
+        const v5PromptContext = (window.ArixV5Core && typeof window.ArixV5Core.buildPromptContext === 'function')
+            ? window.ArixV5Core.buildPromptContext(userProfile, text, {
+                activeProjectName: (typeof activeProjectId !== 'undefined' && activeProjectId && Array.isArray(projects))
+                    ? (projects.find(pr => String(pr.id) === String(activeProjectId))?.name || '')
+                    : ''
+              })
+            : null;
+        if (window.ArixV5Bridge && typeof window.ArixV5Bridge.hideWelcomeWidgets === 'function') {
+            window.ArixV5Bridge.hideWelcomeWidgets();
+        }
+
         const response = await fetch('/api/chat1', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -7725,11 +7804,26 @@ if (
                 userProfile: userProfile,
                 useGlobalMemory: shouldReadMemory,
                 contributeToMemory: shouldSaveToMemory,
-                visualPreference: (window.ArixVisualPrefs ? window.ArixVisualPrefs.get() : (userProfile?.visual_preference || 'auto'))
+                visualPreference: (window.ArixVisualPrefs ? window.ArixVisualPrefs.get() : (userProfile?.visual_preference || 'auto')),
+                v5Context: v5PromptContext
             })
         });
         
         els.indicator.classList.add('hidden');
+        if (!response.ok || !response.body) {
+            let errText = `Server error (${response.status}). Please try again.`;
+            try {
+                const errJson = await response.json();
+                if (errJson?.error) errText = String(errJson.error);
+            } catch (_) {}
+            const safeErr = errText.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
+            const errHtml = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> ${safeErr}</span>`;
+            const errObj = appendMessage('assistant', errHtml, activeModelId, null, []);
+            messages.push({ role: 'assistant', content: errHtml, id: errObj.id, modelId: activeModelId });
+            saveCurrentChat();
+            sendTelemetry(currentAction, activeModelId, 'error', errText);
+            return;
+        }
         const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
         const contentContainer = assistantMsgObj.container;
         contentContainer.classList.add('typing-cursor');
@@ -7782,7 +7876,8 @@ if (
                             try {
                                 const data = JSON.parse(dataStr);
                                 if (data.ui_error) { 
-                                    fullResponse = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> ${data.ui_error}</span>`; 
+                                    const safeUiErr = String(data.ui_error).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
+                                    fullResponse = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> ${safeUiErr}</span>`; 
                                     contentContainer.innerHTML = fullResponse;
                                     uiErrFlag = true; 
                                     sendTelemetry(currentAction, activeModelId, 'error', data.ui_error); 
@@ -7796,8 +7891,8 @@ if (
                                 }
 
                                 let textChunk = ""; 
-                                if (data.choices && data.choices[0].delta.content) textChunk = data.choices[0].delta.content; 
-                                else if (data.candidates && data.candidates[0].content.parts[0].text) textChunk = data.candidates[0].content.parts[0].text;
+                                if (data.choices?.[0]?.delta?.content) textChunk = data.choices[0].delta.content; 
+                                else if (data.candidates?.[0]?.content?.parts?.[0]?.text) textChunk = data.candidates[0].content.parts[0].text;
                                 
                                 fullResponse += textChunk;
                                 scheduleStreamRender();
@@ -7825,6 +7920,13 @@ if (
         
         contentContainer.classList.remove('typing-cursor');
         contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
+        if (window.ArixV5Bridge && typeof window.ArixV5Bridge.attachMessageBar === 'function') {
+            window.ArixV5Bridge.attachMessageBar(contentContainer, {
+                ...(v5PromptContext || {}),
+                query: text,
+                messageId: assistantMsgObj.id
+            });
+        }
         messages.push({ role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: activeModelId });
         saveCurrentChat();
         
@@ -11975,9 +12077,31 @@ window.downloadWorkspaceZip = async function() {
     async function sendSync(changes) {
         if (!cloudEnabled()) return { skipped: true };
         const source = { ...emptyChanges(), ...(changes || {}) };
+        const totalMsgCountsByChat = new Map();
+        for (const m of (Array.isArray(source.messages) ? source.messages : [])) {
+            const cid = String(m?.chatId || m?.chat_id || '');
+            if (cid) totalMsgCountsByChat.set(cid, (totalMsgCountsByChat.get(cid) || 0) + 1);
+        }
         const chunks = chunkSyncChanges(source);
         if (!chunks.length && source.storageMode) chunks.push({ ...emptyChanges(), storageMode: source.storageMode });
-        for (const chunk of chunks) await apiJson('/api/storage', { action: 'sync', changes: chunk }, 45_000);
+        for (const chunk of chunks) {
+            const chunkCounts = new Map();
+            for (const m of (Array.isArray(chunk.messages) ? chunk.messages : [])) {
+                const cid = String(m?.chatId || m?.chat_id || '');
+                if (cid) chunkCounts.set(cid, (chunkCounts.get(cid) || 0) + 1);
+            }
+            const completeChatIds = [];
+            for (const [cid, count] of chunkCounts.entries()) {
+                if (count > 0 && count === totalMsgCountsByChat.get(cid)) {
+                    completeChatIds.push(cid);
+                }
+            }
+            const payload = { ...chunk, completeChatIds };
+            const res = await apiJson('/api/storage', { action: 'sync', changes: payload }, 45_000);
+            if (!res || res.success === false) {
+                throw new Error(res?.error || 'Cloud sync chunk failed');
+            }
+        }
         return { synced: chunks.reduce((n, c) => n + opCount(c), 0) };
     }
 
@@ -12584,22 +12708,37 @@ window.downloadWorkspaceZip = async function() {
         updateSettingsUi();
         if (typeof window.saveMemorySettings !== 'function') window.saveMemorySettings = syncMemorySettings;
 
-        // Never open storage/auth UI automatically on app entry. If the user previously
-        // selected Cloud Sync, silently restore it when the existing session is valid.
-        const wantedCloud = localStorage.getItem(MODE_KEY) === 'cloud';
-        if (wantedCloud) {
+        // Expose cloud sync scheduler for Memory Vault, Context Graph, and Outcome Learning
+        window.__arixScheduleCloudSync = (delay = 350) => {
+            if (cloudEnabled()) scheduleFullSync(delay);
+        };
+
+        // Silently restore cloud chats whenever the user has an active logged-in session cookie,
+        // unless they explicitly chose local-only device mode. Never permanently downgrade MODE_KEY
+        // on transient network errors.
+        const storedMode = localStorage.getItem(MODE_KEY);
+        const explicitDevice = localStorage.getItem('Arix_storage_explicit_device') === '1';
+        if (storedMode === 'cloud' || !explicitDevice) {
             try {
                 await loadCloudBootstrap({ migrateLocal: false });
                 bridge.authenticated = true;
+                setModeLocal('cloud');
                 updateStorageBadge();
                 updateSettingsUi();
+                if (window.ArixV5Bridge && typeof window.ArixV5Bridge.refreshWelcomeWidgets === 'function') {
+                    window.ArixV5Bridge.refreshWelcomeWidgets();
+                }
                 return;
             } catch (error) {
                 bridge.authenticated = false;
-                setModeLocal('device');
+                const status = Number(error?.status || 0);
+                if (status === 401 || status === 403) {
+                    if (storedMode === 'cloud') setModeLocal('device');
+                } else {
+                    console.warn('[ArixAI] transient cloud bootstrap issue; keeping cloud preference:', error);
+                }
                 updateStorageBadge();
                 updateSettingsUi();
-                console.warn('[ArixAI] cloud bootstrap unavailable; staying on local storage:', error);
             }
         }
 
@@ -13068,6 +13207,9 @@ window.downloadWorkspaceZip = async function() {
     function persistProfile() {
         try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch (_) {}
         updateSummaryBadge();
+        if (typeof window.__arixScheduleCloudSync === 'function') {
+            window.__arixScheduleCloudSync(350);
+        }
     }
 
     function updateSummaryBadge() {
@@ -13276,5 +13418,151 @@ window.downloadWorkspaceZip = async function() {
 })();
 </script>
 
+
+<script>
+(function initArixV5Bridge() {
+    function getProfileSafe() {
+        if (typeof userProfile !== 'object' || !userProfile) userProfile = {};
+        return window.ArixV5Core ? window.ArixV5Core.ensureV5State(userProfile) : userProfile;
+    }
+    function saveProfileSafe(updated) {
+        if (updated && typeof updated === 'object') {
+            Object.assign(userProfile, updated);
+        }
+        try { localStorage.setItem('Arix_user_profile', JSON.stringify(userProfile || {})); } catch (_) {}
+        if (window.ArixMemoryVault && typeof window.ArixMemoryVault.refreshBadge === 'function') {
+            window.ArixMemoryVault.refreshBadge();
+        }
+        if (typeof window.__arixScheduleCloudSync === 'function') {
+            window.__arixScheduleCloudSync(350);
+        }
+    }
+    function isSaveDataOn() {
+        const el = document.getElementById('toggle-save-memory');
+        return el ? !!el.checked : true;
+    }
+
+    function refreshWelcomeWidgets() {
+        if (!window.ArixV5UI || !window.ArixV5Core) return;
+        const hasMessages = (typeof messages !== 'undefined' && Array.isArray(messages) && messages.length > 0);
+        const contSlot = document.getElementById('arix-v5-continuity-slot');
+        const dockSlot = document.getElementById('arix-v5-dock-slot');
+        if (!contSlot || !dockSlot) return;
+        if (hasMessages) {
+            contSlot.textContent = '';
+            dockSlot.textContent = '';
+            return;
+        }
+        window.ArixV5UI.renderContinuityCard(
+            contSlot,
+            getProfileSafe,
+            () => ({
+                chats: (typeof chats !== 'undefined' && Array.isArray(chats)) ? chats : [],
+                projects: (typeof projects !== 'undefined' && Array.isArray(projects)) ? projects : [],
+                tasks: (typeof activeSentinelTasks !== 'undefined' && Array.isArray(activeSentinelTasks)) ? activeSentinelTasks : []
+            }),
+            {
+                onResumeChat: (chatId) => { if (typeof loadChat === 'function') loadChat(chatId); },
+                onOpenGraph: () => openGraph('graph')
+            }
+        );
+        window.ArixV5UI.renderAdaptiveDock(
+            dockSlot,
+            getProfileSafe,
+            (tool) => {
+                const p = getProfileSafe();
+                window.ArixV5Core.trackToolUsage(p, tool.id, isSaveDataOn());
+                if (isSaveDataOn()) saveProfileSafe(p);
+                const input = document.getElementById('user-input') || (window.els && window.els.input);
+                if (input && tool.prompt) {
+                    input.value = tool.prompt;
+                    input.focus();
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            },
+            () => openGraph('graph')
+        );
+    }
+
+    function hideWelcomeWidgets() {
+        const contSlot = document.getElementById('arix-v5-continuity-slot');
+        const dockSlot = document.getElementById('arix-v5-dock-slot');
+        if (contSlot) contSlot.textContent = '';
+        if (dockSlot) dockSlot.textContent = '';
+    }
+
+    function openGraph(tab = 'graph') {
+        if (!window.ArixV5UI) return;
+        window.ArixV5UI.openContextGraphModal(getProfileSafe, (p) => {
+            saveProfileSafe(p);
+            refreshWelcomeWidgets();
+        }, tab);
+    }
+
+    function attachMessageBar(containerEl, meta) {
+        if (!window.ArixV5UI || !containerEl) return;
+        window.ArixV5UI.attachMessageV5Bar(containerEl, meta, getProfileSafe, saveProfileSafe, {
+            onOpenGraph: (tab) => openGraph(tab || 'intelligence'),
+            onRetryApproach: (origQuery, status) => {
+                const input = document.getElementById('user-input') || (window.els && window.els.input);
+                if (!input || !origQuery) return;
+                input.value = `Try a different approach for this (previous attempt was marked "${status.replace('_', ' ')}"): ${origQuery}`;
+                input.focus();
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                if (typeof showToast === 'function') showToast('Feedback saved — press Send to try a new approach');
+            }
+        });
+    }
+
+    function mountSettings() {
+        if (!window.ArixV5UI) return;
+        const slot = document.getElementById('arix-v5-settings-slot');
+        if (slot) {
+            window.ArixV5UI.mountSettingsControls(slot, getProfileSafe, saveProfileSafe, refreshWelcomeWidgets, openGraph);
+        }
+    }
+
+    window.ArixV5Bridge = {
+        refreshWelcomeWidgets,
+        hideWelcomeWidgets,
+        openGraph,
+        attachMessageBar,
+        mountSettings
+    };
+
+    function bootWhenReady(attempts = 0) {
+        if (window.ArixV5Core && window.ArixV5UI) {
+            mountSettings();
+            refreshWelcomeWidgets();
+            if (typeof window.createNewChat === 'function' && !window.createNewChat.__arixV5Wrapped) {
+                const origCreate = window.createNewChat;
+                window.createNewChat = function(...args) {
+                    const r = origCreate.apply(this, args);
+                    setTimeout(refreshWelcomeWidgets, 40);
+                    return r;
+                };
+                window.createNewChat.__arixV5Wrapped = true;
+            }
+            if (typeof window.loadChat === 'function' && !window.loadChat.__arixV5Wrapped) {
+                const origLoad = window.loadChat;
+                window.loadChat = async function(...args) {
+                    const r = await origLoad.apply(this, args);
+                    setTimeout(refreshWelcomeWidgets, 40);
+                    return r;
+                };
+                window.loadChat.__arixV5Wrapped = true;
+            }
+            return;
+        }
+        if (attempts < 40) setTimeout(() => bootWhenReady(attempts + 1), 100);
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => bootWhenReady(0));
+    } else {
+        bootWhenReady(0);
+    }
+})();
+</script>
 </body>
 </html>
