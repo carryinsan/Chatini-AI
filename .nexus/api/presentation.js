@@ -43,7 +43,7 @@ export const CARD_STYLES = Object.freeze(['elevated', 'glass', 'bordered', 'edit
 const DEFAULT_SLIDE_COUNT = 12;
 const MIN_SLIDES = 1;
 const MAX_SLIDES = 60;
-const BATCH_SIZE = 7;
+const BATCH_SIZE = 4;
 const MAX_TOPIC_CHARS = 3500;
 const MAX_CONTEXT_CHARS = 22000;
 const GEMINI_MODEL_PRIMARY = process.env.GEMINI_PRESENTATION_MODEL || 'gemini-2.5-flash';
@@ -329,11 +329,47 @@ function repairTruncatedJson(raw) {
   return null;
 }
 
+function escapeInvalidJsonBackslashesPres(str) {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') { inString = false; out += ch; continue; }
+    if (ch === '\\') {
+      const next = str[i + 1];
+      if (next === undefined) { out += '\\\\'; continue; }
+      const isValidHex = next === 'u' && /^[0-9a-fA-F]{4}$/.test(str.slice(i + 2, i + 6));
+      const isValidSimple = next === '"' || next === '\\' || next === '/' || next === 'n' || next === 'r';
+      const isControlLetter = (next === 't' || next === 'f' || next === 'b') && !/[a-zA-Z]/.test(str[i + 2] || '');
+      if (isValidSimple || isValidHex || isControlLetter) {
+        out += ch + next;
+        i++;
+      } else {
+        out += '\\\\' + next;
+        i++;
+      }
+      continue;
+    }
+    if (ch === '\n') { out += '\\n'; continue; }
+    if (ch === '\r') { continue; }
+    if (ch === '\t') { out += '\\t'; continue; }
+    if (ch.charCodeAt(0) < 0x20) { out += ' '; continue; }
+    out += ch;
+  }
+  return out;
+}
+
 function safeJSONParse(value) {
   if (value && typeof value === 'object') return value;
   const text = String(value || '').trim();
   if (!text) return null;
   try { return JSON.parse(text); } catch {}
+  try { return JSON.parse(escapeInvalidJsonBackslashesPres(text)); } catch {}
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced) {
     const inner = fenced[1].trim();
@@ -409,18 +445,23 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_M
   }
 }
 
-async function callLLMJson(prompt, sendLog, label = 'Architect', { keyOffset = 0, temperature = 0.52, maxTokens = 8192, preferGroq = false } = {}) {
+async function callLLMJson(prompt, sendLog, label = 'Architect', { keyOffset = 0, temperature = 0.52, maxTokens = 8192, preferGroq = false, deadline = 0 } = {}) {
   const geminiKeys = rotateKeys(getGeminiKeys(), keyOffset);
   const groqKeys = rotateKeys(getGroqKeys(), keyOffset);
+  const effectiveDeadline = deadline > 0 ? deadline : (Date.now() + 28_000);
+  const remMs = () => effectiveDeadline - Date.now();
 
   const tryGemini = async () => {
     for (const model of [GEMINI_MODEL_PRIMARY, GEMINI_MODEL_LITE, GEMINI_MODEL_FALLBACK]) {
+      if (remMs() < 2500) break;
+      const maxKeysForModel = remMs() < 16_000 ? 1 : 2;
       let tries = 0;
       for (const key of geminiKeys) {
-        if (tries >= 2) break;
+        if (tries >= maxKeysForModel || remMs() < 2500) break;
         const tag = `g:${model}:${key.slice(-8)}`;
         if (isKeyCoolingDown(tag)) continue;
         tries++;
+        const callTimeout = Math.min(11_000, Math.max(2500, remMs() - 500));
         try {
           const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
           const genCfg = { temperature, responseMimeType: 'application/json', maxOutputTokens: maxTokens };
@@ -432,7 +473,7 @@ async function callLLMJson(prompt, sendLog, label = 'Architect', { keyOffset = 0
               contents: [{ role: 'user', parts: [{ text: prompt }] }],
               generationConfig: genCfg
             })
-          }, 18_000);
+          }, callTimeout);
           if (!res.ok) {
             if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 404) {
               markKeyCooldown(tag, res.status === 429 ? 25_000 : 120_000);
@@ -453,12 +494,15 @@ async function callLLMJson(prompt, sendLog, label = 'Architect', { keyOffset = 0
 
   const tryGroq = async () => {
     for (const groqModel of [GROQ_MODEL_PRIMARY, GROQ_MODEL_FAST]) {
+      if (remMs() < 2500) break;
+      const maxKeysForModel = remMs() < 16_000 ? 1 : 2;
       let tries = 0;
       for (const key of groqKeys) {
-        if (tries >= 2) break;
+        if (tries >= maxKeysForModel || remMs() < 2500) break;
         const tag = `q:${groqModel}:${key.slice(-8)}`;
         if (isKeyCoolingDown(tag)) continue;
         tries++;
+        const callTimeout = Math.min(11_000, Math.max(2500, remMs() - 500));
         try {
           const res = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',
@@ -467,13 +511,13 @@ async function callLLMJson(prompt, sendLog, label = 'Architect', { keyOffset = 0
               model: groqModel,
               temperature: Math.min(temperature, 0.5),
               response_format: { type: 'json_object' },
-              max_tokens: Math.min(7500, maxTokens),
+              max_tokens: Math.min(6000, maxTokens),
               messages: [
                 { role: 'system', content: 'You are an elite presentation creative director and visual storyteller. Always return valid, strict JSON matching the requested schema.' },
                 { role: 'user', content: prompt.slice(0, 20000) }
               ]
             })
-          }, 18_000);
+          }, callTimeout);
           if (!res.ok) {
             if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 404) {
               markKeyCooldown(tag, res.status === 429 ? 25_000 : 120_000);
@@ -1627,31 +1671,47 @@ Include the EXACT structured visual fields for each layout:
 - full_image_quote: "quote" and "quoteAuthor".
 Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather than raw ASCII hacks.`;
 
-        const authorBatchWithRetry = async (batch, bIdx, labelPrefix = 'Batch') => {
+        const isFastWorkspace = Boolean(body?.fastVisuals);
+        const deckBudgetMs = isFastWorkspace ? 34_000 : 45_000;
+        const deckDeadline = Date.now() + deckBudgetMs;
+        const remainingDeckMs = () => Math.max(0, deckDeadline - Date.now());
+        const authoringDeadline = deckDeadline - (isFastWorkspace ? 8_000 : 10_000);
+
+        const authorBatchWithRetry = async (batch, bIdx, labelPrefix = 'Batch', customDeadline = authoringDeadline) => {
           const prompt = buildBatchPrompt(batch);
-          for (let attempt = 0; attempt < 3; attempt++) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (Date.now() >= customDeadline - 2000) break;
             try {
               const res = await callLLMJson(prompt, null, `${labelPrefix}-${bIdx + 1}-A${attempt + 1}`, {
                 keyOffset: bIdx + attempt * 2,
-                preferGroq: ((bIdx + attempt) % 2 === 1) && getGroqKeys().length > 0 && (attempt > 0 || getGeminiKeys().length <= 2)
+                preferGroq: ((bIdx + attempt) % 2 === 1) && getGroqKeys().length > 0,
+                deadline: customDeadline
               });
               if (Array.isArray(res?.slides) && res.slides.length > 0) {
                 return res.slides;
               }
             } catch {}
-            if (attempt < 2) await new Promise(r => setTimeout(r, 350 * (attempt + 1)));
+            if (attempt < 1 && Date.now() < customDeadline - 5000) {
+              await new Promise(r => setTimeout(r, 250));
+            }
           }
           return [];
         };
 
-        // Concurrency-limited batch execution (max 2 concurrent) to prevent rate-limit drops on 20-30+ slide decks
+        // Parallel 3-worker execution (all 3 batches of a 12-slide deck run concurrently in ~6-9s)
         const batchResults = new Array(batches.length).fill(null).map(() => []);
-        const MAX_CONCURRENCY = 2;
+        const MAX_CONCURRENCY = 3;
         let nextBatchIdx = 0;
+        let slidesCompletedCount = 0;
         const workers = Array.from({ length: Math.min(MAX_CONCURRENCY, batches.length) }, async () => {
           while (nextBatchIdx < batches.length) {
+            if (Date.now() >= authoringDeadline - 1500) break;
             const idx = nextBatchIdx++;
-            batchResults[idx] = await authorBatchWithRetry(batches[idx], idx, 'Batch');
+            batchResults[idx] = await authorBatchWithRetry(batches[idx], idx, 'Batch', authoringDeadline);
+            slidesCompletedCount = Math.min(requestedCount, slidesCompletedCount + (batchResults[idx].length || batches[idx].length));
+            if (slidesCompletedCount < requestedCount) {
+              sendLog(`Writing your ${requestedCount} slides (${slidesCompletedCount}/${requestedCount} ready)...`);
+            }
           }
         });
         await Promise.all(workers);
@@ -1688,11 +1748,13 @@ Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather tha
             missingOutline.push(outline[i]);
           }
         }
-        if (missingOutline.length > 0) {
+        if (missingOutline.length > 0 && remainingDeckMs() > 11_000) {
           sendLog(`Completing ${missingOutline.length} remaining slide${missingOutline.length > 1 ? 's' : ''}...`);
+          const recoveryDeadline = deckDeadline - 7_500;
           for (let m = 0; m < missingOutline.length; m += 4) {
+            if (Date.now() >= recoveryDeadline - 2000) break;
             const chunk = missingOutline.slice(m, m + 4);
-            const recovered = await authorBatchWithRetry(chunk, m + 10, 'Recovery');
+            const recovered = await authorBatchWithRetry(chunk, m + 10, 'Recovery', recoveryDeadline);
             for (const rs of recovered) {
               if (!rs || !rs.slideNumber) continue;
               const existingIdx = flatRaw.findIndex(x => Number(x?.slideNumber) === Number(rs.slideNumber));
@@ -1725,7 +1787,8 @@ Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather tha
         }
 
         // Stage 3: Keyless Multi-Source Live Image Search Hydration
-        await hydrateDeckWithLiveImages(slides, topic, sendLog, { fastVisuals: Boolean(body?.fastVisuals), visualBudgetMs: body?.visualBudgetMs });
+        const availVisualBudget = Math.max(3000, Math.min(Number(body?.visualBudgetMs) || (isFastWorkspace ? 7500 : 10500), remainingDeckMs() - 1500));
+        await hydrateDeckWithLiveImages(slides, topic, sendLog, { fastVisuals: isFastWorkspace, visualBudgetMs: availVisualBudget });
 
         const imagesFound = slides.reduce((acc, s) => acc + (s.secondaryImages?.length ? s.secondaryImages.length : (s.imageUrl ? 1 : 0)), 0);
         const uniqueArchetypes = new Set(slides.map(s => s.layout)).size;

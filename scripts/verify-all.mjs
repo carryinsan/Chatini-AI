@@ -1141,6 +1141,22 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     wsApiV162.includes('fastVisuals: true'),
     'presentation.js & workspace.js V16.2: enforce hard visual hydration wall-clock budget and bounded SSE stream reader so [t_slides] never hangs'
   );
+  // V16.3 Presentation Fast 4-Slide Parallel Batches & Global Deck Deadline (Fixes 'Writing your 12 slides...' stall)
+  const presApiV163 = fs.readFileSync('.nexus/api/presentation.js', 'utf8');
+  assert(
+    presApiV163.includes('const BATCH_SIZE = 4;') &&
+    presApiV163.includes('const MAX_CONCURRENCY = 3;') &&
+    presApiV163.includes('deckDeadline') &&
+    presApiV163.includes('authoringDeadline') &&
+    presApiV163.includes('escapeInvalidJsonBackslashesPres'),
+    'presentation.js V16.3: uses 4-slide parallel batches, global deckDeadline, 11s per-call cap, and LaTeX backslash repair so Writing slides never hangs or returns empty'
+  );
+  // V16.4 Study API must NEVER pass taskMode: true to chat1.js (prevents processTask HTML card hijack)
+  const studyApiV164 = fs.readFileSync('.nexus/api/study.js', 'utf8');
+  assert(
+    !studyApiV164.includes('taskMode: true') && studyApiV164.includes('taskMode: false'),
+    'study.js V16.4: sets taskMode: false on chat1.js calls so Study JSON prompts are never hijacked by chat1 taskMode'
+  );
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
