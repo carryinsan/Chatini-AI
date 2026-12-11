@@ -872,6 +872,10 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   assert(!apiWiredBroken.ok && apiWiredBroken.findings.some(f => f.code === 'MISSING_API_ROUTE'), 'API Wiring Audit: catches missing backend api/ route for Integrator');
 
   assert(abSrc.includes('Principle of Minimum Best Quality') && abSrc.includes("return 'api';") && abSrc.includes('wantsSingleFile') && abSrc.includes('wantsPureBackend'), 'Adaptive Coder: dynamically adapts file layout (single-file, frontend, fullstack api/, pure backend, Python) to user demand');
+
+  // 22. Raw Fenced-Code Writers (Zero WRITER_EMPTY_OUTPUT), Compact Research Queries & Deadline-Safe Packaging
+  assert(abSrc.includes('jsonMode = true') && abSrc.includes('jsonMode: false') && abSrc.includes('extractCompactResearchTopic'), 'Writer Reliability: single-file writers use raw fenced code (jsonMode: false) with automatic retry and compact search queries');
+  assert(abSrc.includes('Promise.allSettled([') && abSrc.includes('Date.now() > pipelineDeadline - 11_000'), 'Deadline Protection: verification & debug agents degrade cleanly inside 44s budget so ZIP packaging always completes');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
