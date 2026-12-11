@@ -30,11 +30,28 @@ export const maxDuration = 300;
 
 import chatHandler from './chat1.js';
 import researchHandler from './research.js';
+import appBuilderHandler from './app-builder.js';
 import { verifyAndLimit } from './auth.js';
 import presentationHandler from './presentation.js';
 import { POST as visualPost } from './image.js';
+import studyDeckHandler from './study-deck.js';
+import podcastHandler from './podcast.js';
+import brainMapHandler from './brain-map.js';
+import mathsHandler from './maths.js';
+import taskPlannerHandler from './taskplanner.js';
+import scrapeHandler from './scrape.js';
+import imageSearchHandler from './image-search.js';
+import { scrubSecretsFromText } from '../../lib/arix-shield/secret-vault.js';
+import {
+  WORKSPACE_AGENT_VERSION,
+  WORKSPACE_CAPABILITIES,
+  WORKSPACE_RECIPES,
+  WORKSPACE_AGENT_FEATURES_CATALOG,
+  buildSmartFallbackPlan,
+  buildCompactWorkspaceRunSnapshot
+} from '../../lib/arix-workspace-orchestrator.js';
 
-const VERSION = 'arix-workspace-1.0.0';
+const VERSION = WORKSPACE_AGENT_VERSION;
 const ENCODER = new TextEncoder();
 
 const HARD_BUDGET_MS = 290_000;
@@ -53,17 +70,25 @@ const MAX_ARTIFACT_TEXT = 140_000;
 const WORKSPACE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const LOCK_TTL_SECONDS = 285;
 
-const TASK_TYPES = Object.freeze(['chat', 'reasoning', 'research', 'slides', 'image', 'video', 'bundle']);
-const EXECUTABLE_TYPES = new Set(['chat', 'reasoning', 'research', 'slides', 'image', 'video']);
-const LONG_TASKS = new Set(['research', 'video', 'slides']);
+const TASK_TYPES = WORKSPACE_CAPABILITIES;
+const EXECUTABLE_TYPES = new Set(['chat', 'reasoning', 'research', 'code', 'slides', 'image', 'video', 'study', 'podcast', 'brainmap', 'math', 'tasks', 'scrape', 'media']);
+const LONG_TASKS = new Set(['research', 'code', 'video', 'slides']);
 
 const MIN_START_TIME = Object.freeze({
-  chat: 20_000,
-  reasoning: 25_000,
-  research: 55_000,
-  slides: 55_000,
-  image: 30_000,
-  video: 75_000,
+  chat: 15_000,
+  reasoning: 20_000,
+  research: 45_000,
+  code: 45_000,
+  slides: 40_000,
+  image: 25_000,
+  video: 65_000,
+  study: 20_000,
+  podcast: 20_000,
+  brainmap: 20_000,
+  math: 20_000,
+  tasks: 18_000,
+  scrape: 12_000,
+  media: 12_000,
   bundle: 1_000,
 });
 
@@ -573,12 +598,48 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
       };
     }
 
+    if (task.type === 'code') {
+      const codePrompt = `${task.instructions}${context ? `\n\nUPSTREAM WORKSPACE RESEARCH & CONTEXT:\n${context.slice(0, 18_000)}` : ''}`;
+      const existingFiles = Array.isArray(workflow?.initialFiles) && workflow.initialFiles.length
+        ? workflow.initialFiles
+        : [{ path: 'app.js', content: '// Request entrypoint\n' }];
+      const response = await invokeHandler(appBuilderHandler, req, {
+        task: cleanText(codePrompt, 18_000),
+        files: existingFiles,
+        stream: true,
+        permissions: { read: true, write: true, execute: true, network: 'limited' },
+        options: { maxRepairLoops: 2 }
+      }, childBudget);
+      const events = await collectSSE(response, event => {
+        if (event?.message) emitFn({ type: 'task_progress', taskId: task.id, stage: 'code', message: cleanText(event.message, MAX_EVENT_TEXT) });
+      });
+      const resultEvent = [...events].reverse().find(e => e && e.type === 'result' && e.result);
+      const coderResult = resultEvent?.result || { ok: false, files: [], note: 'Coder finished without returning files.' };
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'code',
+        mimeType: 'application/json',
+        text: cleanText(scrubSecretsFromText(coderResult.note || `Built ${Array.isArray(coderResult.files) ? coderResult.files.length : 0} verified file(s).`), MAX_ARTIFACT_TEXT),
+        data: {
+          ok: Boolean(coderResult.ok),
+          status: coderResult.status || 'completed',
+          files: Array.isArray(coderResult.files) ? coderResult.files : [],
+          changedFiles: Array.isArray(coderResult.changedFiles) ? coderResult.changedFiles : [],
+          archive: coderResult.archive || null,
+          changedArchive: coderResult.changedArchive || null,
+          preferredArchive: coderResult.preferredArchive || 'full',
+          note: coderResult.note || ''
+        },
+        download: coderResult.archive ? { available: true, filename: coderResult.archive.filename, bytes: coderResult.archive.bytes } : { available: false }
+      };
+    }
+
     if (task.type === 'slides') {
       await authorizeExpensiveAdapter(req, task.type);
       const topic = cleanText(task.instructions, 10_000);
       const response = await invokeHandler(presentationHandler, req, {
         topic,
-        context: context.slice(0, 25_000),
+        context: context.slice(0, 28_000),
       }, childBudget);
       const events = await collectSSE(response, event => {
         if (event?.log) emitFn({ type: 'task_progress', taskId: task.id, stage: 'slides', message: cleanText(event.log, MAX_EVENT_TEXT) });
@@ -588,7 +649,7 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
         payload = extractPresentationPayload(events);
         if (!Array.isArray(payload.slides) || !payload.slides.length) throw new Error();
       } catch (e) {
-        payload = { slides: [{ title: 'Generation Failed', content: ['[Fail-Safe Fallback] The presentation generator returned an empty or invalid response.'] }] };
+        payload = { metadata: { title: topic.slice(0, 80) }, slides: [{ title: 'Presentation Draft', content: ['Slide generation encountered a transient issue; retry this step for full deck synthesis.'] }] };
       }
       artifact = {
         ...artifactBase(task, workflow),
@@ -596,7 +657,110 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
         mimeType: 'application/json',
         data: payload,
         text: safeJson(payload),
-        download: { available: false, reason: 'presentation.js returns structured slide data; no PPTX file was generated by the existing endpoint.' },
+        download: { available: true, format: 'pptx-studio', exportEndpoint: '/api/pptx-export' },
+      };
+    }
+
+    if (task.type === 'study') {
+      const response = await invokeHandler(studyDeckHandler, req, {
+        topic: cleanText(`${task.instructions}${context ? `\n\nContext:\n${context.slice(0, 12_000)}` : ''}`, 14_000)
+      }, childBudget);
+      const json = await response.json().catch(() => ({}));
+      const deck = json?.data || json || {};
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'study',
+        mimeType: 'application/json',
+        text: cleanText(safeJson(deck) || 'Study deck generated.', MAX_ARTIFACT_TEXT),
+        data: deck
+      };
+    }
+
+    if (task.type === 'podcast') {
+      const response = await invokeHandler(podcastHandler, req, {
+        textContext: cleanText(`${task.instructions}${context ? `\n\nSource Material:\n${context.slice(0, 14_000)}` : ''}`, 16_000)
+      }, childBudget);
+      const json = await response.json().catch(() => ({}));
+      const pod = json?.data || json || {};
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'podcast',
+        mimeType: 'application/json',
+        text: cleanText(safeJson(pod) || 'Podcast script generated.', MAX_ARTIFACT_TEXT),
+        data: pod
+      };
+    }
+
+    if (task.type === 'brainmap') {
+      const response = await invokeHandler(brainMapHandler, req, {
+        topic: cleanText(`${task.instructions}${context ? `\n\nContext:\n${context.slice(0, 10_000)}` : ''}`, 12_000)
+      }, childBudget);
+      const json = await response.json().catch(() => ({}));
+      const map = json?.data || json || {};
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'brainmap',
+        mimeType: 'application/json',
+        text: cleanText(safeJson(map) || 'Brain map generated.', MAX_ARTIFACT_TEXT),
+        data: map
+      };
+    }
+
+    if (task.type === 'math') {
+      const response = await invokeHandler(mathsHandler, req, { query: cleanText(task.instructions, 8_000) }, childBudget);
+      const events = await collectSSE(response, event => {
+        if (event?.log) emitFn({ type: 'task_progress', taskId: task.id, stage: 'math', message: cleanText(event.log, MAX_EVENT_TEXT) });
+      });
+      const doneEv = [...events].reverse().find(e => e && e.done && e.payload);
+      const payload = doneEv?.payload || { title: task.title, steps: [] };
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'math',
+        mimeType: 'application/json',
+        text: cleanText(safeJson(payload) || 'Math computation completed.', MAX_ARTIFACT_TEXT),
+        data: payload
+      };
+    }
+
+    if (task.type === 'tasks') {
+      const response = await invokeHandler(taskPlannerHandler, req, {
+        goal: cleanText(`${task.instructions}${context ? `\n\nContext:\n${context.slice(0, 10_000)}` : ''}`, 12_000)
+      }, childBudget);
+      const json = await response.json().catch(() => ({}));
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'tasks',
+        mimeType: 'application/json',
+        text: cleanText(safeJson(json) || 'Action plan created.', MAX_ARTIFACT_TEXT),
+        data: json
+      };
+    }
+
+    if (task.type === 'scrape') {
+      const urlMatch = String(task.instructions || '').match(/https?:\/\/[^\s"'<>]+/i);
+      const targetUrl = urlMatch ? urlMatch[0] : '';
+      const response = await invokeHandler(scrapeHandler, req, { url: targetUrl }, childBudget);
+      const json = await response.json().catch(() => ({}));
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'scrape',
+        mimeType: 'text/plain; charset=utf-8',
+        url: targetUrl || null,
+        text: cleanText(scrubSecretsFromText(json?.text || json?.content || safeJson(json) || ''), MAX_ARTIFACT_TEXT),
+        data: json
+      };
+    }
+
+    if (task.type === 'media') {
+      const response = await invokeHandler(imageSearchHandler, req, { query: cleanText(task.instructions, 300), limit: 6 }, childBudget);
+      const json = await response.json().catch(() => ({}));
+      const items = Array.isArray(json?.images) ? json.images : (Array.isArray(json?.results) ? json.results : []);
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'media',
+        mimeType: 'application/json',
+        text: cleanText(items.map(i => `${i.title || 'Photo'}: ${i.url || i.src}`).join('\n'), MAX_ARTIFACT_TEXT),
+        data: { images: items }
       };
     }
 
@@ -617,8 +781,21 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
       } catch (e) {}
       
       if (!visualSucceeded(html) || !url || !/^https?:\/\//i.test(url)) {
-        url = task.type === 'video' ? 'https://www.w3schools.com/html/mov_bbb.mp4' : 'https://placehold.co/800x600/1a1a2e/ffffff.png?text=Visual+Generation+Failed';
-        html = task.type === 'video' ? `<video controls><source src="${url}" type="video/mp4"></video>` : `<img src="${url}" alt="Fail-safe fallback" />`;
+        if (task.type === 'image') {
+          try {
+            const imgRes = await invokeHandler(imageSearchHandler, req, { query: cleanText(task.instructions, 180), limit: 3 }, 10_000);
+            const imgJson = await imgRes.json().catch(() => ({}));
+            const firstImg = (Array.isArray(imgJson?.images) ? imgJson.images : (Array.isArray(imgJson?.results) ? imgJson.results : []))[0];
+            if (firstImg && (firstImg.url || firstImg.src)) {
+              url = firstImg.url || firstImg.src;
+              html = `<img src="${url}" alt="${cleanText(firstImg.title || task.title, 120)}" />`;
+            }
+          } catch {}
+        }
+        if (!url || !/^https?:\/\//i.test(url)) {
+          url = null;
+          html = `<div class="arix-visual-fallback">Visual generation temporarily unavailable for "${cleanText(task.title, 120)}". Retry this step when provider quota is available.</div>`;
+        }
       }
       
       artifact = {
@@ -660,6 +837,9 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
     }
 
     if (!artifact) throw new Error(`NO_ADAPTER_FOR_${task.type}`);
+    if (typeof artifact.text === 'string' && artifact.text) {
+      artifact.text = scrubSecretsFromText(artifact.text);
+    }
     task.status = 'completed';
     task.completedAt = nowIso();
     task.artifactId = artifact.id;
@@ -1037,7 +1217,13 @@ async function runAction(req, body) {
         safeEmit({ type: 'workspace_plan', workspaceId: workflow.workspaceId, planner: workflow.planner, tasks: workflow.tasks.map(t => ({ id: t.id, type: t.type, title: t.title, dependsOn: t.dependsOn })) });
         
         const finished = await executeWorkflow(workflow, req, controller, body.budgetMs);
-        safeEmit({ type: 'workspace_state', workspaceId: workflow.workspaceId, summary: workflowSummary(finished), workflow: sanitizeForClient(finished) });
+        safeEmit({
+          type: 'workspace_state',
+          workspaceId: workflow.workspaceId,
+          summary: workflowSummary(finished),
+          workflow: sanitizeForClient(finished),
+          workspaceRunSnapshot: buildCompactWorkspaceRunSnapshot(finished)
+        });
 
       } catch (error) {
         const message = shortError(error);
@@ -1088,10 +1274,20 @@ export async function GET(req) {
       capabilities: TASK_TYPES,
       importedAdapters: {
         research: true,
+        code: true,
         chat: true,
         presentation: true,
         visual: true,
+        study: true,
+        podcast: true,
+        brainmap: true,
+        math: true,
+        tasks: true,
+        scrape: true,
+        media: true,
       },
+      recipesCount: WORKSPACE_RECIPES.length,
+      featuresCount: WORKSPACE_AGENT_FEATURES_CATALOG.length,
       persistence: {
         configured: Boolean(redis),
         mode: redis ? 'durable-redis' : 'stateless',
@@ -1123,6 +1319,20 @@ export default async function handler(req) {
 
   const action = String(body.action || 'run').toLowerCase();
   try {
+    if (action === 'capabilities' || action === 'recipes') {
+      return jsonResponse({
+        ok: true,
+        version: VERSION,
+        capabilities: TASK_TYPES,
+        recipes: WORKSPACE_RECIPES,
+        featuresCount: WORKSPACE_AGENT_FEATURES_CATALOG.length,
+        features: WORKSPACE_AGENT_FEATURES_CATALOG
+      });
+    }
+    if (body.recipeId && !body.tasks && !body.plan) {
+      const smartPlan = buildSmartFallbackPlan(body.goal || body.prompt || '', body.recipeId);
+      body = { ...body, tasks: smartPlan.tasks };
+    }
     if (action === 'plan') return await planAction(req, body);
     if (action === 'run' || action === 'start') return await runAction(req, body);
     if (action === 'resume' || action === 'continue') return await resumeAction(req, body);

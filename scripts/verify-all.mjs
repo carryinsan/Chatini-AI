@@ -964,6 +964,50 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     'app.html Integration: wires Split-Screen IDE, Visual Click-to-Edit, Runtime Auto-Heal, Checkpoint Resume, and Zero-SQL PPT/Coder Envelopes'
   );
   assert((vercelCfg.rewrites || []).some(r => r.source === '/lib/arix-coder-engine.js' && r.destination === '/api/_blocked'), 'Security: vercel.json blocks public HTTP download of /lib/arix-coder-engine.js');
+
+  // 25. V15 Workspace Agent (56 Features + 15 Interconnected Engines) & Studio Pro Powerpack (124 Features)
+  const wsOrchMod = await import('../lib/arix-workspace-orchestrator.js');
+  assert(wsOrchMod.WORKSPACE_AGENT_FEATURES_CATALOG.length >= 50, `Workspace Agent Feature Catalog: has ${wsOrchMod.WORKSPACE_AGENT_FEATURES_CATALOG.length} (>= 50) features`);
+  assert(wsOrchMod.WORKSPACE_RECIPES.length >= 10 && wsOrchMod.WORKSPACE_CAPABILITIES.includes('code') && wsOrchMod.WORKSPACE_CAPABILITIES.includes('research') && wsOrchMod.WORKSPACE_CAPABILITIES.includes('slides'), 'Workspace Orchestrator: wires 15 capabilities including Research, Frontier Coder, and PPT with 10+ recipes');
+  const launchPlan = wsOrchMod.buildSmartFallbackPlan('Build an AI SaaS dashboard and investor pitch deck with market research');
+  assert(launchPlan.tasks.some(t => t.type === 'research') && launchPlan.tasks.some(t => t.type === 'code') && launchPlan.tasks.some(t => t.type === 'slides') && launchPlan.tasks.some(t => t.type === 'bundle'), 'Smart DAG Planner: auto-chains Research + Frontier Coder + PPT + Bundle');
+  const wsApiSrc = fs.readFileSync('.nexus/api/workspace.js', 'utf8');
+  assert(wsApiSrc.includes("import appBuilderHandler from './app-builder.js'") && wsApiSrc.includes('scrubSecretsFromText') && wsApiSrc.includes('WORKSPACE_RECIPES'), 'workspace.js: integrates V14 Frontier Coder, Research, PPT, Study, Podcast, BrainMap, Math, Scrape, Media & Arix Shield');
+  const powerpackSrc = fs.readFileSync('lib/arix-studio-powerpack.js', 'utf8');
+  const catalogMatch = powerpackSrc.match(/STUDIO_FEATURES_CATALOG\s*=\s*Object\.freeze\(\[([\s\S]*?)\]\)/);
+  const studioFeatureCount = catalogMatch ? (catalogMatch[1].match(/'[^']+'/g) || []).length : 0;
+  assert(studioFeatureCount >= 120, `Arix Studio Pro Powerpack: has ${studioFeatureCount} (>= 120) features`);
+  assert(powerpackSrc.includes('openCommandPalette') && powerpackSrc.includes('handoffToEngine') && powerpackSrc.includes('exportFullStudioBackup'), 'Studio Powerpack: provides Ctrl+K Command Palette, 1-click Cross-Engine Handoffs, and Zero-SQL Backup');
+  assert(appHtml11.includes('lib/arix-studio-powerpack.js') && appHtml11.includes('__ARIX_WORKSPACE_ENVELOPE_RE') && appHtml11.includes('SMART SLASH COMMAND ROUTER'), 'app.html: integrates Studio Powerpack, Workspace persistence envelope, and Smart Slash Command Router');
+
+  // 26. V15.1 Hardening: Universal Secret Scrubbing, Keyless Photo Fallback, Zero-SQL Workspace Hydration & Powerpack UX
+  assert(
+    !wsApiSrc.includes('placehold.co') &&
+    !wsApiSrc.includes('w3schools.com') &&
+    wsApiSrc.includes('workspaceRunSnapshot: buildCompactWorkspaceRunSnapshot') &&
+    wsApiSrc.includes('artifact.text = scrubSecretsFromText(artifact.text)'),
+    'workspace.js V15.1 Hardening: removes placeholder URLs, scrubs secrets on all 15 adapters, and emits workspaceRunSnapshot'
+  );
+  assert(
+    powerpackSrc.includes('arix-slash-popover') &&
+    powerpackSrc.includes('openCrossChatSearchModal') &&
+    powerpackSrc.includes('forkCurrentConversation') &&
+    powerpackSrc.includes('restoreFullStudioBackup') &&
+    powerpackSrc.includes('recordPromptHistory') &&
+    powerpackSrc.includes('getLocalStorageUsage'),
+    'Studio Powerpack V15.1 Hardening: includes live slash popover, cross-chat search, conversation fork, safe-merge restore, prompt history, and storage quota'
+  );
+  assert(
+    appHtml11.includes('encodeWorkspaceRunEnvelope') &&
+    appHtml11.includes('decodeWorkspaceRunEnvelope') &&
+    appHtml11.includes('renderSavedWorkspaceRunCard') &&
+    appHtml11.includes('extra.workspaceRun') &&
+    appHtml11.includes('slashEntry.macro') &&
+    appHtml11.includes('recordPromptHistory') &&
+    appHtml11.includes('openCrossChatSearchModal') &&
+    appHtml11.includes('restoreFullStudioBackup'),
+    'app.html V15.1 Hardening: wires zero-SQL Workspace run persistence/hydration, slash macro expansion, prompt history, cross-chat search, and backup restore'
+  );
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

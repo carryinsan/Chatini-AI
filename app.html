@@ -1055,6 +1055,7 @@ main > header {
     <script type="module" src="./lib/arix-ppt-studio.js"></script>
     <script type="module" src="./lib/arix-oracle-ui.js"></script>
     <script src="./lib/arix-coder-workspace-ui.js"></script>
+    <script src="./lib/arix-studio-powerpack.js"></script>
 </head>
 <body class="bg-gray-50 text-gray-800 font-sans h-[100dvh] w-full flex flex-col overflow-hidden selection:bg-theme-200 relative">
 
@@ -4819,16 +4820,19 @@ function saveCurrentChat() {
                 : undefined);
         const hasEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_ORACLE_DOSSIER_V1:');
         const hasCoderEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_CODER_BUNDLE_V1:');
+        const hasPptEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_PPT_DECK_V1:');
+        const hasWorkspaceEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_WORKSPACE_RUN_V1:');
         return {
             id: m.id, 
             role: m.role, 
             content: m.content,
             modelId: m.modelId, 
             sources: boundSources,
-            // Avoid duplicating full dossier/bundle in localStorage when content envelope already embeds it
+            // Avoid duplicating full dossier/bundle/deck/workspace run in localStorage when content envelope already embeds it
             oraclePayload: hasEnvelope ? undefined : (m.oraclePayload || undefined),
             coderBundle: hasCoderEnvelope ? undefined : (m.coderBundle || undefined),
-            pptPayload: m.pptPayload || undefined,
+            pptPayload: hasPptEnvelope ? undefined : (m.pptPayload || undefined),
+            workspaceRun: hasWorkspaceEnvelope ? undefined : (m.workspaceRun || undefined),
             attachmentsMeta: m.attachments ? m.attachments.map(a => ({name: a.name, type: a.type})) : (m.attachmentsMeta || []) 
         };
     });
@@ -6897,6 +6901,7 @@ ${'<' + '/script>'}
 const __ARIX_ORACLE_ENVELOPE_RE = /\n*<!--ARIX_ORACLE_DOSSIER_V1:([A-Za-z0-9+/=]+)-->\s*$/;
 const __ARIX_CODER_ENVELOPE_RE = /\n*<!--ARIX_CODER_BUNDLE_V1:([A-Za-z0-9+/=]+)-->\s*$/;
 const __ARIX_PPT_ENVELOPE_RE = /\n*<!--ARIX_PPT_DECK_V1:([A-Za-z0-9+/=]+)-->\s*$/;
+const __ARIX_WORKSPACE_ENVELOPE_RE = /\n*<!--ARIX_WORKSPACE_RUN_V1:([A-Za-z0-9+/=]+)-->\s*$/;
 
 function encodePptEnvelope(artifactContent, pptPayload) {
     const clean = String(artifactContent || '').trim();
@@ -6928,6 +6933,100 @@ function decodePptEnvelope(value) {
         return null;
     }
 }
+
+function encodeWorkspaceRunEnvelope(summaryText, snapshot) {
+    const clean = String(summaryText || '').trim();
+    if (!snapshot || typeof snapshot !== 'object') return clean;
+    try {
+        const json = JSON.stringify(snapshot);
+        const bytes = new TextEncoder().encode(json);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const b64 = btoa(bin);
+        if (b64.length > 260000) return clean;
+        return `${clean}\n\n<!--ARIX_WORKSPACE_RUN_V1:${b64}-->`;
+    } catch (_) {
+        return clean;
+    }
+}
+
+function decodeWorkspaceRunEnvelope(value) {
+    const str = String(value ?? '');
+    const m = str.match(__ARIX_WORKSPACE_ENVELOPE_RE);
+    if (!m || !m[1]) return null;
+    try {
+        const bin = atob(m[1]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const parsed = JSON.parse(new TextDecoder().decode(bytes));
+        return (parsed && typeof parsed === 'object' && Array.isArray(parsed.tasks)) ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function resolveWorkspaceRunForMessage(rawMsgObj, content) {
+    if (rawMsgObj && rawMsgObj.workspaceRun && Array.isArray(rawMsgObj.workspaceRun.tasks)) {
+        return rawMsgObj.workspaceRun;
+    }
+    if (rawMsgObj && rawMsgObj.extra && rawMsgObj.extra.workspaceRun && Array.isArray(rawMsgObj.extra.workspaceRun.tasks)) {
+        return rawMsgObj.extra.workspaceRun;
+    }
+    return decodeWorkspaceRunEnvelope(content);
+}
+
+function renderSavedWorkspaceRunCard(host, msgId, snapshot) {
+    if (!host || !snapshot) return;
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const tasks = Array.isArray(snapshot.tasks) ? snapshot.tasks : [];
+    const artifacts = Array.isArray(snapshot.artifacts) ? snapshot.artifacts : [];
+    const doneCount = tasks.filter(t => t.status === 'completed').length;
+    const statusBadge = snapshot.status === 'completed'
+        ? '<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 uppercase">Completed</span>'
+        : '<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-50 text-amber-700 border border-amber-200 uppercase">' + esc(snapshot.status || 'Finished') + '</span>';
+    const enginePills = Array.from(new Set(tasks.map(t => t.type).filter(Boolean)))
+        .map(t => '<span class="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-slate-100 text-slate-700 border border-slate-200">' + esc(t) + '</span>')
+        .join('');
+    const artifactItems = artifacts.slice(0, 12).map(a => `
+        <details class="border border-slate-200 rounded-xl bg-white overflow-hidden">
+            <summary class="px-3.5 py-2.5 text-xs font-semibold text-slate-800 cursor-pointer flex items-center justify-between hover:bg-slate-50">
+                <span>${esc(a.title || a.taskId || 'Artifact')}</span>
+                <span class="text-[10px] font-mono text-slate-500 uppercase">${esc(a.type || 'output')}</span>
+            </summary>
+            <div class="px-3.5 py-3 text-xs text-slate-700 bg-slate-50/60 border-t border-slate-100 whitespace-pre-wrap max-h-64 overflow-y-auto">${esc(a.preview || a.summary || 'Artifact saved in Workspace run.')}</div>
+        </details>
+    `).join('');
+    host.innerHTML = `
+        <div class="w-full rounded-2xl border border-slate-200 bg-gradient-to-br from-white to-slate-50/90 shadow-sm p-5 space-y-4">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-indigo-600">Arix Workspace Agent Run</span>
+                        ${statusBadge}
+                    </div>
+                    <h3 class="text-base font-bold text-slate-900 leading-snug">${esc(snapshot.goal || 'Autonomous Multi-Engine Workflow')}</h3>
+                </div>
+                <div class="text-right text-xs text-slate-500 font-medium">
+                    <div>${doneCount}/${tasks.length} steps completed</div>
+                    <div>${artifacts.length} artifacts</div>
+                </div>
+            </div>
+            ${enginePills ? '<div class="flex flex-wrap gap-1.5">' + enginePills + '</div>' : ''}
+            ${artifactItems ? '<div class="space-y-2">' + artifactItems + '</div>' : ''}
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
+                <span class="text-[11px] text-slate-500">Zero-SQL persisted run snapshot (${esc(snapshot.workflowId || msgId)})</span>
+                <button type="button" data-rerun-workspace-goal="${esc(snapshot.goal || '')}" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-indigo-600 transition-colors">Re-run in Workspace</button>
+            </div>
+        </div>
+    `;
+    const rerunBtn = host.querySelector('[data-rerun-workspace-goal]');
+    if (rerunBtn) {
+        rerunBtn.addEventListener('click', () => {
+            const g = rerunBtn.getAttribute('data-rerun-workspace-goal');
+            if (g && typeof openOrchestratorTab === 'function') openOrchestratorTab(g);
+        });
+    }
+}
 window.__arixPendingOracleHydrations = window.__arixPendingOracleHydrations || [];
 
 function sanitizeArtifactAttr(value) {
@@ -6939,6 +7038,7 @@ function stripOracleEnvelopeLocal(value) {
         .replace(__ARIX_ORACLE_ENVELOPE_RE, '')
         .replace(__ARIX_CODER_ENVELOPE_RE, '')
         .replace(__ARIX_PPT_ENVELOPE_RE, '')
+        .replace(__ARIX_WORKSPACE_ENVELOPE_RE, '')
         .trimEnd();
 }
 
@@ -7399,6 +7499,21 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
                 content = strippedPpt;
             }
         }
+
+        // Failsafe Workspace Agent Run Hydration across localStorage, Supabase extra JSONB, and embedded envelope
+        const savedWorkspaceRun = resolveWorkspaceRunForMessage(rawMsgObj, content);
+        if (savedWorkspaceRun && Array.isArray(savedWorkspaceRun.tasks)) {
+            div.className = `flex flex-col gap-3 mb-8 w-full animate-fade-in-up`;
+            div.innerHTML = `
+                <div class="w-full max-w-4xl">
+                    <div class="msg-content flex flex-col w-full"></div>
+                </div>`;
+            const wsHost = div.querySelector('.msg-content');
+            renderSavedWorkspaceRunCard(wsHost, msgId, savedWorkspaceRun);
+            els.container.appendChild(div);
+            els.canvas.scrollTop = els.canvas.scrollHeight;
+            return { container: wsHost, id: msgId };
+        }
     }
     
     if (isUser) {
@@ -7680,7 +7795,7 @@ function renderMessagesToUI() {
 
 // ====== CORE NETWORK PROCESSING LOOP (handleSend) ======
 async function handleSend() {
-    const text = els.input.value.trim();
+    let text = els.input.value.trim();
     // Set this lock synchronously before any await; prevents Enter + click or
     // rapid double-click from appending the same user prompt twice.
     if ((!text && pendingFiles.length === 0) || isProcessing || isSendDispatching) return;
@@ -7772,6 +7887,49 @@ async function handleSend() {
         window.ArixMemoryVault.captureInstantCues(text);
     }
     
+
+    // 4.85 PROMPT HISTORY RECORDER (Alt+Up / Alt+Down recall)
+    if (text && window.ArixStudioPowerpack && typeof window.ArixStudioPowerpack.recordPromptHistory === 'function') {
+        window.ArixStudioPowerpack.recordPromptHistory(text);
+    }
+
+    // 4.9 SMART SLASH COMMAND ROUTER (ARIX STUDIO POWERPACK)
+    if (text.startsWith('/') && window.ArixStudioPowerpack) {
+        const slashToken = text.split(/\s+/)[0].toLowerCase();
+        const slashBody = text.slice(slashToken.length).trim();
+        const slashEntry = (window.ArixStudioPowerpack.SLASH_COMMANDS || []).find(s => s.cmd === slashToken);
+        if (slashEntry && slashEntry.action) {
+            if (slashEntry.action === 'open_vault') window.ArixStudioPowerpack.openVaultDrawer();
+            else if (slashEntry.action === 'open_timer') window.ArixStudioPowerpack.openPomodoroModal();
+            else if (slashEntry.action === 'export_md') window.ArixStudioPowerpack.exportActiveChat('md');
+            else if (slashEntry.action === 'toggle_zen') window.ArixStudioPowerpack.togglePref('zenMode', 'Zen Mode');
+            else if (slashEntry.action === 'toggle_privacy') window.ArixStudioPowerpack.togglePref('privacyBlur', 'Privacy Blur');
+            else if (slashEntry.action === 'backup_all') window.ArixStudioPowerpack.exportFullStudioBackup();
+            else if (slashEntry.action === 'restore_all' && typeof window.ArixStudioPowerpack.restoreFullStudioBackup === 'function') window.ArixStudioPowerpack.restoreFullStudioBackup();
+            else if (slashEntry.action === 'open_search' && typeof window.ArixStudioPowerpack.openCrossChatSearchModal === 'function') window.ArixStudioPowerpack.openCrossChatSearchModal();
+            else if (slashEntry.action === 'fork_chat' && typeof window.ArixStudioPowerpack.forkCurrentConversation === 'function') window.ArixStudioPowerpack.forkCurrentConversation();
+            else if (slashEntry.action === 'open_help') window.ArixStudioPowerpack.openCommandPalette();
+            else if (slashEntry.action === 'open_latest_ide') {
+                const latest = typeof getLatestCoderProjectInChat === 'function' ? getLatestCoderProjectInChat() : null;
+                if (latest && window.ArixCoderWorkspace) window.ArixCoderWorkspace.openIDE(latest.msgId);
+                else showToast('No built Coder project in this chat yet.');
+            }
+            isProcessing = false; updateUIState(); return;
+        }
+        if (slashEntry && slashEntry.macro && slashBody) {
+            text = slashEntry.macro + slashBody;
+            currentMessage.content = text;
+        } else if (slashEntry && slashEntry.mode && slashEntry.mode !== 'workspace' && slashBody) {
+            if (slashEntry.mode === 'research' && !isDeepResearchOn && typeof toggleDeepResearch === 'function') toggleDeepResearch();
+            if (slashEntry.mode === 'code' && !isAppMode && typeof toggleAppMode === 'function') toggleAppMode();
+            if (slashEntry.mode === 'ppt' && !isPresentationMode && typeof togglePresentationMode === 'function') togglePresentationMode();
+            if (slashEntry.mode === 'study' && !isStudyMode && typeof toggleStudyMode === 'function') toggleStudyMode();
+            if (slashEntry.mode === 'podcast' && !isPodcastMode && typeof togglePodcastMode === 'function') togglePodcastMode();
+            if (slashEntry.mode === 'math' && !isMathMode && typeof toggleMathMode === 'function') toggleMathMode();
+            text = slashBody;
+            currentMessage.content = text;
+        }
+    }
 
     // 5.0 WORKSPACE AGENT ORCHESTRATOR
     // Runs before the specialist modes so one goal can coordinate multiple ArixAI tools.
@@ -12706,6 +12864,24 @@ function handleOrchEvent(ev) {
             document.getElementById('orch-download-zip-btn').classList.remove('hidden');
             bindArtifactsToTasks();
         }
+        if (ev.workspaceRunSnapshot && typeof ev.workspaceRunSnapshot === 'object') {
+            const snap = ev.workspaceRunSnapshot;
+            const snapId = snap.workflowId || ('ws-' + Date.now());
+            const alreadySaved = messages.some(m => m && m.workspaceRun && m.workspaceRun.workflowId === snapId);
+            if (!alreadySaved) {
+                const summaryMd = `**Workspace Agent Completed:** ${snap.goal || 'Multi-Engine Workflow'} (${(snap.tasks || []).filter(t => t.status === 'completed').length}/${(snap.tasks || []).length} steps, ${(snap.artifacts || []).length} artifacts)`;
+                const persistedWsContent = encodeWorkspaceRunEnvelope(summaryMd, snap);
+                const wsMsgObj = appendMessage('assistant', persistedWsContent, 'arix-workspace-v15', null, [], null, { workspaceRun: snap });
+                messages.push({
+                    role: 'assistant',
+                    content: persistedWsContent,
+                    id: wsMsgObj.id,
+                    modelId: 'arix-workspace-v15',
+                    workspaceRun: snap
+                });
+                saveCurrentChat();
+            }
+        }
     }
     else if (type === 'workspace_complete' || type === 'workspace_complete_with_errors') {
         const hasErrors = type === 'workspace_complete_with_errors';
@@ -12730,9 +12906,17 @@ function renderOrchTasks(tasks) {
         'chat': 'ph-chat-teardrop-text text-blue-600 bg-blue-50 border-blue-100',
         'reasoning': 'ph-brain text-purple-600 bg-purple-50 border-purple-100',
         'research': 'ph-radar text-indigo-600 bg-indigo-50 border-indigo-100',
+        'code': 'ph-code text-cyan-600 bg-cyan-50 border-cyan-100',
         'slides': 'ph-presentation-chart text-amber-600 bg-amber-50 border-amber-100',
         'image': 'ph-aperture text-fuchsia-600 bg-fuchsia-50 border-fuchsia-100',
         'video': 'ph-film-strip text-violet-600 bg-violet-50 border-violet-100',
+        'study': 'ph-graduation-cap text-teal-600 bg-teal-50 border-teal-100',
+        'podcast': 'ph-microphone-stage text-rose-600 bg-rose-50 border-rose-100',
+        'brainmap': 'ph-graph text-sky-600 bg-sky-50 border-sky-100',
+        'math': 'ph-function text-orange-600 bg-orange-50 border-orange-100',
+        'tasks': 'ph-check-square-offset text-lime-700 bg-lime-50 border-lime-200',
+        'scrape': 'ph-globe-hemisphere-west text-slate-700 bg-slate-100 border-slate-200',
+        'media': 'ph-images text-pink-600 bg-pink-50 border-pink-100',
         'bundle': 'ph-file-zip text-emerald-600 bg-emerald-50 border-emerald-100'
     };
 
@@ -13329,6 +13513,12 @@ window.downloadWorkspaceZip = async function() {
         }
         if (msg && msg.pptPayload && typeof msg.pptPayload === 'object') {
             extra.pptPayload = fitJsonObject(msg.pptPayload, 220_000);
+        }
+        const resolvedWorkspaceRun = (msg && msg.workspaceRun && Array.isArray(msg.workspaceRun.tasks))
+            ? msg.workspaceRun
+            : decodeWorkspaceRunEnvelope(msg?.content);
+        if (resolvedWorkspaceRun && Array.isArray(resolvedWorkspaceRun.tasks)) {
+            extra.workspaceRun = fitJsonObject(resolvedWorkspaceRun, 200_000);
         }
         // Always preserve authoritative source references in extra metadata (bounded for storage limits)
         const activeSrc = (msg && Array.isArray(msg.sources) && msg.sources.length) 
@@ -14018,7 +14208,10 @@ window.downloadWorkspaceZip = async function() {
             : decodeCoderBundleEnvelope(contentStr);
         const resolvedPptPayload = (m?.extra && m.extra.pptPayload && typeof m.extra.pptPayload === 'object')
             ? m.extra.pptPayload
-            : undefined;
+            : decodePptEnvelope(contentStr);
+        const resolvedWorkspaceRun = (m?.extra && m.extra.workspaceRun && Array.isArray(m.extra.workspaceRun.tasks))
+            ? m.extra.workspaceRun
+            : decodeWorkspaceRunEnvelope(contentStr);
         return {
             id: String(m.id),
             chatId: String(m.chatId || currentChatId),
@@ -14030,7 +14223,8 @@ window.downloadWorkspaceZip = async function() {
             sources: rawSources,
             oraclePayload: (resolvedOraclePayload && resolvedOraclePayload.dossier) ? resolvedOraclePayload : undefined,
             coderBundle: (resolvedCoderBundle && Array.isArray(resolvedCoderBundle.files)) ? resolvedCoderBundle : undefined,
-            pptPayload: resolvedPptPayload,
+            pptPayload: resolvedPptPayload || undefined,
+            workspaceRun: resolvedWorkspaceRun || undefined,
             attachmentsMeta: Array.isArray(m.attachments) ? m.attachments.map((a) => ({
                 name: a?.name || '', type: a?.type || '', id: a?.id || '', url: a?.url || null, size: a?.size ?? null
             })) : []
