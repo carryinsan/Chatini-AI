@@ -351,6 +351,64 @@ function buildSlideXml(slide, index, total, palette, imgRelId = null) {
           ...p.items.slice(0, 5).map(it => ({ text: it, fontSize: 13.5, color: ink, bullet: true }))
         ]));
       });
+    } else if (layout === 'flywheel_hub' && slide.flywheel && Array.isArray(slide.flywheel.nodes) && slide.flywheel.nodes.length) {
+      const nodes = slide.flywheel.nodes.slice(0, 6);
+      shapes.push(buildTextBoxXml(sid++, 'FlywheelCore', 4950000, 2900000, 2290000, 1500000, [
+        { text: String(slide.flywheel.core || titleText), fontSize: 13.5, bold: true, color: 'FFFFFF', align: 'ctr', fontFace: headFace }
+      ], accent, accentB, headFace));
+      nodes.forEach((nd, idx) => {
+        const ang = (-Math.PI / 2) + (idx * 2 * Math.PI / nodes.length);
+        const nx = Math.max(450000, Math.min(8900000, Math.round(6096000 + 3850000 * Math.cos(ang) - 1350000)));
+        const ny = Math.max(1750000, Math.min(5400000, Math.round(3750000 + 1850000 * Math.sin(ang) - 480000)));
+        shapes.push(buildTextBoxXml(sid++, `FlyNode${idx}`, nx, ny, 2700000, 980000, [
+          { text: String(nd.label || ''), fontSize: 11.5, bold: true, color: ink, fontFace: headFace },
+          { text: String(nd.detail || ''), fontSize: 9.5, color: muted, fontFace: bodyFace }
+        ], surf, idx % 2 === 0 ? accent : accentB, bodyFace));
+      });
+    } else if (layout === 'plotted_quadrant' && slide.plottedQuadrant && Array.isArray(slide.plottedQuadrant.points)) {
+      const bx = 750000, by = 1780000, bw = W - 1500000, bh = 4400000;
+      shapes.push(buildRectXml(sid++, 'PlotArea', bx, by, bw, bh, surf, border, true));
+      shapes.push(buildRectXml(sid++, 'AxisV', bx + Math.round(bw / 2), by, 16000, bh, border));
+      shapes.push(buildRectXml(sid++, 'AxisH', bx, by + Math.round(bh / 2), bw, 16000, border));
+      slide.plottedQuadrant.points.slice(0, 10).forEach((pt, idx) => {
+        const px = bx + Math.round((Math.max(8, Math.min(92, Number(pt.x) || 50)) / 100) * bw);
+        const py = by + bh - Math.round((Math.max(8, Math.min(92, Number(pt.y) || 50)) / 100) * bh);
+        shapes.push(buildRectXml(sid++, `Dot${idx}`, px - 95000, py - 95000, 190000, 190000, pt.highlight ? accent : accentB, surf, true));
+        shapes.push(buildTextBoxXml(sid++, `DotLbl${idx}`, Math.max(bx, px - 800000), py + 115000, 1600000, 280000, [
+          { text: String(pt.label || ''), fontSize: 9.5, bold: Boolean(pt.highlight), color: ink, align: 'ctr', fontFace: bodyFace }
+        ]));
+      });
+    } else if (layout === 'waterfall_bridge' && slide.waterfall && Array.isArray(slide.waterfall.steps) && slide.waterfall.steps.length) {
+      const steps = slide.waterfall.steps.slice(0, 7);
+      const unit = slide.waterfall.unit || '';
+      let run = 0;
+      const bars = steps.map((st, idx) => {
+        const v = Number(st.value) || 0;
+        const isT = Boolean(st.isTotal || idx === 0 || idx === steps.length - 1);
+        const s0 = isT ? 0 : run;
+        const e0 = isT ? v : run + v;
+        run = e0;
+        return { label: st.label, v, isT, lo: Math.min(s0, e0), hi: Math.max(s0, e0) };
+      });
+      const maxV = Math.max(1, ...bars.map(b => b.hi));
+      const minV = Math.min(0, ...bars.map(b => b.lo));
+      const sp = Math.max(1, maxV - minV);
+      const areaX = 750000, areaY = 1900000, areaW = W - 1500000, areaH = 3850000;
+      const colW = Math.round(areaW / bars.length);
+      bars.forEach((br, idx) => {
+        const bH = Math.max(180000, Math.round(((br.hi - br.lo) / sp) * (areaH - 450000)));
+        const bY = areaY + (areaH - 450000) - Math.round(((br.hi - minV) / sp) * (areaH - 450000));
+        const col = br.isT ? accent : (br.v >= 0 ? '059669' : 'DC2626');
+        const bx = areaX + idx * colW + Math.round(colW * 0.18);
+        const bw = Math.round(colW * 0.64);
+        shapes.push(buildRectXml(sid++, `WfBar${idx}`, bx, bY, bw, bH, col, null, true));
+        shapes.push(buildTextBoxXml(sid++, `WfVal${idx}`, bx - 100000, Math.max(1700000, bY - 260000), bw + 200000, 260000, [
+          { text: `${!br.isT && br.v > 0 ? '+' : ''}${br.v}${unit}`, fontSize: 10, bold: true, color: ink, align: 'ctr', fontFace: bodyFace }
+        ]));
+        shapes.push(buildTextBoxXml(sid++, `WfLbl${idx}`, areaX + idx * colW, areaY + areaH - 360000, colW, 340000, [
+          { text: String(br.label || ''), fontSize: 9.5, color: muted, align: 'ctr', fontFace: bodyFace }
+        ]));
+      });
     } else {
       // General rich structured card body (+ optional embedded image on right)
       const bodyW = imgRelId ? Math.round((W - 1100000) * 0.56) : (W - 1100000);

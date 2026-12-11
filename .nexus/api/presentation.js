@@ -79,7 +79,10 @@ export const LAYOUTS_V5 = Object.freeze([
   'case_study_spotlight',
   'swot_quadrant',
   'funnel_pyramid',
-  'architectural_layers'
+  'architectural_layers',
+  'flywheel_hub',
+  'plotted_quadrant',
+  'waterfall_bridge'
 ]);
 
 const IMAGE_LAYOUTS = new Set([
@@ -531,6 +534,157 @@ function pickDiverseLayout(requested, index, total, prevLayout, prevPrevLayout =
   return 'split_image_text';
 }
 
+// ============================================================================
+// 5-STAGE DESIGN COMPILER — STAGE 2 (SEMANTIC VISUAL INTENT ROUTER)
+// & STAGE 3 (DETERMINISTIC TYPOGRAPHY LINTER & DATA PROVENANCE GATE)
+// ============================================================================
+const ABSTRACT_DIAGRAM_RE = /\b(flywheel|loop|cycle|ecosystem|moat|value chain|framework|architecture|mechanism|power law|capital velocity|operating model|funnel|pipeline|matrix|quadrant|positioning|waterfall|bridge|decomposition|trade-?off|governance|stack|layer)\b/i;
+const QUANTITATIVE_RE = /\b(revenue|growth|cagr|margin|market size|share|roi|irr|valuation|cost|budget|forecast|trend|benchmark|distribution|percentage|billion|million|trillion|ratio|metric|kpi|chart|data|statistics|year-over-year|yoy)\b/i;
+
+export function classifyVisualIntent(slide, topic = '') {
+  const layout = String(slide?.layout || '');
+  if (['flywheel_hub', 'plotted_quadrant', 'waterfall_bridge', 'architectural_layers', 'funnel_pyramid', 'process_chevron_flow', 'swot_quadrant', 'pros_cons_duel'].includes(layout)) {
+    return 'diagram';
+  }
+  if (['data_chart', 'kpi_spotlight', 'comparison_matrix'].includes(layout)) {
+    return 'quantitative';
+  }
+  if (layout === 'title_slide' || layout === 'closing_cta' || layout === 'full_image_quote') {
+    return 'photography';
+  }
+  const text = `${slide?.title || ''} ${slide?.subtitle || ''} ${slide?.kicker || ''} ${slide?.imageQuery || ''}`;
+  if (ABSTRACT_DIAGRAM_RE.test(text) && !/\b(building|city|factory|campus|portrait|headquarters|lab|laboratory|campus|landmark|museum|court|stadium|solar|turbine|wafer|chip|hospital)\b/i.test(slide?.imageQuery || '')) {
+    return 'diagram';
+  }
+  if (QUANTITATIVE_RE.test(text) && (slide?.chart || (Array.isArray(slide?.metrics) && slide.metrics.length >= 3))) {
+    return 'quantitative';
+  }
+  return IMAGE_LAYOUTS.has(layout) ? 'photography' : 'diagram';
+}
+
+function stripDuplicateStepTokens(str) {
+  return String(str || '')
+    .replace(/\b(0?[1-9]|1[0-9])\s+\1\b/g, '$1')
+    .replace(/\b(Step|Phase|Stage|Layer|Pillar|Tier)\s*(\d+)\s*[:\-–—]?\s*\1\s*\2\b/gi, '$1 $2')
+    .replace(/([a-z]{4,})\s*-\s+([a-z]{1,})/g, '$1$2') // remove accidental mid-word soft hyphen breaks
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function balanceTitleOrphans(title) {
+  const clean = stripDuplicateStepTokens(title);
+  const words = clean.split(' ');
+  if (words.length >= 5) {
+    const last = words[words.length - 1];
+    const prev = words[words.length - 2];
+    if (last.length <= 7 && prev.length <= 9) {
+      words.splice(words.length - 2, 2, `${prev}\u00A0${last}`);
+      return words.join(' ');
+    }
+  }
+  return clean;
+}
+
+export function lintSlideTypography(slide) {
+  if (!slide || typeof slide !== 'object') return slide;
+  slide.title = balanceTitleOrphans(slide.title || '');
+  slide.subtitle = stripDuplicateStepTokens(slide.subtitle || '');
+  slide.kicker = stripDuplicateStepTokens(slide.kicker || '');
+  if (Array.isArray(slide.bullets)) {
+    slide.bullets = slide.bullets.map(b => stripDuplicateStepTokens(b)).filter(Boolean);
+  }
+  if (Array.isArray(slide.timeline)) {
+    slide.timeline = slide.timeline.map(t => ({
+      ...t,
+      step: stripDuplicateStepTokens(t.step || ''),
+      title: stripDuplicateStepTokens(t.title || ''),
+      detail: stripDuplicateStepTokens(t.detail || '')
+    }));
+  }
+  if (Array.isArray(slide.columns)) {
+    slide.columns = slide.columns.map(c => ({
+      ...c,
+      tag: stripDuplicateStepTokens(c.tag || ''),
+      heading: stripDuplicateStepTokens(c.heading || ''),
+      body: stripDuplicateStepTokens(c.body || '')
+    }));
+  }
+  if (Array.isArray(slide.metrics)) {
+    slide.metrics = slide.metrics.map(m => ({
+      ...m,
+      label: stripDuplicateStepTokens(m.label || ''),
+      note: stripDuplicateStepTokens(m.note || '')
+    }));
+  }
+  return slide;
+}
+
+export function enforceDataProvenance(slide, context = '') {
+  if (!slide || typeof slide !== 'object') return slide;
+  const hasQuant = Boolean(slide.chart || slide.waterfall || (Array.isArray(slide.metrics) && slide.metrics.length) || slide.heroStat);
+  if (!hasQuant) return slide;
+  const rawSource = cleanString(slide.dataSource || slide.chart?.source || slide.waterfall?.source || '', 90);
+  const hasContext = Boolean(context && context.trim().length > 40);
+  if (rawSource && !/^illustrative/i.test(rawSource)) {
+    slide.dataProvenanceLabel = `Source: ${rawSource}`;
+    slide.isIllustrative = false;
+  } else if (hasContext) {
+    slide.dataProvenanceLabel = 'Source: Provided Reference Data';
+    slide.isIllustrative = false;
+  } else {
+    slide.dataProvenanceLabel = 'Illustrative Model';
+    slide.isIllustrative = true;
+  }
+  return slide;
+}
+
+async function callGeminiVisionJson(promptText, base64DataUri) {
+  const keys = getGeminiKeys();
+  if (!keys.length || !base64DataUri) return null;
+  const m = String(base64DataUri).match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/i);
+  if (!m) return null;
+  const mimeType = m[1];
+  const base64Data = m[2];
+
+  for (const key of keys.slice(0, 3)) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 22_000);
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL_PRIMARY}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          signal: ctrl.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              role: 'user',
+              parts: [
+                { text: promptText },
+                { inline_data: { mime_type: mimeType, data: base64Data } }
+              ]
+            }],
+            generationConfig: {
+              temperature: 0.15,
+              maxOutputTokens: 1200,
+              responseMimeType: 'application/json'
+            }
+          })
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const data = await res.json();
+      const raw = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+      const parsed = safeJSONParse(raw);
+      if (parsed) return parsed;
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 function clampChartScaleIfNeeded(chart) {
   if (!chart || !Array.isArray(chart.values) || chart.values.length < 2) return chart;
   const nums = chart.values.map(v => Number(v) || 0);
@@ -599,13 +753,19 @@ function normalizeSlideV5(raw, index, total, prevLayout, prevPrevLayout, topic) 
     const labels = raw.chart.labels.map(l => strictCharLimit(l, 28)).slice(0, 8);
     const values = raw.chart.values.slice(0, labels.length).map(v => Number(v) || 0);
     if (labels.length >= 2 && values.some(v => v !== 0)) {
-      const validTypes = ['bar', 'horizontal_bar', 'line', 'area', 'doughnut', 'radar'];
+      const validTypes = ['bar', 'horizontal_bar', 'stacked_bar', 'line', 'area', 'doughnut', 'radar', 'scatter'];
       chart = clampChartScaleIfNeeded({
         type: validTypes.includes(raw.chart.type) ? raw.chart.type : 'bar',
         seriesName: strictCharLimit(raw.chart.seriesName || 'Value', 36),
+        seriesNameB: strictCharLimit(raw.chart.seriesNameB || '', 36),
         unit: strictCharLimit(raw.chart.unit || '', 18),
+        timeframe: strictCharLimit(raw.chart.timeframe || '', 28),
+        source: strictCharLimit(raw.chart.source || '', 70),
+        insightCallout: strictCharLimit(raw.chart.insightCallout || '', 120),
+        highlightIndex: Number.isInteger(raw.chart.highlightIndex) ? raw.chart.highlightIndex : values.indexOf(Math.max(...values)),
         labels,
-        values
+        values,
+        valuesB: Array.isArray(raw.chart.valuesB) ? raw.chart.valuesB.slice(0, labels.length).map(v => Number(v) || 0) : null
       });
     }
   }
@@ -758,9 +918,90 @@ function normalizeSlideV5(raw, index, total, prevLayout, prevPrevLayout, topic) 
     density: ['airy', 'balanced', 'dense'].includes(raw?.visualStyle?.density) ? raw.visualStyle.density : 'balanced'
   };
 
-  return {
+  let flywheel = null;
+  if (raw?.flywheel && typeof raw.flywheel === 'object') {
+    const nodes = Array.isArray(raw.flywheel.nodes)
+      ? raw.flywheel.nodes.slice(0, 6).map((n, i) => ({
+          label: strictCharLimit(n?.label || `Node ${i + 1}`, 34),
+          detail: strictCharLimit(n?.detail || '', 95)
+        }))
+      : [];
+    if (nodes.length >= 3) {
+      flywheel = { core: strictCharLimit(raw.flywheel.core || title, 34), nodes };
+    }
+  }
+  if (layout === 'flywheel_hub' && !flywheel) {
+    const seed = bullets.length >= 3 ? bullets.slice(0, 5) : ['Demand Acquisition', 'Data & Network Density', 'Unit Cost Advantage', 'Reinvestment Loop'];
+    flywheel = {
+      core: strictCharLimit(kicker || title, 28),
+      nodes: seed.map((b, i) => ({ label: strictCharLimit(b.split(':')[0] || `Driver ${i + 1}`, 30), detail: strictCharLimit(b.includes(':') ? b.split(':').slice(1).join(':') : b, 85) }))
+    };
+  }
+
+  let plottedQuadrant = null;
+  if (raw?.plottedQuadrant && typeof raw.plottedQuadrant === 'object' && Array.isArray(raw.plottedQuadrant.points)) {
+    const pts = raw.plottedQuadrant.points.slice(0, 10).map((p, i) => ({
+      label: strictCharLimit(p?.label || `Entity ${i + 1}`, 26),
+      x: Math.max(8, Math.min(92, Number(p?.x) || (20 + i * 14))),
+      y: Math.max(8, Math.min(92, Number(p?.y) || (25 + (i % 4) * 18))),
+      highlight: Boolean(p?.highlight)
+    }));
+    if (pts.length >= 2) {
+      plottedQuadrant = {
+        xAxisLabel: strictCharLimit(raw.plottedQuadrant.xAxisLabel || 'Execution Maturity →', 34),
+        yAxisLabel: strictCharLimit(raw.plottedQuadrant.yAxisLabel || 'Strategic Impact →', 34),
+        quadrantLabels: Array.isArray(raw.plottedQuadrant.quadrantLabels) && raw.plottedQuadrant.quadrantLabels.length === 4
+          ? raw.plottedQuadrant.quadrantLabels.map(q => strictCharLimit(q, 24))
+          : ['Emerging', 'Market Leaders', 'Niche', 'Scalers'],
+        points: pts
+      };
+    }
+  }
+  if (layout === 'plotted_quadrant' && !plottedQuadrant) {
+    plottedQuadrant = {
+      xAxisLabel: 'Execution Velocity →',
+      yAxisLabel: 'Economic Impact →',
+      quadrantLabels: ['High Potential', 'Leaders', 'Foundational', 'Scalers'],
+      points: [
+        { label: 'Leader A', x: 82, y: 84, highlight: true },
+        { label: 'Challenger B', x: 66, y: 68, highlight: false },
+        { label: 'Incumbent C', x: 74, y: 42, highlight: false },
+        { label: 'Niche D', x: 34, y: 72, highlight: false },
+        { label: 'Baseline E', x: 28, y: 30, highlight: false }
+      ]
+    };
+  }
+
+  let waterfall = null;
+  if (raw?.waterfall && Array.isArray(raw.waterfall.steps) && raw.waterfall.steps.length >= 3) {
+    waterfall = {
+      unit: strictCharLimit(raw.waterfall.unit || '', 16),
+      source: strictCharLimit(raw.waterfall.source || '', 70),
+      steps: raw.waterfall.steps.slice(0, 7).map((st, idx) => ({
+        label: strictCharLimit(st?.label || `Step ${idx + 1}`, 22),
+        value: Number(st?.value) || 0,
+        isTotal: Boolean(st?.isTotal || idx === 0 || idx === raw.waterfall.steps.length - 1)
+      }))
+    };
+  }
+  if (layout === 'waterfall_bridge' && !waterfall) {
+    waterfall = {
+      unit: 'M',
+      source: 'Illustrative Model',
+      steps: [
+        { label: 'Baseline', value: 100, isTotal: true },
+        { label: 'Volume Gain', value: 38, isTotal: false },
+        { label: 'Pricing Mix', value: 22, isTotal: false },
+        { label: 'Cost Drag', value: -18, isTotal: false },
+        { label: 'Net Outcome', value: 142, isTotal: true }
+      ]
+    };
+  }
+
+  const normalizedSlide = {
     slideNumber: index + 1,
     layout,
+    visualIntent: classifyVisualIntent({ layout, title, subtitle, kicker, imageQuery, chart, metrics }, topic),
     kicker,
     title,
     subtitle,
@@ -789,9 +1030,14 @@ function normalizeSlideV5(raw, index, total, prevLayout, prevPrevLayout, topic) 
     imageUrl: '',
     imageAttribution: '',
     imageSource: '',
+    flywheel,
+    plottedQuadrant,
+    waterfall,
+    dataSource: strictCharLimit(raw?.dataSource || raw?.chart?.source || raw?.waterfall?.source || '', 80),
     imageCandidates: [],
     secondaryImages: []
   };
+  return lintSlideTypography(normalizedSlide);
 }
 
 // ============================================================================
@@ -1068,6 +1314,92 @@ Return strictly JSON:
 // ============================================================================
 // SSE STREAMING MAIN HANDLER
 // ============================================================================
+async function handleVlmInspectRepair(body) {
+  const slide = body?.slide;
+  const imageDataUri = body?.imageDataUri || '';
+  const topic = cleanString(body?.topic || '', 260);
+  const geometryDefects = Array.isArray(body?.geometryDefects) ? body.geometryDefects : [];
+  if (!slide || typeof slide !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'Missing slide payload' }), {
+      status: 400, headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  let rubric = {
+    text_truncated_or_clipped: false,
+    shape_or_border_overlap: false,
+    low_contrast_unreadable: false,
+    duplicate_token_or_bad_wrap: false,
+    image_topic_mismatch: false,
+    defects: [...geometryDefects]
+  };
+
+  if (imageDataUri) {
+    const criticPrompt = `You are a strict Visual Quality Critic for consulting-grade 16:9 presentation slides.
+Inspect the attached slide image for topic "${topic}" (Slide title: "${slide.title || ''}").
+Evaluate these 5 binary checks strictly:
+1. text_truncated_or_clipped: Is any text cut off, overflowing its card, or truncated with "..."?
+2. shape_or_border_overlap: Does any text overlap a border, badge, chart, or another shape?
+3. low_contrast_unreadable: Is any text hard to read against its background or photo?
+4. duplicate_token_or_bad_wrap: Are any step numbers duplicated (e.g. "01 01") or awkwardly wrapped?
+5. image_topic_mismatch: If a photo is present, is it clearly unrelated to the slide's written topic?
+
+Return strictly JSON:
+{
+  "text_truncated_or_clipped": false,
+  "shape_or_border_overlap": false,
+  "low_contrast_unreadable": false,
+  "duplicate_token_or_bad_wrap": false,
+  "image_topic_mismatch": false,
+  "defects": ["concise exact defect diagnosis if any"]
+}`;
+    const vlmOut = await callGeminiVisionJson(criticPrompt, imageDataUri);
+    if (vlmOut && typeof vlmOut === 'object') {
+      rubric = {
+        text_truncated_or_clipped: Boolean(vlmOut.text_truncated_or_clipped),
+        shape_or_border_overlap: Boolean(vlmOut.shape_or_border_overlap),
+        low_contrast_unreadable: Boolean(vlmOut.low_contrast_unreadable),
+        duplicate_token_or_bad_wrap: Boolean(vlmOut.duplicate_token_or_bad_wrap),
+        image_topic_mismatch: Boolean(vlmOut.image_topic_mismatch),
+        defects: [...geometryDefects, ...(Array.isArray(vlmOut.defects) ? vlmOut.defects : [])].slice(0, 6)
+      };
+    }
+  }
+
+  const failed = rubric.text_truncated_or_clipped || rubric.shape_or_border_overlap || rubric.low_contrast_unreadable || rubric.duplicate_token_or_bad_wrap || rubric.image_topic_mismatch || rubric.defects.length > 0;
+  if (!failed) {
+    return new Response(JSON.stringify({ ok: true, passed: true, rubric, slide: lintSlideTypography(slide) }), {
+      status: 200, headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  const repairPrompt = `You are a surgical Slide Repair Compiler. Fix ONLY the visual/copy defects diagnosed below while keeping all core metrics and facts intact.
+TOPIC: "${topic}"
+DEFECTS DIAGNOSED: ${JSON.stringify(rubric)}
+CURRENT SLIDE JSON:
+${JSON.stringify(slide)}
+
+RULES:
+- If text_truncated_or_clipped or overflow: condense verbose bullets/subtitles by 25-40% while preserving exact numbers.
+- If duplicate_token_or_bad_wrap: remove duplicate numbers/prefixes and keep titles concise and balanced.
+- If image_topic_mismatch: either provide a sharper 2-4 word concrete real-world photo query OR switch layout to a vector diagram archetype (flywheel_hub, plotted_quadrant, waterfall_bridge, bento_grid, kpi_spotlight).
+Return strictly the repaired slide JSON object.`;
+
+  const repairedRaw = await callLLMJson(repairPrompt, null, 'VlmRepair', { temperature: 0.25, maxTokens: 2200 });
+  const repaired = repairedRaw
+    ? normalizeSlideV5({ ...slide, ...repairedRaw }, Math.max(0, (Number(slide.slideNumber) || 1) - 1), 20, '', '', topic)
+    : lintSlideTypography(slide);
+  repaired.slideNumber = Number(slide.slideNumber) || 1;
+  if (!rubric.image_topic_mismatch && slide.imageUrl && !repaired.imageUrl) {
+    repaired.imageUrl = slide.imageUrl;
+    repaired.imageAttribution = slide.imageAttribution || '';
+  }
+
+  return new Response(JSON.stringify({ ok: true, passed: false, repaired: true, rubric, slide: repaired }), {
+    status: 200, headers: { 'Content-Type': 'application/json' }
+  });
+}
+
 export default async function handler(req) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204 });
@@ -1094,6 +1426,9 @@ export default async function handler(req) {
   }
   if (body && body.action === 'regenerate_design') {
     return handleRegenerateDesign(body);
+  }
+  if (body && body.action === 'vlm_inspect_repair') {
+    return handleVlmInspectRepair(body);
   }
 
   const topic = cleanString(body?.topic || '', MAX_TOPIC_CHARS);
@@ -1159,7 +1494,7 @@ Return strictly a JSON object:
     {
       "slideNumber": 1,
       "layout": "one of: ${LAYOUTS_V5.join(', ')}",
-      "title": "Punchy insight-led headline (not generic labels)",
+      "title": "Consulting Action Title stating the conclusion/insight (e.g. '5% of Deals Drive 90% of Returns', NEVER a generic topic label)",
       "intent": "Core narrative beat of this slide",
       "imageQuery": "Concrete real-world photo query for Wikimedia/Wikipedia/Openverse (e.g. 'Supreme Court of India building architecture', NEVER abstract buzzwords)"
     }
@@ -1232,6 +1567,10 @@ Include the EXACT structured visual fields for each layout:
 - swot_quadrant: "quadrants": [{ "tag": "STRENGTHS", "heading", "points": [2-3] }, ... 4 total].
 - funnel_pyramid: "funnel": [{ "stage", "metric", "detail" }] (4 tiers from broad top to focused peak).
 - architectural_layers: "layers": [{ "tier", "title", "components": [3-4 chips], "detail" }] (3-4 stacked layers).
+- flywheel_hub: "flywheel": { "core": "Central Engine", "nodes": [{ "label", "detail" }] (4-5 orbiting steps) }.
+- plotted_quadrant: "plottedQuadrant": { "xAxisLabel", "yAxisLabel", "quadrantLabels": [4 labels], "points": [{ "label", "x": 10-90, "y": 10-90, "highlight": true|false }] (4-7 plotted entities) }.
+- waterfall_bridge: "waterfall": { "unit": "M|%|B", "source": "Source or Illustrative Model", "steps": [{ "label", "value": number, "isTotal": true|false }] (4-6 steps) }.
+- For data_chart: also include "source" (exact source or "Illustrative Model") and "insightCallout" (1-line explanation of the leading bar/trend). Replace any generic filler buzzwords with concrete companies, mechanisms, or specific operational metrics.
 - full_image_quote: "quote" and "quoteAuthor".
 Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather than raw ASCII hacks.`;
 
@@ -1257,7 +1596,11 @@ Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather tha
           const expectedNum = i + 1;
           const found = flatRaw.find(s => Number(s?.slideNumber) === expectedNum) || outline[i] || {};
           const merged = { ...(outline[i] || {}), ...found };
-          const norm = normalizeSlideV5(merged, i, requestedCount, prevLayout, prevPrevLayout, topic);
+          const norm = enforceDataProvenance(normalizeSlideV5(merged, i, requestedCount, prevLayout, prevPrevLayout, topic), context);
+          // Stage 2 Semantic Visual Intent Router: never force a photo onto an abstract business mechanism
+          if (norm.visualIntent === 'diagram' && (norm.layout === 'split_image_text' || norm.layout === 'split_text_image')) {
+            norm.needsImage = false;
+          }
           prevPrevLayout = prevLayout;
           prevLayout = norm.layout;
           slides.push(norm);
