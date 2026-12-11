@@ -677,7 +677,7 @@ body {
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=DM+Sans:wght@400;500;700&family=Fraunces:opsz,wght@9..144,600;9..144,700&family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Outfit:wght@500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@600;700;800&family=Source+Sans+3:wght@400;600;700&family=Space+Grotesk:wght@500;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">
 <style id="arix-studio-pro-v4">
 /* ==================== ARIX STUDIO PRO V4.0 ==================== */
 body {
@@ -7323,49 +7323,79 @@ async function handleSend() {
                     extContext = activeExt.links.filter(l => l.text).map(l => `URL: ${l.url}\nData: ${l.text}`).join('\n\n');
                 }
             }
-            const res = await fetch('/api/presentation', { 
-                method: 'POST', 
-                headers: { 'Content-Type': 'application/json' }, 
-                body: JSON.stringify({
-                    topic: text,
-                    context: extContext,
-                    slideCount: window.__arixPptSlideCount || undefined,
-                    themeId: window.__arixPptThemeId || undefined
-                }) 
-            });
-            
-            const reader = res.body.getReader(); 
-            const decoder = new TextDecoder();
-            let buffer = "";
             let compiledPayload = null;
-            
-            while (true) {
-                const { done, value } = await reader.read();
-                if (value) {
-                    buffer += decoder.decode(value, { stream: true }); 
-                    let lines = buffer.split('\n'); 
-                    buffer = lines.pop();
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            const dataStr = line.slice(6).trim(); 
-                            if (!dataStr) continue;
-                            try {
-                                const data = JSON.parse(dataStr);
-                                if (data.log) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-blue-500"></i><span class="text-[14px] text-gray-700">${data.log}</span></div></div>`; els.canvas.scrollTop = els.canvas.scrollHeight; }
-                                if (data.done) { 
-                                    compiledPayload = data.payload; 
-                                    logContainer.innerHTML += `<div class="flex items-center justify-between mt-2"><div class="flex items-center gap-3"><i class="ph-bold ph-check-circle text-theme-600"></i><span class="text-[14px] text-theme-700 font-bold">Slide Deck Compiled. Transferring...</span></div></div>`;
-                                    sendTelemetry('slides', activeModelId, 'success'); break; 
-                                }
-                                if (data.error) { 
-                                    logContainer.innerHTML += `<div class="text-red-500 font-medium">Error: ${data.error}</div>`; 
-                                    sendTelemetry('slides', activeModelId, 'error', data.error); break; 
-                                }
-                            } catch (e) {}
+            let lastPresErr = null;
+            for (let presAttempt = 1; presAttempt <= 2; presAttempt++) {
+                try {
+                    const res = await fetch('/api/presentation', { 
+                        method: 'POST', 
+                        headers: { 'Content-Type': 'application/json' }, 
+                        body: JSON.stringify({
+                            topic: text,
+                            context: extContext,
+                            slideCount: window.__arixPptSlideCount || undefined,
+                            themeId: window.__arixPptThemeId || undefined
+                        }) 
+                    });
+                    if (!res.ok || !res.body) throw new Error('Presentation engine returned HTTP ' + res.status);
+                    
+                    const reader = res.body.getReader(); 
+                    const decoder = new TextDecoder();
+                    let buffer = "";
+                    let streamCompleted = false;
+
+                    const handlePresLine = (line) => {
+                        if (!line || !line.startsWith('data: ')) return;
+                        const dataStr = line.slice(6).trim(); 
+                        if (!dataStr) return;
+                        try {
+                            const data = JSON.parse(dataStr);
+                            if (data.log) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-blue-500"></i><span class="text-[14px] text-gray-700">${data.log}</span></div></div>`; els.canvas.scrollTop = els.canvas.scrollHeight; }
+                            if (data.done) { 
+                                compiledPayload = data.payload; 
+                                logContainer.innerHTML += `<div class="flex items-center justify-between mt-2"><div class="flex items-center gap-3"><i class="ph-bold ph-check-circle text-theme-600"></i><span class="text-[14px] text-theme-700 font-bold">Bespoke Slide Deck Compiled. Transferring...</span></div></div>`;
+                                sendTelemetry('slides', activeModelId, 'success');
+                                streamCompleted = true;
+                            }
+                            if (data.error) { 
+                                logContainer.innerHTML += `<div class="text-red-500 font-medium">Error: ${data.error}</div>`; 
+                                sendTelemetry('slides', activeModelId, 'error', data.error);
+                                streamCompleted = true;
+                            }
+                        } catch (e) {}
+                    };
+                    
+                    while (true) {
+                        const { done, value } = await reader.read();
+                        if (value) {
+                            buffer += decoder.decode(value, { stream: true }); 
+                            let lines = buffer.split('\n'); 
+                            buffer = lines.pop();
+                            for (const line of lines) {
+                                handlePresLine(line);
+                                if (streamCompleted) break;
+                            }
+                        }
+                        if (done) {
+                            if (buffer && buffer.trim()) handlePresLine(buffer.trim());
+                            break;
+                        }
+                        if (streamCompleted) {
+                            try { reader.cancel().catch(() => {}); } catch (_) {}
+                            break;
                         }
                     }
+                    if (compiledPayload || streamCompleted) break;
+                    throw new Error('Presentation stream closed early');
+                } catch (attemptErr) {
+                    lastPresErr = attemptErr;
+                    if (presAttempt < 2) {
+                        logContainer.innerHTML += `<div class="text-amber-600 text-[13px]">Connection hiccup — automatically retrying bespoke deck synthesis...</div>`;
+                        await new Promise(r => setTimeout(r, 900));
+                    } else {
+                        throw lastPresErr;
+                    }
                 }
-                if (done) break;
             }
             await new Promise(r => setTimeout(r, 1000));
             logContainer.parentElement.parentElement.remove();

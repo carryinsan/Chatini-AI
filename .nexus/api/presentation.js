@@ -2,29 +2,58 @@ export const config = { runtime: 'edge' };
 export const maxDuration = 300;
 
 // ============================================================================
-// ARIXAI PRESENTATION STUDIO — V4 (Arix AI Studio Pro v8)
+// ARIXAI PRESENTATION STUDIO — V5 (Bespoke Custom Visual Engine)
+// - Live Custom Design-System DNA synthesized per prompt (NOT pre-defined sets!)
+// - 20 broadcast-grade 16:9 visual archetypes (LAYOUTS_V5; LAYOUTS_V4 preserved)
 // - Unlimited custom user-demanded length (1 to 60 slides) with chunked
-//   parallel batch generation so long decks never truncate.
-// - 12 broadcast-grade 16:9 slide archetypes with anti-monotony rhythm control.
-// - LIVE IMAGE SEARCH ONLY (Wikimedia, Openverse, Unsplash, Pexels, Tavily).
-//   Strictly ZERO AI image generation & ZERO fake procedural SVG art.
-// - Per-slide AI co-editor action (`action: 'edit_slide'`).
+//   parallel batch generation + 8s SSE keep-alive heartbeats.
+// - 100% KEYLESS LIVE IMAGE SEARCH ONLY (7 open web sources, ZERO external
+//   paid image API keys, ZERO AI image generation, ZERO procedural fake art).
+// - Per-slide AI co-editor (`action: 'edit_slide'`) & Live Custom Design DNA
+//   Regenerator (`action: 'regenerate_design'`).
 // - Preserves full SSE contract: { log }, { done: true, payload }, { error }.
 // ============================================================================
 import { searchLiveImages } from './image-search.js';
 
-const VERSION = 'arix-presentation-4.0.0';
+const VERSION = 'arix-presentation-6.0.0-atelier';
+
+export const PREMIUM_FONT_PAIRINGS = Object.freeze([
+  { id: 'editorial-serif', name: 'Editorial Serif', tagline: 'Playfair Display + Inter', webHeading: "'Playfair Display','Georgia',serif", webBody: "'Inter',system-ui,sans-serif", webMono: "'JetBrains Mono',monospace", pptxHeading: 'Georgia', pptxBody: 'Calibri', headingWeight: 800, headingTracking: '-0.025em' },
+  { id: 'modern-geometric', name: 'Modern Geometric', tagline: 'Space Grotesk + Plus Jakarta Sans', webHeading: "'Space Grotesk','Plus Jakarta Sans',sans-serif", webBody: "'Plus Jakarta Sans','Inter',sans-serif", webMono: "'JetBrains Mono',monospace", pptxHeading: 'Segoe UI', pptxBody: 'Calibri', headingWeight: 700, headingTracking: '-0.03em' },
+  { id: 'executive-minimal', name: 'Executive Minimal', tagline: 'Outfit + Inter', webHeading: "'Outfit','Plus Jakarta Sans',sans-serif", webBody: "'Inter',system-ui,sans-serif", webMono: "'JetBrains Mono',monospace", pptxHeading: 'Segoe UI', pptxBody: 'Segoe UI', headingWeight: 700, headingTracking: '-0.02em' },
+  { id: 'swiss-precision', name: 'Swiss Precision', tagline: 'Syne + DM Sans', webHeading: "'Syne','Plus Jakarta Sans',sans-serif", webBody: "'DM Sans','Inter',sans-serif", webMono: "'JetBrains Mono',monospace", pptxHeading: 'Arial Black', pptxBody: 'Arial', headingWeight: 800, headingTracking: '-0.03em' },
+  { id: 'classic-academic', name: 'Classic Academic', tagline: 'Cormorant Garamond + Source Sans 3', webHeading: "'Cormorant Garamond','Georgia',serif", webBody: "'Source Sans 3','Inter',sans-serif", webMono: "'JetBrains Mono',monospace", pptxHeading: 'Garamond', pptxBody: 'Calibri', headingWeight: 700, headingTracking: '-0.01em' },
+  { id: 'fintech-mono', name: 'Fintech & Engineering', tagline: 'Sora + IBM Plex Sans', webHeading: "'Sora','Plus Jakarta Sans',sans-serif", webBody: "'IBM Plex Sans','Inter',sans-serif", webMono: "'JetBrains Mono',monospace", pptxHeading: 'Trebuchet MS', pptxBody: 'Segoe UI', headingWeight: 700, headingTracking: '-0.025em' },
+  { id: 'warm-humanist', name: 'Warm Humanist', tagline: 'Fraunces + Plus Jakarta Sans', webHeading: "'Fraunces','Georgia',serif", webBody: "'Plus Jakarta Sans','Inter',sans-serif", webMono: "'JetBrains Mono',monospace", pptxHeading: 'Cambria', pptxBody: 'Calibri', headingWeight: 700, headingTracking: '-0.02em' },
+  { id: 'bold-keynote', name: 'Bold Keynote', tagline: 'Bricolage Grotesque + Inter', webHeading: "'Bricolage Grotesque','Plus Jakarta Sans',sans-serif", webBody: "'Inter',system-ui,sans-serif", webMono: "'JetBrains Mono',monospace", pptxHeading: 'Segoe UI Semibold', pptxBody: 'Segoe UI', headingWeight: 800, headingTracking: '-0.03em' }
+]);
+
+export const PREMIUM_TEXTURES = Object.freeze([
+  'fine-paper',
+  'silk-aurora',
+  'blueprint-grid',
+  'linen-weave',
+  'halftone-dots',
+  'obsidian-glass',
+  'editorial-frame',
+  'clean-matte'
+]);
+
+export const CARD_STYLES = Object.freeze(['elevated', 'glass', 'bordered', 'editorial']);
 const DEFAULT_SLIDE_COUNT = 12;
 const MIN_SLIDES = 1;
 const MAX_SLIDES = 60;
-const BATCH_SIZE = 8;
-const MAX_TOPIC_CHARS = 3000;
-const MAX_CONTEXT_CHARS = 18000;
+const BATCH_SIZE = 7;
+const MAX_TOPIC_CHARS = 3500;
+const MAX_CONTEXT_CHARS = 22000;
 const GEMINI_MODEL_PRIMARY = process.env.GEMINI_PRESENTATION_MODEL || 'gemini-2.5-flash';
+const GEMINI_MODEL_LITE = 'gemini-2.5-flash-lite';
 const GEMINI_MODEL_FALLBACK = process.env.GEMINI_PRESENTATION_FALLBACK_MODEL || 'gemini-2.0-flash';
-const GROQ_MODEL = process.env.GROQ_PRESENTATION_MODEL || 'llama-3.3-70b-versatile';
-const REQUEST_TIMEOUT_MS = 65_000;
+const GROQ_MODEL_PRIMARY = process.env.GROQ_PRESENTATION_MODEL || 'llama-3.3-70b-versatile';
+const GROQ_MODEL_FAST = 'llama-3.1-8b-instant';
+const REQUEST_TIMEOUT_MS = 28_000;
 
+// Preserved 12-layout export for backward compatibility
 export const LAYOUTS_V4 = Object.freeze([
   'title_slide',
   'section_divider',
@@ -40,24 +69,45 @@ export const LAYOUTS_V4 = Object.freeze([
   'closing_cta'
 ]);
 
+// Expanded 20-archetype visual studio engine
+export const LAYOUTS_V5 = Object.freeze([
+  ...LAYOUTS_V4,
+  'photo_collage_trio',
+  'stat_hero_split',
+  'process_chevron_flow',
+  'pros_cons_duel',
+  'case_study_spotlight',
+  'swot_quadrant',
+  'funnel_pyramid',
+  'architectural_layers'
+]);
+
 const IMAGE_LAYOUTS = new Set([
   'title_slide',
   'section_divider',
   'split_image_text',
   'split_text_image',
   'full_image_quote',
-  'closing_cta'
+  'closing_cta',
+  'photo_collage_trio',
+  'stat_hero_split',
+  'case_study_spotlight'
 ]);
+
+const MULTI_IMAGE_LAYOUTS = new Set(['photo_collage_trio']);
 
 export const THEME_PALETTES = Object.freeze([
-  { id: 'obsidian-aurora', name: 'Obsidian Aurora', mode: 'dark', bg: '#080D1A', surface: '#111A2E', surfaceAlt: '#17233D', ink: '#F8FAFC', muted: '#CBD5E1', a: '#38BDF8', b: '#A78BFA', c: '#34D399', headingFont: 'Segoe UI', bodyFont: 'Segoe UI' },
-  { id: 'swiss-paper', name: 'Swiss Editorial', mode: 'light', bg: '#F7F6F2', surface: '#FFFFFF', surfaceAlt: '#EEF0F4', ink: '#0F172A', muted: '#334155', a: '#1D4ED8', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI' },
-  { id: 'deep-cobalt', name: 'Deep Cobalt', mode: 'dark', bg: '#061121', surface: '#0E1F3A', surfaceAlt: '#152B4D', ink: '#F8FAFC', muted: '#CBD5E1', a: '#60A5FA', b: '#2DD4BF', c: '#C084FC', headingFont: 'Segoe UI', bodyFont: 'Segoe UI' },
-  { id: 'executive-gold', name: 'Executive Gold', mode: 'dark', bg: '#0F0C08', surface: '#1C1610', surfaceAlt: '#261E16', ink: '#FFFDF7', muted: '#DDD2BE', a: '#F59E0B', b: '#FBBF24', c: '#FB923C', headingFont: 'Georgia', bodyFont: 'Segoe UI' },
-  { id: 'forest-ink', name: 'Forest Ink', mode: 'dark', bg: '#06130E', surface: '#0D221A', surfaceAlt: '#133025', ink: '#F0FDF4', muted: '#C7E2D6', a: '#34D399', b: '#22D3EE', c: '#A3E635', headingFont: 'Segoe UI', bodyFont: 'Segoe UI' },
-  { id: 'editorial-warm', name: 'Editorial Warm', mode: 'light', bg: '#FCF9F2', surface: '#FFFFFF', surfaceAlt: '#F3ECE1', ink: '#1C1917', muted: '#44403C', a: '#C2410C', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI' }
+  { id: 'obsidian-aurora', name: 'Obsidian Aurora', mode: 'dark', bg: '#080D1A', surface: '#111A2E', surfaceAlt: '#17233D', ink: '#F8FAFC', muted: '#CBD5E1', a: '#38BDF8', b: '#A78BFA', c: '#34D399', headingFont: 'Segoe UI', bodyFont: 'Segoe UI', motif: 'aurora', radius: 12 },
+  { id: 'swiss-paper', name: 'Swiss Editorial', mode: 'light', bg: '#F7F6F2', surface: '#FFFFFF', surfaceAlt: '#EEF0F4', ink: '#0F172A', muted: '#334155', a: '#1D4ED8', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI', motif: 'editorial_rule', radius: 8 },
+  { id: 'deep-cobalt', name: 'Deep Cobalt', mode: 'dark', bg: '#061121', surface: '#0E1F3A', surfaceAlt: '#152B4D', ink: '#F8FAFC', muted: '#CBD5E1', a: '#60A5FA', b: '#2DD4BF', c: '#C084FC', headingFont: 'Segoe UI', bodyFont: 'Segoe UI', motif: 'grid', radius: 10 },
+  { id: 'executive-gold', name: 'Executive Gold', mode: 'dark', bg: '#0F0C08', surface: '#1C1610', surfaceAlt: '#261E16', ink: '#FFFDF7', muted: '#DDD2BE', a: '#F59E0B', b: '#FBBF24', c: '#FB923C', headingFont: 'Georgia', bodyFont: 'Segoe UI', motif: 'editorial_rule', radius: 8 },
+  { id: 'forest-ink', name: 'Forest Ink', mode: 'dark', bg: '#06130E', surface: '#0D221A', surfaceAlt: '#133025', ink: '#F0FDF4', muted: '#C7E2D6', a: '#34D399', b: '#22D3EE', c: '#A3E635', headingFont: 'Segoe UI', bodyFont: 'Segoe UI', motif: 'aurora', radius: 12 },
+  { id: 'editorial-warm', name: 'Editorial Warm', mode: 'light', bg: '#FCF9F2', surface: '#FFFFFF', surfaceAlt: '#F3ECE1', ink: '#1C1917', muted: '#44403C', a: '#C2410C', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI', motif: 'minimal', radius: 10 }
 ]);
 
+// ============================================================================
+// COLOR, CONTRAST & STRING UTILITIES
+// ============================================================================
 function cleanString(value, maxChars = 4000) {
   if (value == null) return '';
   return String(value)
@@ -82,6 +132,128 @@ function clampInt(value, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+function normalizeHex(raw, fallback) {
+  const s = String(raw || '').trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(s)) return `#${s.toUpperCase()}`;
+  if (/^[0-9a-fA-F]{3}$/.test(s)) {
+    return `#${s.split('').map(ch => ch + ch).join('').toUpperCase()}`;
+  }
+  return fallback;
+}
+
+function hexLuminance(hex) {
+  const h = normalizeHex(hex, '#080D1A').slice(1);
+  const rgb = [0, 2, 4].map(i => {
+    const c = parseInt(h.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+}
+
+function contrastRatio(h1, h2) {
+  const l1 = hexLuminance(h1);
+  const l2 = hexLuminance(h2);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function adjustHexBrightness(hex, delta) {
+  const h = normalizeHex(hex, '#0F172A').slice(1);
+  const parts = [0, 2, 4].map(i => {
+    const v = parseInt(h.slice(i, i + 2), 16);
+    const nv = Math.max(0, Math.min(255, Math.round(v + delta)));
+    return nv.toString(16).padStart(2, '0');
+  });
+  return `#${parts.join('').toUpperCase()}`;
+}
+
+export function validateAndContrastGuardPalette(rawDesign, fallbackTheme) {
+  const fb = fallbackTheme || THEME_PALETTES[0];
+  if (!rawDesign || typeof rawDesign !== 'object') return { ...fb };
+
+  const bg = normalizeHex(rawDesign.bg, fb.bg);
+  const bgLum = hexLuminance(bg);
+  const mode = bgLum > 0.42 ? 'light' : 'dark';
+
+  let surface = normalizeHex(rawDesign.surface, mode === 'light' ? '#FFFFFF' : adjustHexBrightness(bg, 14));
+  if (Math.abs(hexLuminance(surface) - bgLum) < 0.012) {
+    surface = mode === 'light' ? '#FFFFFF' : adjustHexBrightness(bg, 16);
+  }
+  let surfaceAlt = normalizeHex(rawDesign.surfaceAlt, mode === 'light' ? adjustHexBrightness(bg, -12) : adjustHexBrightness(surface, 12));
+
+  let ink = normalizeHex(rawDesign.ink, mode === 'light' ? '#0F172A' : '#F8FAFC');
+  if (contrastRatio(ink, bg) < 6.5 || contrastRatio(ink, surface) < 5.5) {
+    ink = mode === 'light' ? '#0F172A' : '#F8FAFC';
+  }
+  let muted = normalizeHex(rawDesign.muted, mode === 'light' ? '#334155' : '#CBD5E1');
+  if (contrastRatio(muted, bg) < 4.5 || contrastRatio(muted, surface) < 4.2) {
+    muted = mode === 'light' ? '#334155' : '#CBD5E1';
+  }
+
+  let a = normalizeHex(rawDesign.a || rawDesign.accentPrimary, fb.a);
+  if (contrastRatio(a, bg) < 3.2) a = mode === 'light' ? '#1D4ED8' : '#38BDF8';
+  let b = normalizeHex(rawDesign.b || rawDesign.accentSecondary, fb.b);
+  if (contrastRatio(b, bg) < 3.0) b = mode === 'light' ? '#0F766E' : '#A78BFA';
+  let c = normalizeHex(rawDesign.c || rawDesign.accentTertiary, fb.c);
+  if (contrastRatio(c, bg) < 3.0) c = mode === 'light' ? '#B45309' : '#34D399';
+
+  const headingFontRaw = cleanString(rawDesign.headingFont || fb.headingFont, 40);
+  const requestedPairingId = cleanString(rawDesign.fontPairing || '', 40).toLowerCase();
+  let pairing = PREMIUM_FONT_PAIRINGS.find(p => p.id === requestedPairingId);
+  if (!pairing) {
+    if (/playfair|editorial|luxury/i.test(headingFontRaw + ' ' + (rawDesign.mood || ''))) pairing = PREMIUM_FONT_PAIRINGS[0];
+    else if (/garamond|academic|law|history|research/i.test(headingFontRaw + ' ' + (rawDesign.mood || ''))) pairing = PREMIUM_FONT_PAIRINGS[4];
+    else if (/fraunces|cambria|warm|culture|humanist/i.test(headingFontRaw + ' ' + (rawDesign.mood || ''))) pairing = PREMIUM_FONT_PAIRINGS[6];
+    else if (/syne|swiss|architect|bold/i.test(headingFontRaw + ' ' + (rawDesign.mood || ''))) pairing = PREMIUM_FONT_PAIRINGS[3];
+    else if (/sora|fintech|cloud|cyber|data|quant/i.test(headingFontRaw + ' ' + (rawDesign.mood || ''))) pairing = PREMIUM_FONT_PAIRINGS[5];
+    else if (/georgia|serif/i.test(headingFontRaw)) pairing = PREMIUM_FONT_PAIRINGS[0];
+    else pairing = mode === 'light' ? PREMIUM_FONT_PAIRINGS[2] : PREMIUM_FONT_PAIRINGS[1];
+  }
+  const headingFont = pairing.pptxHeading;
+  const bodyFont = pairing.pptxBody;
+  const motif = ['aurora', 'grid', 'editorial_rule', 'minimal'].includes(rawDesign.motif) ? rawDesign.motif : (mode === 'light' ? 'editorial_rule' : 'aurora');
+  const rawTex = cleanString(rawDesign.texture || '', 32).toLowerCase();
+  const texture = PREMIUM_TEXTURES.includes(rawTex)
+    ? rawTex
+    : (motif === 'grid' ? 'blueprint-grid' : motif === 'editorial_rule' ? (mode === 'light' ? 'fine-paper' : 'editorial-frame') : motif === 'minimal' ? 'clean-matte' : (mode === 'light' ? 'linen-weave' : 'obsidian-glass'));
+  const rawCardStyle = cleanString(rawDesign.cardStyle || '', 24).toLowerCase();
+  const cardStyle = CARD_STYLES.includes(rawCardStyle)
+    ? rawCardStyle
+    : (mode === 'light' ? 'editorial' : (texture === 'obsidian-glass' ? 'glass' : 'elevated'));
+  const transition = ['fade', 'slide', 'zoom'].includes(rawDesign.transition) ? rawDesign.transition : 'fade';
+  const radius = clampInt(rawDesign.radius, 4, 18, mode === 'light' ? 8 : 12);
+  const name = strictCharLimit(rawDesign.name || rawDesign.designName || 'Custom Bespoke Studio', 42);
+
+  return {
+    id: `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24) || 'bespoke'}`,
+    name,
+    isCustomBespoke: true,
+    mode,
+    bg,
+    surface,
+    surfaceAlt,
+    ink,
+    muted,
+    a,
+    b,
+    c,
+    fontPairing: pairing.id,
+    fontPairingName: pairing.name,
+    headingFont,
+    bodyFont,
+    webHeading: pairing.webHeading,
+    webBody: pairing.webBody,
+    webMono: pairing.webMono,
+    headingWeight: pairing.headingWeight,
+    headingTracking: pairing.headingTracking,
+    motif,
+    texture,
+    cardStyle,
+    transition,
+    radius,
+    mood: strictCharLimit(rawDesign.mood || 'Editorial bespoke aesthetic', 80)
+  };
+}
+
 export function detectSlideCount(input) {
   if (input && input.slideCount != null && Number.isFinite(Number(input.slideCount)) && Number(input.slideCount) > 0) {
     return clampInt(input.slideCount, MIN_SLIDES, MAX_SLIDES, DEFAULT_SLIDE_COUNT);
@@ -96,18 +268,47 @@ export function detectSlideCount(input) {
   return DEFAULT_SLIDE_COUNT;
 }
 
-function chooseTheme(topic, requestedThemeId = '') {
-  if (requestedThemeId) {
+function chooseFallbackTheme(topic, requestedThemeId = '') {
+  if (requestedThemeId && requestedThemeId !== 'auto' && requestedThemeId !== 'custom') {
     const exact = THEME_PALETTES.find(t => t.id === requestedThemeId || t.name.toLowerCase() === String(requestedThemeId).toLowerCase());
     if (exact) return exact;
   }
   const t = String(topic || '').toLowerCase();
-  if (/\b(academic|research|history|law|literature|education|school|policy|report)\b/.test(t)) return THEME_PALETTES[1]; // Swiss Editorial
-  if (/\b(climate|sustainability|biology|nature|environment|health|agriculture|green)\b/.test(t)) return THEME_PALETTES[4]; // Forest Ink
-  if (/\b(finance|luxury|investor|revenue|strategy|board|executive|wealth|business)\b/.test(t)) return THEME_PALETTES[3]; // Executive Gold
-  if (/\b(culture|art|food|travel|design|brand|story|humanities)\b/.test(t)) return THEME_PALETTES[5]; // Editorial Warm
-  if (/\b(cloud|cyber|enterprise|data|saas|architecture|engineering)\b/.test(t)) return THEME_PALETTES[2]; // Deep Cobalt
-  return THEME_PALETTES[0]; // Obsidian Aurora
+  if (/\b(academic|research|history|law|literature|education|school|policy|report)\b/.test(t)) return THEME_PALETTES[1];
+  if (/\b(climate|sustainability|biology|nature|environment|health|agriculture|green)\b/.test(t)) return THEME_PALETTES[4];
+  if (/\b(finance|luxury|investor|revenue|strategy|board|executive|wealth|business)\b/.test(t)) return THEME_PALETTES[3];
+  if (/\b(culture|art|food|travel|design|brand|story|humanities)\b/.test(t)) return THEME_PALETTES[5];
+  if (/\b(cloud|cyber|enterprise|data|saas|architecture|engineering)\b/.test(t)) return THEME_PALETTES[2];
+  return THEME_PALETTES[0];
+}
+
+function repairTruncatedJson(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return null;
+  // Remove trailing commas before } or ]
+  s = s.replace(/,\s*([}\]])/g, '$1');
+  try { return JSON.parse(s); } catch {}
+  // Attempt balanced closing for truncated edge streams
+  let inStr = false, esc = false;
+  const stack = [];
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (esc) { esc = false; continue; }
+    if (ch === '\\') { esc = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (!inStr) {
+      if (ch === '{') stack.push('}');
+      else if (ch === '[') stack.push(']');
+      else if ((ch === '}' || ch === ']') && stack.length && stack[stack.length - 1] === ch) stack.pop();
+    }
+  }
+  let patched = s;
+  if (inStr) patched += '"';
+  patched = patched.replace(/,\s*$/, '');
+  while (stack.length) patched += stack.pop();
+  patched = patched.replace(/,\s*([}\]])/g, '$1');
+  try { return JSON.parse(patched); } catch {}
+  return null;
 }
 
 function safeJSONParse(value) {
@@ -117,7 +318,10 @@ function safeJSONParse(value) {
   try { return JSON.parse(text); } catch {}
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced) {
-    try { return JSON.parse(fenced[1].trim()); } catch {}
+    const inner = fenced[1].trim();
+    try { return JSON.parse(inner); } catch {}
+    const repaired = repairTruncatedJson(inner);
+    if (repaired) return repaired;
   }
   const firstObj = text.indexOf('{');
   const firstArr = text.indexOf('[');
@@ -125,28 +329,56 @@ function safeJSONParse(value) {
   if (start !== -1) {
     const end = text[start] === '[' ? text.lastIndexOf(']') : text.lastIndexOf('}');
     if (end > start) {
-      try { return JSON.parse(text.slice(start, end + 1)); } catch {}
+      const slice = text.slice(start, end + 1);
+      try { return JSON.parse(slice); } catch {}
+      const repaired = repairTruncatedJson(slice);
+      if (repaired) return repaired;
     }
+    const repairedTail = repairTruncatedJson(text.slice(start));
+    if (repairedTail) return repairedTail;
   }
   return null;
 }
 
+// ============================================================================
+// HARDENED DUAL-PROVIDER LLM CALLER WITH KEY ROTATION & 429 COOLDOWN
+// ============================================================================
+const KEY_COOLDOWN_UNTIL = new Map();
+function isKeyCoolingDown(tag) {
+  const until = KEY_COOLDOWN_UNTIL.get(tag);
+  if (!until) return false;
+  if (Date.now() >= until) { KEY_COOLDOWN_UNTIL.delete(tag); return false; }
+  return true;
+}
+function markKeyCooldown(tag, ms = 30_000) {
+  KEY_COOLDOWN_UNTIL.set(tag, Date.now() + ms);
+}
+function rotateKeys(keys, offset = 0) {
+  if (!Array.isArray(keys) || keys.length <= 1 || !offset) return keys || [];
+  const shift = ((offset % keys.length) + keys.length) % keys.length;
+  return keys.slice(shift).concat(keys.slice(0, shift));
+}
+
 function getGeminiKeys() {
-  return [
+  return Array.from(new Set([
     process.env.GEMINI_API_KEY_1,
     process.env.GEMINI_API_KEY_2,
     process.env.GEMINI_API_KEY_3,
+    process.env.GEMINI_API_KEY_4,
+    process.env.GEMINI_API_KEY_5,
+    process.env.GEMINI_API_KEY_6,
     process.env.GEMINI_API_KEY
-  ].filter(Boolean);
+  ].filter(Boolean)));
 }
 
 function getGroqKeys() {
-  return [
+  return Array.from(new Set([
     process.env.GROQ_API_KEY,
     process.env.GROQ_API_KEY_1,
     process.env.GROQ_API_KEY_2,
-    process.env.GROQ_API_KEY_3
-  ].filter(Boolean);
+    process.env.GROQ_API_KEY_3,
+    process.env.GROQ_KEY
+  ].filter(Boolean)));
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
@@ -159,118 +391,169 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_M
   }
 }
 
-async function callLLMJson(prompt, sendLog, label = 'Architect') {
-  const geminiKeys = getGeminiKeys();
-  const groqKeys = getGroqKeys();
+async function callLLMJson(prompt, sendLog, label = 'Architect', { keyOffset = 0, temperature = 0.52, maxTokens = 8192, preferGroq = false } = {}) {
+  const geminiKeys = rotateKeys(getGeminiKeys(), keyOffset);
+  const groqKeys = rotateKeys(getGroqKeys(), keyOffset);
 
-  // Try Gemini first for rich structured JSON
-  for (const model of [GEMINI_MODEL_PRIMARY, GEMINI_MODEL_FALLBACK]) {
-    for (const key of geminiKeys) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-        const res = await fetchWithTimeout(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.55,
-              responseMimeType: 'application/json',
-              maxOutputTokens: 8192
+  const tryGemini = async () => {
+    for (const model of [GEMINI_MODEL_PRIMARY, GEMINI_MODEL_LITE, GEMINI_MODEL_FALLBACK]) {
+      let tries = 0;
+      for (const key of geminiKeys) {
+        if (tries >= 2) break;
+        const tag = `g:${model}:${key.slice(-8)}`;
+        if (isKeyCoolingDown(tag)) continue;
+        tries++;
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+          const genCfg = { temperature, responseMimeType: 'application/json', maxOutputTokens: maxTokens };
+          if (/gemini-2\.5/i.test(model)) genCfg.thinkingConfig = { thinkingBudget: 0 };
+          const res = await fetchWithTimeout(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: genCfg
+            })
+          }, 18_000);
+          if (!res.ok) {
+            if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 404) {
+              markKeyCooldown(tag, res.status === 429 ? 25_000 : 120_000);
             }
-          })
-        });
-        if (!res.ok) continue;
-        const data = await res.json();
-        const raw = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
-        const parsed = safeJSONParse(raw);
-        if (parsed) return parsed;
-      } catch (e) {
-        if (sendLog) sendLog(`[${label}] Retrying primary model...`);
+            continue;
+          }
+          const data = await res.json();
+          const raw = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+          const parsed = safeJSONParse(raw);
+          if (parsed) return parsed;
+        } catch {
+          if (sendLog) sendLog(`[${label}] Switching to backup model...`);
+        }
       }
     }
-  }
+    return null;
+  };
 
-  // Fallback to Groq JSON mode
-  for (const key of groqKeys) {
-    try {
-      const res = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${key}`
-        },
-        body: JSON.stringify({
-          model: GROQ_MODEL,
-          temperature: 0.5,
-          response_format: { type: 'json_object' },
-          max_tokens: 8000,
-          messages: [
-            { role: 'system', content: 'You are a world-class presentation designer and content strategist. Always return valid, strict JSON matching the requested schema.' },
-            { role: 'user', content: prompt }
-          ]
-        })
-      });
-      if (!res.ok) continue;
-      const data = await res.json();
-      const raw = data?.choices?.[0]?.message?.content || '';
-      const parsed = safeJSONParse(raw);
-      if (parsed) return parsed;
-    } catch {}
-  }
+  const tryGroq = async () => {
+    for (const groqModel of [GROQ_MODEL_PRIMARY, GROQ_MODEL_FAST]) {
+      let tries = 0;
+      for (const key of groqKeys) {
+        if (tries >= 2) break;
+        const tag = `q:${groqModel}:${key.slice(-8)}`;
+        if (isKeyCoolingDown(tag)) continue;
+        tries++;
+        try {
+          const res = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+            body: JSON.stringify({
+              model: groqModel,
+              temperature: Math.min(temperature, 0.5),
+              response_format: { type: 'json_object' },
+              max_tokens: Math.min(7500, maxTokens),
+              messages: [
+                { role: 'system', content: 'You are an elite presentation creative director and visual storyteller. Always return valid, strict JSON matching the requested schema.' },
+                { role: 'user', content: prompt.slice(0, 20000) }
+              ]
+            })
+          }, 18_000);
+          if (!res.ok) {
+            if (res.status === 429 || res.status === 401 || res.status === 403 || res.status === 404) {
+              markKeyCooldown(tag, res.status === 429 ? 25_000 : 120_000);
+            }
+            continue;
+          }
+          const data = await res.json();
+          const raw = data?.choices?.[0]?.message?.content || '';
+          const parsed = safeJSONParse(raw);
+          if (parsed) return parsed;
+        } catch {}
+      }
+    }
+    return null;
+  };
 
-  return null;
+  if (preferGroq && groqKeys.length > 0) {
+    return (await tryGroq()) || (await tryGemini());
+  }
+  return (await tryGemini()) || (await tryGroq());
 }
 
 // ============================================================================
-// ANTI-MONOTONY RHYTHM & SCHEMA NORMALIZER
+// ANTI-MONOTONY RHYTHM & 20-ARCHETYPE SCHEMA NORMALIZER + AUTO-REPAIR
 // ============================================================================
-function pickDiverseLayout(requested, index, total, prevLayout) {
+function pickDiverseLayout(requested, index, total, prevLayout, prevPrevLayout = '') {
   if (index === 0) return 'title_slide';
   if (total >= 3 && index === total - 1) {
     return requested === 'full_image_quote' ? 'full_image_quote' : 'closing_cta';
   }
-  const clean = LAYOUTS_V4.includes(requested) ? requested : 'split_image_text';
-  if (clean !== prevLayout && clean !== 'title_slide') return clean;
+  const clean = LAYOUTS_V5.includes(requested) ? requested : 'split_image_text';
+  if (clean !== prevLayout && clean !== prevPrevLayout && clean !== 'title_slide') return clean;
 
   const rotation = [
     'split_image_text',
-    'kpi_spotlight',
+    'stat_hero_split',
     'bento_grid',
-    'split_text_image',
-    'comparison_matrix',
-    'timeline_roadmap',
+    'photo_collage_trio',
     'data_chart',
+    'process_chevron_flow',
+    'split_text_image',
+    'kpi_spotlight',
+    'comparison_matrix',
+    'case_study_spotlight',
+    'timeline_roadmap',
+    'pros_cons_duel',
+    'architectural_layers',
+    'funnel_pyramid',
+    'swot_quadrant',
     'full_image_quote',
-    'bullet_points',
-    'section_divider'
+    'section_divider',
+    'bullet_points'
   ];
   for (let i = 0; i < rotation.length; i++) {
     const candidate = rotation[(index + i) % rotation.length];
-    if (candidate !== prevLayout) return candidate;
+    if (candidate !== prevLayout && candidate !== prevPrevLayout) return candidate;
   }
   return 'split_image_text';
 }
 
-function normalizeSlideV4(raw, index, total, prevLayout, topic) {
-  const layout = pickDiverseLayout(raw?.layout, index, total, prevLayout);
+function clampChartScaleIfNeeded(chart) {
+  if (!chart || !Array.isArray(chart.values) || chart.values.length < 2) return chart;
+  const nums = chart.values.map(v => Number(v) || 0);
+  const nonZero = nums.filter(v => v > 0);
+  if (nonZero.length >= 2) {
+    const maxV = Math.max(...nonZero);
+    const minV = Math.min(...nonZero);
+    if (minV > 0 && maxV / minV > 40) {
+      // Preserve readability when values span orders of magnitude
+      return {
+        ...chart,
+        values: nums.map(v => v > 0 ? Number(Math.log10(v).toFixed(2)) : 0),
+        unit: chart.unit ? `log10(${chart.unit})` : 'log10 scale'
+      };
+    }
+  }
+  return { ...chart, values: nums };
+}
+
+function normalizeSlideV5(raw, index, total, prevLayout, prevPrevLayout, topic) {
+  const layout = pickDiverseLayout(raw?.layout, index, total, prevLayout, prevPrevLayout);
   const title = strictCharLimit(raw?.title || (index === 0 ? topic : `Key Insight ${index + 1}`), 95);
-  const subtitle = strictCharLimit(raw?.subtitle || '', 160);
-  const kicker = strictCharLimit(raw?.kicker || raw?.tag || '', 40);
-  const bullets = Array.isArray(raw?.bullets)
+  const subtitle = strictCharLimit(raw?.subtitle || '', 165);
+  const kicker = strictCharLimit(raw?.kicker || raw?.tag || '', 42);
+  let bullets = Array.isArray(raw?.bullets)
     ? raw.bullets.map(b => strictCharLimit(b, 150)).filter(Boolean).slice(0, 6)
     : [];
 
-  const metrics = Array.isArray(raw?.metrics)
+  let metrics = Array.isArray(raw?.metrics)
     ? raw.metrics.slice(0, 4).map(m => ({
         label: strictCharLimit(m?.label || 'Metric', 45),
         value: strictCharLimit(m?.value || '—', 24),
         delta: strictCharLimit(m?.delta || '', 36),
-        note: strictCharLimit(m?.note || '', 80)
+        note: strictCharLimit(m?.note || '', 85)
       }))
     : [];
 
-  const columns = Array.isArray(raw?.columns)
+  let columns = Array.isArray(raw?.columns)
     ? raw.columns.slice(0, 4).map(c => ({
         tag: strictCharLimit(c?.tag || '', 28),
         heading: strictCharLimit(c?.heading || c?.title || 'Pillar', 55),
@@ -279,11 +562,11 @@ function normalizeSlideV4(raw, index, total, prevLayout, topic) {
       }))
     : [];
 
-  const timeline = Array.isArray(raw?.timeline)
+  let timeline = Array.isArray(raw?.timeline)
     ? raw.timeline.slice(0, 5).map((t, idx) => ({
         step: strictCharLimit(t?.step || `Phase ${idx + 1}`, 24),
         title: strictCharLimit(t?.title || `Milestone ${idx + 1}`, 55),
-        detail: strictCharLimit(t?.detail || '', 120)
+        detail: strictCharLimit(t?.detail || '', 125)
       }))
     : [];
 
@@ -291,7 +574,7 @@ function normalizeSlideV4(raw, index, total, prevLayout, topic) {
   if (raw?.table && Array.isArray(raw.table.headers) && Array.isArray(raw.table.rows)) {
     const headers = raw.table.headers.map(h => strictCharLimit(h, 40)).slice(0, 5);
     const rows = raw.table.rows.slice(0, 6).map(r =>
-      (Array.isArray(r) ? r : [r]).slice(0, headers.length).map(cell => strictCharLimit(cell, 70))
+      (Array.isArray(r) ? r : [r]).slice(0, headers.length).map(cell => strictCharLimit(cell, 72))
     );
     if (headers.length >= 2 && rows.length >= 1) table = { headers, rows };
   }
@@ -301,18 +584,164 @@ function normalizeSlideV4(raw, index, total, prevLayout, topic) {
     const labels = raw.chart.labels.map(l => strictCharLimit(l, 28)).slice(0, 8);
     const values = raw.chart.values.slice(0, labels.length).map(v => Number(v) || 0);
     if (labels.length >= 2 && values.some(v => v !== 0)) {
-      chart = {
-        type: ['bar', 'line', 'doughnut'].includes(raw.chart.type) ? raw.chart.type : 'bar',
+      const validTypes = ['bar', 'horizontal_bar', 'line', 'area', 'doughnut', 'radar'];
+      chart = clampChartScaleIfNeeded({
+        type: validTypes.includes(raw.chart.type) ? raw.chart.type : 'bar',
         seriesName: strictCharLimit(raw.chart.seriesName || 'Value', 36),
-        unit: strictCharLimit(raw.chart.unit || '', 16),
+        unit: strictCharLimit(raw.chart.unit || '', 18),
         labels,
         values
+      });
+    }
+  }
+
+  // New V5 Rich Visual Data Structures
+  let heroStat = null;
+  if (raw?.heroStat && typeof raw.heroStat === 'object') {
+    heroStat = {
+      value: strictCharLimit(raw.heroStat.value || '—', 22),
+      label: strictCharLimit(raw.heroStat.label || 'Core Benchmark', 55),
+      delta: strictCharLimit(raw.heroStat.delta || '', 38),
+      context: strictCharLimit(raw.heroStat.context || '', 140)
+    };
+  }
+
+  let prosCons = null;
+  if (raw?.prosCons && typeof raw.prosCons === 'object') {
+    const leftItems = Array.isArray(raw.prosCons.leftItems || raw.prosCons.pros)
+      ? (raw.prosCons.leftItems || raw.prosCons.pros).map(x => strictCharLimit(x, 120)).filter(Boolean).slice(0, 5)
+      : [];
+    const rightItems = Array.isArray(raw.prosCons.rightItems || raw.prosCons.cons)
+      ? (raw.prosCons.rightItems || raw.prosCons.cons).map(x => strictCharLimit(x, 120)).filter(Boolean).slice(0, 5)
+      : [];
+    if (leftItems.length || rightItems.length) {
+      prosCons = {
+        leftTitle: strictCharLimit(raw.prosCons.leftTitle || 'Advantages & Strengths', 42),
+        rightTitle: strictCharLimit(raw.prosCons.rightTitle || 'Risks & Trade-Offs', 42),
+        leftItems,
+        rightItems
       };
     }
   }
 
+  let caseStudy = null;
+  if (raw?.caseStudy && typeof raw.caseStudy === 'object') {
+    caseStudy = {
+      entity: strictCharLimit(raw.caseStudy.entity || title, 60),
+      challenge: strictCharLimit(raw.caseStudy.challenge || '', 170),
+      strategy: strictCharLimit(raw.caseStudy.strategy || '', 170),
+      result: strictCharLimit(raw.caseStudy.result || '', 170),
+      impactMetric: strictCharLimit(raw.caseStudy.impactMetric || '', 32)
+    };
+  }
+
+  let quadrants = Array.isArray(raw?.quadrants)
+    ? raw.quadrants.slice(0, 4).map((q, idx) => ({
+        tag: strictCharLimit(q?.tag || ['STRENGTHS', 'WEAKNESSES', 'OPPORTUNITIES', 'THREATS'][idx] || `Q${idx + 1}`, 26),
+        heading: strictCharLimit(q?.heading || q?.title || `Quadrant ${idx + 1}`, 48),
+        points: Array.isArray(q?.points) ? q.points.map(p => strictCharLimit(p, 95)).filter(Boolean).slice(0, 4) : []
+      }))
+    : [];
+
+  let funnel = Array.isArray(raw?.funnel)
+    ? raw.funnel.slice(0, 5).map((f, idx) => ({
+        stage: strictCharLimit(f?.stage || `Stage ${idx + 1}`, 34),
+        metric: strictCharLimit(f?.metric || '', 26),
+        detail: strictCharLimit(f?.detail || '', 110)
+      }))
+    : [];
+
+  let layers = Array.isArray(raw?.layers)
+    ? raw.layers.slice(0, 5).map((l, idx) => ({
+        tier: strictCharLimit(l?.tier || `Layer ${idx + 1}`, 30),
+        title: strictCharLimit(l?.title || `Component Tier ${idx + 1}`, 52),
+        components: Array.isArray(l?.components) ? l.components.map(c => strictCharLimit(c, 42)).filter(Boolean).slice(0, 5) : [],
+        detail: strictCharLimit(l?.detail || '', 110)
+      }))
+    : [];
+
+  let photoCaptions = Array.isArray(raw?.photoCaptions)
+    ? raw.photoCaptions.slice(0, 3).map(c => strictCharLimit(c, 95))
+    : [];
+
+  const secondaryImageQueries = Array.isArray(raw?.secondaryImageQueries)
+    ? raw.secondaryImageQueries.slice(0, 3).map(q => cleanString(q, 100)).filter(Boolean)
+    : [];
+
+  // Quality-Gate Auto-Repair: guarantee every archetype has its required visual structure
+  if (layout === 'stat_hero_split' && !heroStat) {
+    const firstM = metrics[0];
+    heroStat = {
+      value: firstM?.value || '3.4×',
+      label: firstM?.label || title,
+      delta: firstM?.delta || 'Verified Benchmark',
+      context: firstM?.note || subtitle || bullets[0] || `Primary quantitative anchor for ${topic}`
+    };
+  }
+  if (layout === 'process_chevron_flow' && timeline.length < 3) {
+    timeline = (bullets.length >= 3 ? bullets.slice(0, 5) : ['Assess Baseline', 'Design Strategy', 'Execute Core Build', 'Validate & Scale']).map((b, i) => ({
+      step: `Step 0${i + 1}`,
+      title: strictCharLimit(b.split(':')[0] || b, 42),
+      detail: strictCharLimit(b.includes(':') ? b.split(':').slice(1).join(':') : b, 110)
+    }));
+  }
+  if (layout === 'pros_cons_duel' && !prosCons) {
+    const half = Math.max(1, Math.ceil(bullets.length / 2));
+    prosCons = {
+      leftTitle: 'Key Advantages',
+      rightTitle: 'Risks & Trade-Offs',
+      leftItems: bullets.slice(0, half).length ? bullets.slice(0, half) : ['High strategic leverage', 'Measurable performance gain'],
+      rightItems: bullets.slice(half).length ? bullets.slice(half) : ['Execution complexity', 'Resource & adoption constraints']
+    };
+  }
+  if (layout === 'case_study_spotlight' && !caseStudy) {
+    caseStudy = {
+      entity: title,
+      challenge: bullets[0] || `Core bottleneck facing ${topic}`,
+      strategy: bullets[1] || 'Targeted architectural and operational execution',
+      result: bullets[2] || 'Sustained measurable improvement across key KPIs',
+      impactMetric: metrics[0]?.value || '+40%'
+    };
+  }
+  if (layout === 'swot_quadrant' && quadrants.length < 4) {
+    const defaults = ['Strengths', 'Weaknesses', 'Opportunities', 'Threats'];
+    quadrants = defaults.map((lbl, idx) => quadrants[idx] || {
+      tag: lbl.toUpperCase(),
+      heading: lbl,
+      points: [bullets[idx] || `Core ${lbl.toLowerCase()} factor for ${topic}`]
+    });
+  }
+  if (layout === 'funnel_pyramid' && funnel.length < 3) {
+    funnel = [
+      { stage: 'Foundation / Reach', metric: '100%', detail: bullets[0] || 'Broad initial inputs and baseline coverage' },
+      { stage: 'Qualification / Filter', metric: '65%', detail: bullets[1] || 'High-signal filtering and core criteria' },
+      { stage: 'Active Execution', metric: '38%', detail: bullets[2] || 'Focused implementation and iteration' },
+      { stage: 'Peak Outcome', metric: '18%', detail: bullets[3] || 'Compounding high-value impact' }
+    ];
+  }
+  if (layout === 'architectural_layers' && layers.length < 3) {
+    layers = [
+      { tier: 'Layer 1', title: 'Experience & Interface', components: ['User Touchpoints', 'Controls', 'Feedback'], detail: bullets[0] || 'Front-line interaction and delivery surface' },
+      { tier: 'Layer 2', title: 'Intelligence & Orchestration', components: ['Core Logic', 'Routing', 'Verification'], detail: bullets[1] || 'Decision engine and workflow coordination' },
+      { tier: 'Layer 3', title: 'Data & Foundation', components: ['Verified Sources', 'Storage', 'Security'], detail: bullets[2] || 'Resilient underlying infrastructure' }
+    ];
+  }
+  if (layout === 'photo_collage_trio' && photoCaptions.length < 3) {
+    photoCaptions = [
+      photoCaptions[0] || bullets[0] || `${title} — Visual Perspective 1`,
+      photoCaptions[1] || bullets[1] || `${title} — Visual Perspective 2`,
+      photoCaptions[2] || bullets[2] || `${title} — Visual Perspective 3`
+    ];
+  }
+
   const imageQuery = cleanString(raw?.imageQuery || `${topic} ${title}`, 110);
-  const imageOrientation = layout === 'split_image_text' || layout === 'split_text_image' ? 'landscape' : 'landscape';
+  const visualStyle = {
+    imageFraming: ['bleed', 'rounded', 'editorial_polaroid'].includes(raw?.visualStyle?.imageFraming)
+      ? raw.visualStyle.imageFraming
+      : (index % 3 === 0 ? 'rounded' : index % 3 === 1 ? 'editorial_polaroid' : 'bleed'),
+    accentSlot: ['a', 'b', 'c'][index % 3],
+    density: ['airy', 'balanced', 'dense'].includes(raw?.visualStyle?.density) ? raw.visualStyle.density : 'balanced'
+  };
 
   return {
     slideNumber: index + 1,
@@ -326,29 +755,39 @@ function normalizeSlideV4(raw, index, total, prevLayout, topic) {
     timeline,
     table,
     chart,
+    heroStat,
+    prosCons,
+    caseStudy,
+    quadrants,
+    funnel,
+    layers,
+    photoCaptions,
     quote: strictCharLimit(raw?.quote || (layout === 'full_image_quote' ? title : ''), 220),
     quoteAuthor: strictCharLimit(raw?.quoteAuthor || raw?.subtitle || '', 80),
-    callout: strictCharLimit(raw?.callout || '', 140),
-    speakerNotes: cleanString(raw?.speakerNotes || `${title}. ${subtitle || bullets.join(' ')}`, 700),
+    callout: strictCharLimit(raw?.callout || '', 145),
+    speakerNotes: cleanString(raw?.speakerNotes || `${title}. ${subtitle || bullets.join(' ')}`, 750),
+    visualStyle,
     imageQuery,
-    imageOrientation,
+    secondaryImageQueries,
+    imageOrientation: 'landscape',
     needsImage: IMAGE_LAYOUTS.has(layout) || Boolean(raw?.needsImage),
     imageUrl: '',
     imageAttribution: '',
     imageSource: '',
-    imageCandidates: []
+    imageCandidates: [],
+    secondaryImages: []
   };
 }
 
 // ============================================================================
-// CONCURRENT LIVE IMAGE SEARCH HYDRATION (STRICTLY ZERO AI GENERATION)
+// CONCURRENT KEYLESS LIVE IMAGE HYDRATION (SINGLE + MULTI-PHOTO COLLAGES)
 // ============================================================================
 async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
   const usedUrls = new Set();
   const targets = slides.filter(s => s.needsImage);
   if (!targets.length) return slides;
 
-  sendLog(`Searching live photography & diagrams for ${targets.length} visual slides (Live Search Only)...`);
+  sendLog(`Searching live open-web photography across 7 keyless archives for ${targets.length} visual slides...`);
 
   const concurrency = 5;
   let cursor = 0;
@@ -357,21 +796,33 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
     while (cursor < targets.length) {
       const slide = targets[cursor++];
       try {
+        const isMulti = MULTI_IMAGE_LAYOUTS.has(slide.layout);
+        const wantCount = isMulti ? 9 : 6;
         let candidates = await searchLiveImages({
           query: slide.imageQuery,
           orientation: slide.imageOrientation || 'landscape',
-          count: 6,
+          count: wantCount,
           excludeUrls: Array.from(usedUrls)
         });
 
-        // Broaden query if overly specific returned 0
-        if (!candidates.length) {
-          candidates = await searchLiveImages({
+        if (candidates.length < (isMulti ? 3 : 1)) {
+          const broader = await searchLiveImages({
             query: cleanString(`${topic} ${slide.title.split(' ').slice(0, 3).join(' ')}`, 80),
             orientation: 'landscape',
-            count: 6,
-            excludeUrls: Array.from(usedUrls)
+            count: wantCount,
+            excludeUrls: Array.from(usedUrls).concat(candidates.map(c => c.url))
           });
+          candidates = candidates.concat(broader);
+        }
+
+        if (candidates.length < (isMulti ? 3 : 1)) {
+          const topicFallback = await searchLiveImages({
+            query: cleanString(topic, 60),
+            orientation: 'landscape',
+            count: wantCount,
+            excludeUrls: Array.from(usedUrls).concat(candidates.map(c => c.url))
+          });
+          candidates = candidates.concat(topicFallback);
         }
 
         if (candidates.length) {
@@ -379,8 +830,42 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
           usedUrls.add(best.url);
           slide.imageUrl = best.url;
           slide.imageAttribution = best.attribution || best.source || 'Live Web Image';
-          slide.imageSource = best.source || 'Live Image Search';
-          slide.imageCandidates = candidates.slice(0, 6);
+          slide.imageSource = best.source || 'Keyless Live Search';
+          slide.imageCandidates = candidates.slice(0, 8);
+
+          if (isMulti) {
+            const gallery = [best];
+            // Also fetch dedicated secondary queries if provided
+            const extraQueries = (slide.secondaryImageQueries || []).slice(0, 2);
+            for (const eq of extraQueries) {
+              if (gallery.length >= 3) break;
+              const extra = await searchLiveImages({
+                query: eq,
+                orientation: 'landscape',
+                count: 4,
+                excludeUrls: Array.from(usedUrls)
+              });
+              const pick = extra.find(c => !usedUrls.has(c.url));
+              if (pick) {
+                usedUrls.add(pick.url);
+                gallery.push(pick);
+              }
+            }
+            for (const c of candidates) {
+              if (gallery.length >= 3) break;
+              if (!usedUrls.has(c.url)) {
+                usedUrls.add(c.url);
+                gallery.push(c);
+              }
+            }
+            slide.secondaryImages = gallery.slice(0, 3).map(g => ({
+              url: g.url,
+              thumbUrl: g.thumbUrl || g.url,
+              attribution: g.attribution || g.source || 'Live Web Image',
+              source: g.source || 'Keyless Live Search',
+              title: g.title || ''
+            }));
+          }
         }
       } catch {
         // Non-fatal: slide degrades cleanly to editorial typography layout
@@ -393,59 +878,76 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
 }
 
 // ============================================================================
-// DETERMINISTIC FALLBACK DECK (IF ALL LLMS ARE UNREACHABLE)
+// DETERMINISTIC FALLBACK DECK 2.0 (MULTI-ARCHETYPE, ZERO CRASH)
 // ============================================================================
 function buildDeterministicFallbackSlides(topic, slideCount) {
   const slides = [];
   let prev = '';
+  let prevPrev = '';
   for (let i = 0; i < slideCount; i++) {
-    const layout = pickDiverseLayout(null, i, slideCount, prev);
+    const layout = pickDiverseLayout(null, i, slideCount, prev, prevPrev);
+    prevPrev = prev;
     prev = layout;
-    slides.push(normalizeSlideV4({
+    slides.push(normalizeSlideV5({
       layout,
-      kicker: i === 0 ? 'EXECUTIVE BRIEFING' : `SECTION ${String(i).padStart(2, '0')}`,
-      title: i === 0 ? topic : i === slideCount - 1 ? `Key Takeaways & Next Steps` : `${topic}: Core Dimension ${i}`,
-      subtitle: i === 0 ? `A structured ${slideCount}-slide visual presentation` : `Strategic analysis and practical implications`,
+      kicker: i === 0 ? 'BESPOKE EXECUTIVE BRIEFING' : `CHAPTER ${String(i).padStart(2, '0')}`,
+      title: i === 0 ? topic : i === slideCount - 1 ? 'Key Takeaways & Strategic Action Plan' : `${topic}: Core Dimension ${i}`,
+      subtitle: i === 0 ? `A live-designed ${slideCount}-slide visual presentation` : 'Evidence-driven analysis, trade-offs, and practical implications',
       bullets: [
-        `Primary driver shaping ${topic} in this phase`,
-        `Actionable framework and measurable impact`,
-        `Critical trade-offs, risks, and execution guardrails`
+        `Primary structural driver shaping ${topic} in this stage`,
+        'Actionable execution framework with measurable outcomes',
+        'Critical trade-offs, operational guardrails, and next steps'
       ],
       metrics: layout === 'kpi_spotlight' ? [
-        { label: 'Adoption Impact', value: '3.2x', delta: '+42% YoY', note: 'Measured across benchmark cohorts' },
-        { label: 'Efficiency Gain', value: '64%', delta: 'Time saved', note: 'Streamlined workflow execution' },
-        { label: 'Quality Score', value: '96/100', delta: 'Top decile', note: 'Validated output consistency' }
+        { label: 'Adoption Velocity', value: '3.2×', delta: '+42% YoY', note: 'Measured across benchmark cohorts' },
+        { label: 'Efficiency Gain', value: '64%', delta: 'Cycle reduction', note: 'Streamlined end-to-end execution' },
+        { label: 'Reliability Index', value: '96/100', delta: 'Top decile', note: 'Consistent verified output quality' }
       ] : [],
-      timeline: layout === 'timeline_roadmap' ? [
-        { step: 'Phase 1', title: 'Discovery & Alignment', detail: 'Define scope, stakeholders, and baseline metrics.' },
-        { step: 'Phase 2', title: 'Architecture & Build', detail: 'Implement core capabilities with iterative reviews.' },
-        { step: 'Phase 3', title: 'Validation & Launch', detail: 'Stress-test deliverables and roll out at scale.' },
-        { step: 'Phase 4', title: 'Optimization', detail: 'Measure outcomes and compound continuous gains.' }
+      timeline: (layout === 'timeline_roadmap' || layout === 'process_chevron_flow') ? [
+        { step: 'Phase 1', title: 'Discovery & Baseline', detail: 'Define scope, stakeholders, and measurable KPIs.' },
+        { step: 'Phase 2', title: 'Architecture & Design', detail: 'Build modular systems with rapid validation loops.' },
+        { step: 'Phase 3', title: 'Pilot & Stress-Test', detail: 'Verify performance under real-world edge conditions.' },
+        { step: 'Phase 4', title: 'Scale & Compound', detail: 'Roll out broadly and optimize continuous gains.' }
       ] : [],
-      imageQuery: `${topic} editorial wide shot photography`
-    }, i, slideCount, prev, topic));
+      imageQuery: `${topic} real world photography`
+    }, i, slideCount, prev, prevPrev, topic));
   }
   return slides;
 }
 
 // ============================================================================
-// PER-SLIDE AI CO-EDITOR (`action: 'edit_slide'`)
+// PER-SLIDE AI CO-EDITOR 2.0 (`action: 'edit_slide'`)
 // ============================================================================
 async function handleEditSlide(body) {
   const slide = body.slide || {};
-  const instruction = cleanString(body.instruction || 'Make this slide clearer, sharper, and more visual', 600);
+  const instruction = cleanString(body.instruction || 'Make this slide sharper, more visual, and executive-ready', 650);
   const topic = cleanString(body.topic || slide.title || 'Presentation', 300);
 
-  const prompt = `You are an elite presentation designer refining ONE slide in a 16:9 presentation about "${topic}".
+  const prompt = `You are an elite presentation designer refining ONE slide in a bespoke 16:9 presentation about "${topic}".
 Current slide JSON:
 ${JSON.stringify(slide)}
 
 User refinement instruction: "${instruction}"
 
-Return strictly a single JSON object for the updated slide using one of these layouts:
-${LAYOUTS_V4.join(', ')}
+Return strictly a single JSON object for the updated slide using one of these 20 visual archetypes:
+${LAYOUTS_V5.join(', ')}
 
-Include: layout, kicker, title, subtitle, bullets (max 5 concise points), metrics (if kpi_spotlight), columns (if bento_grid), timeline (if timeline_roadmap), table (if comparison_matrix), chart (if data_chart), quote, quoteAuthor, callout, speakerNotes, imageQuery (concrete real-world photography query for live image search, never abstract jargon).`;
+Include the matching structured fields for the chosen layout:
+- Always: layout, kicker, title, subtitle, speakerNotes, callout, imageQuery (concrete real-world photo query for Wikimedia/Wikipedia/Openverse).
+- split_image_text / split_text_image / bullet_points / closing_cta: bullets (3-5 crisp points)
+- kpi_spotlight: metrics [{ label, value, delta, note }]
+- stat_hero_split: heroStat { value, label, delta, context } + bullets (2-3)
+- bento_grid: columns [{ tag, heading, body, points }]
+- timeline_roadmap / process_chevron_flow: timeline [{ step, title, detail }]
+- comparison_matrix: table { headers, rows }
+- data_chart: chart { type: "bar"|"horizontal_bar"|"line"|"area"|"doughnut"|"radar", seriesName, unit, labels, values } + bullets
+- pros_cons_duel: prosCons { leftTitle, rightTitle, leftItems, rightItems }
+- case_study_spotlight: caseStudy { entity, challenge, strategy, result, impactMetric }
+- swot_quadrant: quadrants [{ tag, heading, points }] (4 items)
+- funnel_pyramid: funnel [{ stage, metric, detail }] (4 items)
+- architectural_layers: layers [{ tier, title, components, detail }] (3-4 items)
+- photo_collage_trio: photoCaptions (3 captions) + secondaryImageQueries (2 extra concrete photo queries)
+- full_image_quote: quote, quoteAuthor`;
 
   const updated = await callLLMJson(prompt, null, 'SlideCoEditor');
   if (!updated) {
@@ -455,24 +957,19 @@ Include: layout, kicker, title, subtitle, bullets (max 5 concise points), metric
     });
   }
 
-  const normalized = normalizeSlideV4(
+  const normalized = normalizeSlideV5(
     updated,
     Math.max(0, (Number(slide.slideNumber) || 1) - 1),
     Math.max(Number(slide.slideNumber) || 1, 10),
+    '',
     '',
     topic
   );
   normalized.slideNumber = Number(slide.slideNumber) || 1;
 
-  // Refresh live image only if query changed or slide lacked an image
-  if (normalized.needsImage && (normalized.imageQuery !== slide.imageQuery || !slide.imageUrl)) {
-    const imgs = await searchLiveImages({ query: normalized.imageQuery, orientation: 'landscape', count: 6 });
-    if (imgs.length) {
-      normalized.imageUrl = imgs[0].url;
-      normalized.imageAttribution = imgs[0].attribution;
-      normalized.imageSource = imgs[0].source;
-      normalized.imageCandidates = imgs;
-    } else if (slide.imageUrl) {
+  if (normalized.needsImage && (normalized.imageQuery !== slide.imageQuery || !slide.imageUrl || MULTI_IMAGE_LAYOUTS.has(normalized.layout))) {
+    await hydrateDeckWithLiveImages([normalized], topic, () => {});
+    if (!normalized.imageUrl && slide.imageUrl) {
       normalized.imageUrl = slide.imageUrl;
       normalized.imageAttribution = slide.imageAttribution || '';
       normalized.imageSource = slide.imageSource || '';
@@ -483,9 +980,50 @@ Include: layout, kicker, title, subtitle, bullets (max 5 concise points), metric
     normalized.imageAttribution = slide.imageAttribution || '';
     normalized.imageSource = slide.imageSource || '';
     normalized.imageCandidates = slide.imageCandidates || [];
+    normalized.secondaryImages = slide.secondaryImages || [];
   }
 
   return new Response(JSON.stringify({ ok: true, slide: normalized }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+// ============================================================================
+// LIVE BESPOKE DESIGN DNA REGENERATOR (`action: 'regenerate_design'`)
+// ============================================================================
+async function handleRegenerateDesign(body) {
+  const topic = cleanString(body.topic || body.title || 'Modern Executive Presentation', 300);
+  const currentBg = cleanString(body.currentBg || '', 20);
+  const requestedMood = cleanString(body.mood || 'fresh, distinctive, magazine-grade custom visual identity', 120);
+
+  const prompt = `You are a world-class editorial art director creating a BRAND-NEW custom color palette and design system for a 16:9 presentation on "${topic}".
+Avoid repeating background ${currentBg || 'previous defaults'}. Desired direction: ${requestedMood}.
+Return strictly JSON:
+{
+  "name": "Evocative 2-3 word bespoke theme name",
+  "mode": "dark or light",
+  "bg": "#RRGGBB",
+  "surface": "#RRGGBB (distinct elevated card tone)",
+  "surfaceAlt": "#RRGGBB (subtle secondary table/card tint)",
+  "ink": "#RRGGBB (high-contrast primary text)",
+  "muted": "#RRGGBB (readable secondary text)",
+  "a": "#RRGGBB (signature primary accent)",
+  "b": "#RRGGBB (harmonious secondary accent)",
+  "c": "#RRGGBB (tertiary highlight accent)",
+  "fontPairing": "editorial-serif | modern-geometric | executive-minimal | swiss-precision | classic-academic | fintech-mono | warm-humanist | bold-keynote",
+  "texture": "fine-paper | silk-aurora | blueprint-grid | linen-weave | halftone-dots | obsidian-glass | editorial-frame | clean-matte",
+  "cardStyle": "elevated | glass | bordered | editorial",
+  "motif": "aurora | grid | editorial_rule | minimal",
+  "radius": 10,
+  "mood": "Short art-direction summary"
+}`;
+
+  const raw = await callLLMJson(prompt, null, 'DesignDirector', { temperature: 0.82, maxTokens: 800 });
+  const fallback = chooseFallbackTheme(topic);
+  const palette = validateAndContrastGuardPalette(raw, fallback);
+
+  return new Response(JSON.stringify({ ok: true, palette }), {
     status: 200,
     headers: { 'Content-Type': 'application/json' }
   });
@@ -515,9 +1053,11 @@ export default async function handler(req) {
     });
   }
 
-  // Per-slide AI co-editor route
   if (body && body.action === 'edit_slide') {
     return handleEditSlide(body);
+  }
+  if (body && body.action === 'regenerate_design') {
+    return handleRegenerateDesign(body);
   }
 
   const topic = cleanString(body?.topic || '', MAX_TOPIC_CHARS);
@@ -530,7 +1070,8 @@ export default async function handler(req) {
   }
 
   const requestedCount = detectSlideCount(body);
-  const theme = chooseTheme(topic, body?.themeId || body?.theme);
+  const explicitThemeId = body?.themeId || body?.theme || '';
+  const fallbackTheme = chooseFallbackTheme(topic, explicitThemeId);
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -541,27 +1082,49 @@ export default async function handler(req) {
         } catch {}
       };
       const sendLog = (msg) => send({ log: String(msg) });
+      const keepAliveTimer = setInterval(() => {
+        try { controller.enqueue(encoder.encode(': keepalive\n\n')); } catch {}
+      }, 8000);
 
       try {
-        sendLog(`Architecting ${requestedCount}-slide 16:9 presentation (${theme.name})...`);
+        sendLog(`Synthesizing bespoke custom visual DNA & ${requestedCount}-slide narrative arc...`);
 
-        // Stage 1: Master Narrative Outline + Visual Search Queries
-        const outlinePrompt = `Design a world-class, publication-grade ${requestedCount}-slide 16:9 presentation on:
+        // Stage 1: Master Narrative Arc + Bespoke Live Custom Design System (NOT pre-defined sets!)
+        const outlinePrompt = `You are a world-class Presentation Creative Director surpassing NotebookLM and Gamma.
+Design a bespoke, publication-grade ${requestedCount}-slide 16:9 presentation on:
 TOPIC: "${topic}"
-${context ? `REFERENCE CONTEXT:\n${context.slice(0, 6000)}\n` : ''}
+${context ? `REFERENCE CONTEXT:\n${context.slice(0, 7000)}\n` : ''}
 
 Return strictly a JSON object:
 {
   "title": "Compelling deck title (max 75 chars)",
-  "subtitle": "Crisp deck subtitle (max 130 chars)",
+  "subtitle": "Crisp deck subtitle (max 135 chars)",
   "audience": "Target audience",
+  "customDesignSystem": {
+    "name": "Bespoke 2-3 word art-direction name tailored specifically to this topic",
+    "mode": "dark or light (choose what feels most authentic and premium for this exact topic)",
+    "bg": "#RRGGBB (rich custom canvas background)",
+    "surface": "#RRGGBB (distinct elevated card background)",
+    "surfaceAlt": "#RRGGBB (subtle zebra/secondary tint)",
+    "ink": "#RRGGBB (WCAG AAA primary text)",
+    "muted": "#RRGGBB (WCAG AA secondary text)",
+    "a": "#RRGGBB (signature primary accent tailored to topic)",
+    "b": "#RRGGBB (complementary secondary accent)",
+    "c": "#RRGGBB (tertiary highlight accent)",
+    "fontPairing": "editorial-serif | modern-geometric | executive-minimal | swiss-precision | classic-academic | fintech-mono | warm-humanist | bold-keynote",
+    "texture": "fine-paper | silk-aurora | blueprint-grid | linen-weave | halftone-dots | obsidian-glass | editorial-frame | clean-matte",
+    "cardStyle": "elevated | glass | bordered | editorial",
+    "motif": "aurora | grid | editorial_rule | minimal",
+    "radius": 10,
+    "mood": "1-sentence visual direction"
+  },
   "outline": [
     {
       "slideNumber": 1,
-      "layout": "one of: ${LAYOUTS_V4.join(', ')}",
-      "title": "Punchy headline",
-      "intent": "Core message of this slide",
-      "imageQuery": "Concrete, visual real-world photo search query (e.g. 'solar farm aerial golden hour landscape', NEVER abstract words)"
+      "layout": "one of: ${LAYOUTS_V5.join(', ')}",
+      "title": "Punchy insight-led headline (not generic labels)",
+      "intent": "Core narrative beat of this slide",
+      "imageQuery": "Concrete real-world photo query for Wikimedia/Wikipedia/Openverse (e.g. 'Supreme Court of India building architecture', NEVER abstract buzzwords)"
     }
   ]
 }
@@ -569,71 +1132,96 @@ Return strictly a JSON object:
 STRICT RULES:
 1. "outline" MUST contain EXACTLY ${requestedCount} slides numbered 1 to ${requestedCount}.
 2. Slide 1 MUST be "title_slide". Final slide (if ${requestedCount} >= 3) MUST be "closing_cta" or "full_image_quote".
-3. NEVER use the same layout on two consecutive slides. Mix visual photo slides (split_image_text, split_text_image, full_image_quote, section_divider) with structured analytical slides (kpi_spotlight, data_chart, comparison_matrix, timeline_roadmap, bento_grid).
-4. Every imageQuery must describe a real-world photograph or authentic diagram that can be found on Wikimedia, Unsplash, or Pexels.`;
+3. NEVER use the same layout on two consecutive slides. Craft a visually rich rhythm combining photography layouts (split_image_text, split_text_image, photo_collage_trio, stat_hero_split, case_study_spotlight, full_image_quote) with custom analytical visuals (data_chart, kpi_spotlight, process_chevron_flow, pros_cons_duel, swot_quadrant, funnel_pyramid, architectural_layers, comparison_matrix, timeline_roadmap, bento_grid).
+4. Every imageQuery must describe a real, tangible subject, place, object, historical event, or diagram findable on Wikipedia/Wikimedia/Openverse.`;
 
-        const outlineData = await callLLMJson(outlinePrompt, sendLog, 'OutlineArchitect');
+        const outlineData = await callLLMJson(outlinePrompt, sendLog, 'CreativeDirector', { temperature: 0.6, maxTokens: 7000 });
         const deckTitle = strictCharLimit(outlineData?.title || topic, 90);
-        const deckSubtitle = strictCharLimit(outlineData?.subtitle || `Comprehensive ${requestedCount}-slide briefing`, 150);
+        const deckSubtitle = strictCharLimit(outlineData?.subtitle || `Bespoke ${requestedCount}-slide visual presentation`, 155);
+
+        // Apply live bespoke custom design system unless user explicitly locked a specific preset
+        const useExplicitPreset = Boolean(explicitThemeId && explicitThemeId !== 'auto' && explicitThemeId !== 'custom' && THEME_PALETTES.some(t => t.id === explicitThemeId));
+        const theme = useExplicitPreset
+          ? fallbackTheme
+          : validateAndContrastGuardPalette(outlineData?.customDesignSystem, fallbackTheme);
+
+        sendLog(`Crafted bespoke atelier identity "${theme.name}" (${theme.mode} mode • ${theme.fontPairingName || theme.headingFont} • ${theme.texture || theme.motif} texture).`);
 
         let outline = Array.isArray(outlineData?.outline) ? outlineData.outline : [];
-        // Ensure exact requestedCount entries in outline
         if (outline.length < requestedCount) {
           for (let i = outline.length; i < requestedCount; i++) {
             outline.push({
               slideNumber: i + 1,
-              layout: pickDiverseLayout(null, i, requestedCount, outline[i - 1]?.layout || ''),
-              title: i === 0 ? deckTitle : i === requestedCount - 1 ? 'Summary & Strategic Next Steps' : `${deckTitle} — Part ${i}`,
-              intent: 'Deliver high-signal, concrete insight with real-world examples.',
-              imageQuery: `${topic} editorial photography wide shot`
+              layout: pickDiverseLayout(null, i, requestedCount, outline[i - 1]?.layout || '', outline[i - 2]?.layout || ''),
+              title: i === 0 ? deckTitle : i === requestedCount - 1 ? 'Summary & Strategic Next Steps' : `${deckTitle} — Pillar ${i}`,
+              intent: 'Deliver concrete, decision-ready insight with real-world evidence.',
+              imageQuery: `${topic} architecture landmark photography`
             });
           }
         } else if (outline.length > requestedCount) {
           outline = outline.slice(0, requestedCount);
         }
 
-        // Stage 2: Chunked Parallel Slide Content Generation (handles 1 to 60 slides cleanly)
+        // Stage 2: Chunked Parallel Slide Authoring with Key Rotation
         const batches = [];
         for (let i = 0; i < outline.length; i += BATCH_SIZE) {
           batches.push(outline.slice(i, i + BATCH_SIZE));
         }
 
-        sendLog(`Authoring ${requestedCount} slides across ${batches.length} parallel studio batch${batches.length > 1 ? 'es' : ''}...`);
+        sendLog(`Authoring ${requestedCount} bespoke visual slides across ${batches.length} parallel studio batch${batches.length > 1 ? 'es' : ''}...`);
 
         const batchPromises = batches.map(async (batch, bIdx) => {
-          const batchPrompt = `You are authoring slides ${batch[0].slideNumber}–${batch[batch.length - 1].slideNumber} of a ${requestedCount}-slide 16:9 presentation titled "${deckTitle}".
+          const batchPrompt = `You are authoring slides ${batch[0].slideNumber}–${batch[batch.length - 1].slideNumber} of a bespoke ${requestedCount}-slide 16:9 presentation titled "${deckTitle}".
 TOPIC: "${topic}"
-${context ? `SOURCE CONTEXT:\n${context.slice(0, 5000)}\n` : ''}
+${context ? `SOURCE CONTEXT:\n${context.slice(0, 5500)}\n` : ''}
 SLIDES TO AUTHOR:
 ${JSON.stringify(batch)}
 
-Return strictly a JSON object: { "slides": [ ... ] } with EXACTLY ${batch.length} slide objects matching the slideNumbers and layouts above.
-For each slide, include:
-- slideNumber, layout, kicker (short 2-3 word uppercase label), title (max 85 chars), subtitle (max 140 chars), speakerNotes (rich presenter talking points, 2-3 sentences), imageQuery (concrete real photo search query), callout (optional 1-line key takeaway).
-- For split_image_text / split_text_image / bullet_points / closing_cta: include "bullets" (3-5 crisp, high-signal points, max 130 chars each).
-- For kpi_spotlight: include "metrics": [{ "label", "value", "delta", "note" }] (3 or 4 concrete stats).
-- For bento_grid: include "columns": [{ "tag", "heading", "body", "points": [] }] (3 or 4 cards).
-- For timeline_roadmap: include "timeline": [{ "step", "title", "detail" }] (4 or 5 chronological milestones).
-- For comparison_matrix: include "table": { "headers": [...], "rows": [[...]] } (3-4 columns, 3-5 rows).
-- For data_chart: include "chart": { "type": "bar"|"line"|"doughnut", "seriesName", "unit", "labels": [...], "values": [numbers...] } (4-6 real benchmark data points on a COMPARABLE scale where max/min ratio <= 25 so every bar is clearly visible — use log10 or percentage units if spanning orders of magnitude) plus 2-3 "bullets" explaining the trend. Use clean math/scientific notation (e.g. "2.0 × 10³⁰ kg" or "$E = mc^2$") rather than raw ASCII hacks.
-- For full_image_quote: include "quote" and "quoteAuthor".
-Keep every text field concise so it fits cleanly on a 16:9 slide with zero overflow.`;
+Return strictly JSON: { "slides": [ ... ] } with EXACTLY ${batch.length} slide objects matching the slideNumbers and layouts above.
+Include for EVERY slide:
+- slideNumber, layout, kicker (2-3 word uppercase badge), title (insight-driven headline, max 85 chars), subtitle (max 145 chars), speakerNotes (2-3 rich presenter sentences with natural transition cues), imageQuery (concrete real-world subject for keyless Wikimedia/Wikipedia/Openverse search), callout (optional sharp 1-line takeaway).
 
-          const res = await callLLMJson(batchPrompt, null, `Batch-${bIdx + 1}`);
-          return Array.isArray(res?.slides) ? res.slides : [];
+Include the EXACT structured visual fields for each layout:
+- split_image_text / split_text_image / bullet_points / closing_cta: "bullets" (3-5 crisp high-signal points, max 130 chars each).
+- photo_collage_trio: "photoCaptions" (array of 3 concise captions) + "secondaryImageQueries" (array of 2 distinct concrete real-world photo queries) + "bullets" (2-3 synthesis points).
+- stat_hero_split: "heroStat": { "value": "e.g. 72,631 or 3.4x", "label": "...", "delta": "+18% YoY", "context": "1-sentence explanation" } + "bullets" (2-3 supporting points).
+- kpi_spotlight: "metrics": [{ "label", "value", "delta", "note" }] (3 or 4 concrete stats).
+- bento_grid: "columns": [{ "tag", "heading", "body", "points": [] }] (3 or 4 cards).
+- timeline_roadmap / process_chevron_flow: "timeline": [{ "step", "title", "detail" }] (4 or 5 sequential stages).
+- comparison_matrix: "table": { "headers": [...], "rows": [[...]] } (3-4 columns, 3-5 rows).
+- data_chart: "chart": { "type": "bar"|"horizontal_bar"|"line"|"area"|"doughnut"|"radar", "seriesName", "unit", "labels": [...], "values": [numbers...] } (4-6 comparable data points) + 2-3 "bullets".
+- pros_cons_duel: "prosCons": { "leftTitle": "Advantages / Strengths", "rightTitle": "Risks / Trade-Offs", "leftItems": [3-4 items], "rightItems": [3-4 items] }.
+- case_study_spotlight: "caseStudy": { "entity", "challenge", "strategy", "result", "impactMetric" }.
+- swot_quadrant: "quadrants": [{ "tag": "STRENGTHS", "heading", "points": [2-3] }, ... 4 total].
+- funnel_pyramid: "funnel": [{ "stage", "metric", "detail" }] (4 tiers from broad top to focused peak).
+- architectural_layers: "layers": [{ "tier", "title", "components": [3-4 chips], "detail" }] (3-4 stacked layers).
+- full_image_quote: "quote" and "quoteAuthor".
+Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather than raw ASCII hacks.`;
+
+          try {
+            const res = await callLLMJson(batchPrompt, null, `Batch-${bIdx + 1}`, {
+              keyOffset: bIdx,
+              preferGroq: bIdx % 2 === 1 && getGroqKeys().length > 0 && getGeminiKeys().length <= 2
+            });
+            return Array.isArray(res?.slides) ? res.slides : [];
+          } catch {
+            return [];
+          }
         });
 
         const batchResults = await Promise.all(batchPromises);
         const flatRaw = batchResults.flat();
 
-        // Merge & normalize with anti-monotony rhythm enforcement
+        // Merge, normalize & auto-repair with 2-step anti-monotony rhythm control
         let slides = [];
         let prevLayout = '';
+        let prevPrevLayout = '';
         for (let i = 0; i < requestedCount; i++) {
           const expectedNum = i + 1;
           const found = flatRaw.find(s => Number(s?.slideNumber) === expectedNum) || outline[i] || {};
           const merged = { ...(outline[i] || {}), ...found };
-          const norm = normalizeSlideV4(merged, i, requestedCount, prevLayout, topic);
+          const norm = normalizeSlideV5(merged, i, requestedCount, prevLayout, prevPrevLayout, topic);
+          prevPrevLayout = prevLayout;
           prevLayout = norm.layout;
           slides.push(norm);
         }
@@ -642,11 +1230,12 @@ Keep every text field concise so it fits cleanly on a 16:9 slide with zero overf
           slides = buildDeterministicFallbackSlides(topic, requestedCount);
         }
 
-        // Stage 3: Live Image Search Hydration (strictly real web photos, ZERO AI generation)
+        // Stage 3: Keyless Multi-Source Live Image Search Hydration
         await hydrateDeckWithLiveImages(slides, topic, sendLog);
 
-        const imagesFound = slides.filter(s => Boolean(s.imageUrl)).length;
-        sendLog(`Finalized ${slides.length} slides (${imagesFound} live-searched visuals, 16:9 master ready).`);
+        const imagesFound = slides.reduce((acc, s) => acc + (s.secondaryImages?.length ? s.secondaryImages.length : (s.imageUrl ? 1 : 0)), 0);
+        const uniqueArchetypes = new Set(slides.map(s => s.layout)).size;
+        sendLog(`Finalized ${slides.length} bespoke slides (${uniqueArchetypes} distinct layouts, ${imagesFound} keyless live photos).`);
 
         const payload = {
           metadata: {
@@ -654,10 +1243,13 @@ Keep every text field concise so it fits cleanly on a 16:9 slide with zero overf
             title: deckTitle,
             subtitle: deckSubtitle,
             topic,
-            audience: cleanString(outlineData?.audience || 'General & Executive', 80),
+            audience: cleanString(outlineData?.audience || 'Executive & Analytical', 80),
             slideCount: slides.length,
+            uniqueLayouts: uniqueArchetypes,
             aspectRatio: '16:9',
             imagePolicy: 'live_image_search_only_no_ai_generation',
+            imageSearchMode: 'keyless_7_source_federation',
+            designMode: theme.isCustomBespoke ? 'live_custom_bespoke' : 'selected_theme',
             themeId: theme.id,
             themeName: theme.name,
             palette: theme,
@@ -671,6 +1263,7 @@ Keep every text field concise so it fits cleanly on a 16:9 slide with zero overf
       } catch (err) {
         send({ error: err?.message || 'Presentation generation failed' });
       } finally {
+        clearInterval(keepAliveTimer);
         try { controller.close(); } catch {}
       }
     }

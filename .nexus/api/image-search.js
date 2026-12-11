@@ -1,7 +1,9 @@
 // ============================================================================
-// ARIXAI LIVE IMAGE SEARCH & CORS-SAFE ASSET PROXY — V8
-// Strictly live web image search ONLY (Wikimedia Commons, Openverse, Unsplash,
-// Pexels, Tavily Images). ZERO AI image generation.
+// ARIXAI KEYLESS LIVE IMAGE SEARCH & CORS-SAFE ASSET PROXY — V9
+// Strictly live web image search ONLY — 100% KEYLESS (ZERO external paid API
+// keys required!): Wikimedia Commons, Wikipedia PageImages, Openverse CC,
+// NASA Image Library, Metropolitan Museum Open Access, Art Institute of
+// Chicago IIIF, and Library of Congress Photos. ZERO AI image generation.
 // ============================================================================
 
 export const config = { runtime: 'edge' };
@@ -25,23 +27,24 @@ const BLOCKED_WATERMARK_DOMAINS = [
   't3.ftcdn.net',
   't4.ftcdn.net',
   'media.istockphoto.com',
-  'media.gettyimages.com'
+  'media.gettyimages.com',
+  'freepik.com',
+  'pngtree.com',
+  'clipartmax.com',
+  'cleanpng.com'
 ];
 
-const FETCH_TIMEOUT_MS = 8500;
+const FETCH_TIMEOUT_MS = 7500;
 const MAX_PROXY_BYTES = 7 * 1024 * 1024; // 7 MB
+const PROXY_CACHE = new Map();
+const MAX_PROXY_CACHE_ENTRIES = 60;
 
-function getTavilyKeys() {
-  return [
-    process.env.TAVILY_API_KEY,
-    process.env.TAVILY_KEY_2,
-    process.env.TAVILY_KEY_3,
-    process.env.TAVILY_KEY_4,
-    process.env.TAVILY_KEY_5,
-    process.env.TAVILY_KEY_6,
-    process.env.TAVILY_KEY_7
-  ].filter(Boolean);
-}
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'into', 'over', 'about', 'that', 'this',
+  'editorial', 'wide', 'shot', 'photography', 'photo', 'image', 'picture', 'high',
+  'resolution', 'cinematic', 'modern', 'aesthetic', 'background', 'visual', 'scene',
+  'golden', 'hour', 'landscape', 'portrait', 'illustration', 'diagram'
+]);
 
 function cleanQuery(q) {
   return String(q || '')
@@ -51,12 +54,32 @@ function cleanQuery(q) {
     .slice(0, 160);
 }
 
+function simplifyQueryForFallback(query) {
+  const tokens = cleanQuery(query)
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(t => t.length > 2 && !STOP_WORDS.has(t));
+  if (tokens.length <= 2) return tokens.join(' ');
+  return tokens.slice(0, 3).join(' ');
+}
+
+function detectImageDomain(query) {
+  const q = String(query || '').toLowerCase();
+  if (/\b(space|nasa|planet|star|galaxy|nebula|orbit|rocket|astronaut|mars|moon|earth|satellite|cosmos|solar|telescope|black hole|climate|atmosphere)\b/.test(q)) {
+    return 'space_science';
+  }
+  if (/\b(history|ancient|medieval|war|empire|painting|sculpture|museum|renaissance|architecture|heritage|civilization|art|culture|monument|constitution|law|historical)\b/.test(q)) {
+    return 'history_culture';
+  }
+  return 'general_editorial';
+}
+
 export function isWatermarkedOrLowQualityUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return true;
   const lower = rawUrl.toLowerCase();
   if (lower.startsWith('data:') || lower.startsWith('javascript:')) return true;
-  if (/\.(svg|ico|cur|bmp)(\?|$)/i.test(lower)) return true;
-  if (/(watermark|preview-watermark|thumb_small|favicon|sprite|spacer\.gif|pixel\.gif|1x1)/i.test(lower)) return true;
+  if (/\.(svg|ico|cur|bmp|tiff|tif|gif)(\?|$)/i.test(lower)) return true;
+  if (/(watermark|preview-watermark|thumb_small|favicon|sprite|spacer\.gif|pixel\.gif|1x1|blank\.png|icon_|logo_small|placeholder)/i.test(lower)) return true;
   try {
     const parsed = new URL(rawUrl);
     const host = parsed.hostname.toLowerCase();
@@ -95,6 +118,15 @@ export function isSafeImageUrl(rawUrl) {
   return true;
 }
 
+function normalizeImageDedupKey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return `${u.hostname.toLowerCase()}${u.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return String(rawUrl || '').trim().toLowerCase();
+  }
+}
+
 async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -103,7 +135,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS)
       ...options,
       signal: ctrl.signal,
       headers: {
-        'User-Agent': 'ArixAI-PresentationStudio/8.0 (https://arixai.app)',
+        'User-Agent': 'ArixAI-PresentationStudio/9.0 (https://arixai.app)',
         ...(options.headers || {})
       }
     });
@@ -118,48 +150,57 @@ function scoreCandidate(item, orientation = 'landscape', query = '') {
   const h = Number(item.height) || 0;
   const ratio = w > 0 && h > 0 ? w / h : 1.5;
 
-  if (w >= 1600) score += 22;
-  else if (w >= 1200) score += 16;
-  else if (w >= 800) score += 10;
+  if (w >= 1600) score += 24;
+  else if (w >= 1200) score += 18;
+  else if (w >= 850) score += 12;
+  else if (w >= 600) score += 4;
   else if (w > 0 && w < 500) score -= 35;
 
   if (orientation === 'landscape') {
-    if (ratio >= 1.35 && ratio <= 2.1) score += 20;
-    else if (ratio >= 1.1 && ratio < 1.35) score += 8;
-    else if (ratio < 0.95) score -= 18;
+    if (ratio >= 1.35 && ratio <= 2.1) score += 22;
+    else if (ratio >= 1.1 && ratio < 1.35) score += 10;
+    else if (ratio > 2.4) score -= 8;
+    else if (ratio < 0.95) score -= 20;
   } else if (orientation === 'portrait') {
-    if (ratio >= 0.55 && ratio <= 0.92) score += 20;
-    else if (ratio > 1.25) score -= 14;
+    if (ratio >= 0.55 && ratio <= 0.92) score += 22;
+    else if (ratio > 1.25) score -= 16;
   } else if (orientation === 'square') {
-    if (ratio >= 0.85 && ratio <= 1.2) score += 18;
+    if (ratio >= 0.85 && ratio <= 1.2) score += 20;
   }
 
-  // Source quality bonuses
-  if (item.source === 'Unsplash' || item.source === 'Pexels') score += 14;
-  else if (item.source === 'Wikimedia Commons') score += 10;
-  else if (item.source === 'Openverse') score += 9;
-  else if (item.source === 'Tavily Images') score += 8;
+  // Keyless source quality bonuses
+  if (item.source === 'NASA Image Library') score += 15;
+  else if (item.source === 'Wikipedia') score += 14;
+  else if (item.source === 'Wikimedia Commons') score += 12;
+  else if (item.source === 'Openverse') score += 12;
+  else if (item.source === 'Art Institute of Chicago' || item.source === 'Metropolitan Museum') score += 11;
+  else if (item.source === 'Library of Congress') score += 10;
 
   // Query token overlap with title/alt
-  const tokens = cleanQuery(query).toLowerCase().split(/\s+/).filter(t => t.length > 2);
+  const tokens = cleanQuery(query).toLowerCase().split(/\s+/).filter(t => t.length > 2 && !STOP_WORDS.has(t));
   const titleLower = String(item.title || '').toLowerCase();
   if (tokens.length && titleLower) {
     let hits = 0;
     for (const t of tokens) {
       if (titleLower.includes(t)) hits++;
     }
-    score += Math.min(18, hits * 5);
+    score += Math.min(22, hits * 6);
+  }
+
+  // Slight penalty for scanned book pages or map-only files unless requested
+  if (/\b(page|scan|pdf|djvu|flag of|coat of arms)\b/i.test(titleLower) && !/\b(map|flag|document|manuscript)\b/i.test(query)) {
+    score -= 18;
   }
 
   return Math.round(score);
 }
 
-// 1. Wikimedia Commons (Free, no key, real photography, historical, science, places)
+// 1. Wikimedia Commons (100% Free, Zero Key — real photography, science, architecture, diagrams)
 async function searchWikimedia(query, limit = 8) {
   try {
     const endpoint =
       `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
-      `&gsrsearch=${encodeURIComponent(query + ' filetype:bitmap')}&gsrlimit=${Math.min(limit * 2, 16)}` +
+      `&gsrsearch=${encodeURIComponent(query + ' filetype:bitmap')}&gsrlimit=${Math.min(limit * 2, 18)}` +
       `&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=1600&format=json&origin=*`;
     const res = await fetchWithTimeout(endpoint);
     if (!res.ok) return [];
@@ -176,7 +217,7 @@ async function searchWikimedia(query, limit = 8) {
       if (!url || !isSafeImageUrl(url) || isWatermarkedOrLowQualityUrl(url)) continue;
       const width = Number(info.thumbwidth || info.width) || 1200;
       const height = Number(info.thumbheight || info.height) || 800;
-      if (width < 500 || height < 320) continue;
+      if (width < 520 || height < 320) continue;
       const artistRaw = info.extmetadata?.Artist?.value || '';
       const artist = artistRaw.replace(/<[^>]+>/g, '').trim().slice(0, 60);
       const license = info.extmetadata?.LicenseShortName?.value || 'Wikimedia Commons';
@@ -197,11 +238,47 @@ async function searchWikimedia(query, limit = 8) {
   }
 }
 
-// 2. Openverse (Free Creative Commons photography)
+// 2. Wikipedia PageImages API (100% Free, Zero Key — canonical high-res lead photography for entities, concepts, places, tech)
+async function searchWikipediaMedia(query, limit = 8) {
+  try {
+    const endpoint =
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}` +
+      `&gsrlimit=${Math.min(limit * 2, 12)}&prop=pageimages&piprop=thumbnail|original&pithumbsize=1400&pilicense=free&format=json&origin=*`;
+    const res = await fetchWithTimeout(endpoint);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const pages = Object.values(data?.query?.pages || {});
+    const out = [];
+    for (const p of pages) {
+      const thumb = p?.thumbnail;
+      const orig = p?.original;
+      const url = thumb?.source || orig?.source;
+      if (!url || !isSafeImageUrl(url) || isWatermarkedOrLowQualityUrl(url)) continue;
+      const width = Number(thumb?.width || orig?.width) || 1200;
+      const height = Number(thumb?.height || orig?.height) || 800;
+      if (width < 500 || height < 320) continue;
+      out.push({
+        url,
+        thumbUrl: thumb?.source || url,
+        width,
+        height,
+        aspectRatio: Number((width / height).toFixed(2)),
+        source: 'Wikipedia',
+        attribution: `Wikipedia (${p.title || 'CC'})`,
+        title: String(p.title || query).slice(0, 120)
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// 3. Openverse Public CC API (100% Free, Zero Key — modern Creative Commons photography across Flickr, Wikimedia, etc.)
 async function searchOpenverse(query, orientation = 'landscape', limit = 8) {
   try {
     const aspectParam = orientation === 'landscape' ? '&aspect_ratio=wide' : orientation === 'portrait' ? '&aspect_ratio=tall' : '';
-    const endpoint = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${Math.min(limit * 2, 16)}&mature=false${aspectParam}`;
+    const endpoint = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${Math.min(limit * 2, 18)}&mature=false${aspectParam}`;
     const res = await fetchWithTimeout(endpoint, { headers: { Accept: 'application/json' } });
     if (!res.ok) return [];
     const data = await res.json();
@@ -230,99 +307,31 @@ async function searchOpenverse(query, orientation = 'landscape', limit = 8) {
   }
 }
 
-// 3. Unsplash (Optional high-editorial photography if UNSPLASH_ACCESS_KEY is configured)
-async function searchUnsplash(query, orientation = 'landscape', limit = 8) {
-  const key = process.env.UNSPLASH_ACCESS_KEY;
-  if (!key) return [];
+// 4. NASA Image & Video Library (100% Free, Zero Key — ultra-HD space, earth, science, engineering)
+async function searchNasaImages(query, limit = 6) {
   try {
-    const orient = orientation === 'portrait' ? 'portrait' : orientation === 'square' ? 'squarish' : 'landscape';
-    const endpoint = `https://api.unsplash.com/search/photos?query=${encodeURIComponent(query)}&per_page=${Math.min(limit, 12)}&orientation=${orient}&content_filter=high`;
-    const res = await fetchWithTimeout(endpoint, {
-      headers: { Authorization: `Client-ID ${key}`, 'Accept-Version': 'v1' }
-    });
+    const endpoint = `https://images-api.nasa.gov/search?q=${encodeURIComponent(query)}&media_type=image&page_size=${Math.min(limit * 2, 12)}`;
+    const res = await fetchWithTimeout(endpoint, { headers: { Accept: 'application/json' } }, 6500);
     if (!res.ok) return [];
     const data = await res.json();
-    const results = Array.isArray(data?.results) ? data.results : [];
-    return results
-      .filter(r => r?.urls?.regular && isSafeImageUrl(r.urls.regular))
-      .map(r => ({
-        url: r.urls.regular,
-        thumbUrl: r.urls.small || r.urls.regular,
-        width: Number(r.width) || 1600,
-        height: Number(r.height) || 1066,
-        aspectRatio: Number(((Number(r.width) || 1600) / (Number(r.height) || 1066)).toFixed(2)),
-        source: 'Unsplash',
-        attribution: r.user?.name ? `Photo by ${r.user.name} on Unsplash` : 'Unsplash',
-        title: String(r.alt_description || r.description || query).slice(0, 120)
-      }));
-  } catch {
-    return [];
-  }
-}
-
-// 4. Pexels (Optional editorial photography if PEXELS_API_KEY is configured)
-async function searchPexels(query, orientation = 'landscape', limit = 8) {
-  const key = process.env.PEXELS_API_KEY;
-  if (!key) return [];
-  try {
-    const orient = orientation === 'portrait' ? 'portrait' : orientation === 'square' ? 'square' : 'landscape';
-    const endpoint = `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${Math.min(limit, 12)}&orientation=${orient}`;
-    const res = await fetchWithTimeout(endpoint, { headers: { Authorization: key } });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const photos = Array.isArray(data?.photos) ? data.photos : [];
-    return photos
-      .filter(p => p?.src?.large2x || p?.src?.large)
-      .map(p => ({
-        url: p.src.large2x || p.src.large,
-        thumbUrl: p.src.medium || p.src.large,
-        width: Number(p.width) || 1600,
-        height: Number(p.height) || 1066,
-        aspectRatio: Number(((Number(p.width) || 1600) / (Number(p.height) || 1066)).toFixed(2)),
-        source: 'Pexels',
-        attribution: p.photographer ? `Photo by ${p.photographer} on Pexels` : 'Pexels',
-        title: String(p.alt || query).slice(0, 120)
-      }));
-  } catch {
-    return [];
-  }
-}
-
-// 5. Tavily Live Web Image Search (uses existing project TAVILY_API_KEY pool)
-async function searchTavilyImages(query, limit = 6) {
-  const keys = getTavilyKeys();
-  if (!keys.length) return [];
-  const apiKey = keys[Math.floor(Math.random() * keys.length)];
-  try {
-    const res = await fetchWithTimeout('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        api_key: apiKey,
-        query,
-        search_depth: 'basic',
-        max_results: Math.min(limit, 6),
-        include_images: true,
-        include_image_descriptions: true
-      })
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const images = Array.isArray(data?.images) ? data.images : [];
+    const items = Array.isArray(data?.collection?.items) ? data.collection.items : [];
     const out = [];
-    for (const img of images) {
-      const url = typeof img === 'string' ? img : img?.url;
-      const desc = typeof img === 'object' ? (img.description || query) : query;
-      if (!url || !isSafeImageUrl(url) || isWatermarkedOrLowQualityUrl(url)) continue;
+    for (const it of items) {
+      const link = Array.isArray(it?.links) ? it.links.find(l => l?.href && (l.rel === 'preview' || l.render === 'image')) : null;
+      const meta = Array.isArray(it?.data) ? it.data[0] : {};
+      const thumbUrl = link?.href || '';
+      if (!thumbUrl || !isSafeImageUrl(thumbUrl) || isWatermarkedOrLowQualityUrl(thumbUrl)) continue;
+      // Upgrade NASA ~thumb.jpg to ~medium.jpg when available on images-assets.nasa.gov
+      const url = thumbUrl.replace(/~thumb\.(jpg|jpeg|png)$/i, '~medium.$1');
       out.push({
         url,
-        thumbUrl: url,
+        thumbUrl,
         width: 1400,
         height: 900,
         aspectRatio: 1.56,
-        source: 'Tavily Images',
-        attribution: 'Live Web Image',
-        title: String(desc).slice(0, 120)
+        source: 'NASA Image Library',
+        attribution: meta?.center ? `NASA / ${meta.center}` : 'NASA Public Domain',
+        title: String(meta?.title || query).slice(0, 120)
       });
     }
     return out;
@@ -331,8 +340,124 @@ async function searchTavilyImages(query, limit = 6) {
   }
 }
 
+// 5. Art Institute of Chicago Open Access API (100% Free, Zero Key — IIIF high-res art, history, design, architecture)
+async function searchArtInstitute(query, limit = 5) {
+  try {
+    const endpoint = `https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent(query)}&limit=${Math.min(limit * 2, 10)}&fields=id,title,artist_title,image_id,is_public_domain`;
+    const res = await fetchWithTimeout(endpoint, { headers: { Accept: 'application/json' } }, 6500);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const iiifBase = data?.config?.iiif_url || 'https://www.artic.edu/iiif/2';
+    const items = Array.isArray(data?.data) ? data.data : [];
+    const out = [];
+    for (const it of items) {
+      if (!it?.image_id) continue;
+      const url = `${iiifBase}/${it.image_id}/full/1200,/0/default.jpg`;
+      const thumbUrl = `${iiifBase}/${it.image_id}/full/600,/0/default.jpg`;
+      if (!isSafeImageUrl(url)) continue;
+      out.push({
+        url,
+        thumbUrl,
+        width: 1200,
+        height: 850,
+        aspectRatio: 1.41,
+        source: 'Art Institute of Chicago',
+        attribution: it.artist_title ? `${it.artist_title} (Art Institute of Chicago)` : 'Art Institute of Chicago (CC0)',
+        title: String(it.title || query).slice(0, 120)
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// 6. Metropolitan Museum of Art Open Access API (100% Free, Zero Key — museum artifacts, history, culture)
+async function searchMetMuseum(query, limit = 4) {
+  try {
+    const searchUrl = `https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&isPublicDomain=true&q=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(searchUrl, { headers: { Accept: 'application/json' } }, 5000);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const ids = Array.isArray(data?.objectIDs) ? data.objectIDs.slice(0, Math.min(limit, 4)) : [];
+    if (!ids.length) return [];
+    const details = await Promise.allSettled(
+      ids.map(id => fetchWithTimeout(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`, { headers: { Accept: 'application/json' } }, 4500).then(r => r.ok ? r.json() : null))
+    );
+    const out = [];
+    for (const d of details) {
+      if (d.status !== 'fulfilled' || !d.value) continue;
+      const obj = d.value;
+      const url = obj.primaryImageSmall || obj.primaryImage;
+      if (!url || !isSafeImageUrl(url) || isWatermarkedOrLowQualityUrl(url)) continue;
+      out.push({
+        url,
+        thumbUrl: obj.primaryImageSmall || url,
+        width: 1200,
+        height: 900,
+        aspectRatio: 1.33,
+        source: 'Metropolitan Museum',
+        attribution: obj.artistDisplayName ? `${obj.artistDisplayName} (The Met CC0)` : 'The Metropolitan Museum of Art (CC0)',
+        title: String(obj.title || query).slice(0, 120)
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// 7. Library of Congress Public Photos API (100% Free, Zero Key — historical, civic, documentary photography)
+async function searchLibraryOfCongress(query, limit = 5) {
+  try {
+    const endpoint = `https://www.loc.gov/photos/?q=${encodeURIComponent(query)}&fo=json&c=${Math.min(limit * 2, 10)}`;
+    const res = await fetchWithTimeout(endpoint, { headers: { Accept: 'application/json' } }, 6000);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const out = [];
+    for (const r of results) {
+      const urls = Array.isArray(r?.image_url) ? r.image_url : [];
+      const best = urls.find(u => /\.(jpg|jpeg|png)(\?|$)/i.test(String(u))) || urls[0];
+      if (!best || !isSafeImageUrl(best) || isWatermarkedOrLowQualityUrl(best)) continue;
+      out.push({
+        url: best,
+        thumbUrl: best,
+        width: 1200,
+        height: 850,
+        aspectRatio: 1.41,
+        source: 'Library of Congress',
+        attribution: 'Library of Congress Public Archive',
+        title: String(r.title || query).slice(0, 120)
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function runKeylessProviders(query, orientation, desired, domainHint) {
+  const tasks = [
+    searchWikimedia(query, desired),
+    searchWikipediaMedia(query, desired),
+    searchOpenverse(query, orientation, desired)
+  ];
+  if (domainHint === 'space_science') {
+    tasks.push(searchNasaImages(query, desired));
+  } else if (domainHint === 'history_culture') {
+    tasks.push(searchArtInstitute(query, Math.min(5, desired)));
+    tasks.push(searchMetMuseum(query, Math.min(4, desired)));
+    tasks.push(searchLibraryOfCongress(query, Math.min(5, desired)));
+  } else {
+    // Also probe Library of Congress for authentic editorial/real-world shots when general
+    tasks.push(searchLibraryOfCongress(query, 4));
+  }
+  return Promise.allSettled(tasks);
+}
+
 /**
- * Multi-source live image search — strictly real web imagery, ZERO AI generation.
+ * Multi-source 100% KEYLESS live image search — strictly real web imagery, ZERO external API keys, ZERO AI generation.
  */
 export async function searchLiveImages({
   query,
@@ -342,30 +467,38 @@ export async function searchLiveImages({
 } = {}) {
   const cleaned = cleanQuery(query);
   if (!cleaned) return [];
-  const desired = Math.max(1, Math.min(Number(count) || 6, 16));
-  const excludeSet = new Set((Array.isArray(excludeUrls) ? excludeUrls : []).map(u => String(u).trim()));
-
-  const settled = await Promise.allSettled([
-    searchUnsplash(cleaned, orientation, desired),
-    searchPexels(cleaned, orientation, desired),
-    searchWikimedia(cleaned, desired),
-    searchOpenverse(cleaned, orientation, desired),
-    searchTavilyImages(cleaned, desired)
-  ]);
+  const desired = Math.max(1, Math.min(Number(count) || 6, 18));
+  const excludeKeys = new Set((Array.isArray(excludeUrls) ? excludeUrls : []).map(normalizeImageDedupKey));
+  const domainHint = detectImageDomain(cleaned);
 
   const combined = [];
-  const seen = new Set(excludeSet);
+  const seen = new Set(excludeKeys);
 
-  for (const res of settled) {
-    if (res.status !== 'fulfilled' || !Array.isArray(res.value)) continue;
-    for (const item of res.value) {
-      const key = String(item.url || '').trim();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      combined.push({
-        ...item,
-        score: scoreCandidate(item, orientation, cleaned)
-      });
+  const collectSettled = (settled, activeQuery) => {
+    for (const res of settled) {
+      if (res.status !== 'fulfilled' || !Array.isArray(res.value)) continue;
+      for (const item of res.value) {
+        const key = normalizeImageDedupKey(item.url);
+        if (!item.url || !key || seen.has(key)) continue;
+        seen.add(key);
+        combined.push({
+          ...item,
+          score: scoreCandidate(item, orientation, activeQuery)
+        });
+      }
+    }
+  };
+
+  // Tier 1: Exact concrete query across keyless federated providers
+  const tier1 = await runKeylessProviders(cleaned, orientation, desired, domainHint);
+  collectSettled(tier1, cleaned);
+
+  // Tier 2: Automatic noun-phrase simplification cascade if < 3 hits
+  if (combined.length < Math.min(3, desired)) {
+    const simplified = simplifyQueryForFallback(cleaned);
+    if (simplified && simplified.toLowerCase() !== cleaned.toLowerCase()) {
+      const tier2 = await runKeylessProviders(simplified, orientation, desired, domainHint);
+      collectSettled(tier2, simplified);
     }
   }
 
@@ -384,38 +517,56 @@ function arrayBufferToBase64(buffer) {
 }
 
 /**
- * Fetches an external image server-side with SSRF protection and returns a CORS-safe data URI.
+ * Fetches an external image server-side with SSRF protection, retry, and LRU caching, returning a CORS-safe data URI.
  */
 export async function proxyImageToDataUri(rawUrl) {
   if (!isSafeImageUrl(rawUrl)) {
     throw new Error('Blocked unsafe or unsupported image URL');
   }
-  const res = await fetchWithTimeout(rawUrl, {
-    redirect: 'follow',
-    headers: {
-      Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8'
-    }
-  }, 10000);
+  if (PROXY_CACHE.has(rawUrl)) {
+    return PROXY_CACHE.get(rawUrl);
+  }
 
-  if (!res.ok) {
-    throw new Error(`Image fetch failed with status ${res.status}`);
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetchWithTimeout(rawUrl, {
+        redirect: 'follow',
+        headers: {
+          Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8'
+        }
+      }, 9500);
+
+      if (!res.ok) {
+        throw new Error(`Image fetch failed with status ${res.status}`);
+      }
+      const contentType = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        throw new Error(`URL did not return an image (got ${contentType || 'unknown'})`);
+      }
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength === 0 || buf.byteLength > MAX_PROXY_BYTES) {
+        throw new Error(`Image size out of bounds (${buf.byteLength} bytes)`);
+      }
+      const base64 = arrayBufferToBase64(buf);
+      const result = {
+        ok: true,
+        dataUri: `data:${contentType};base64,${base64}`,
+        contentType,
+        byteLength: buf.byteLength,
+        originalUrl: rawUrl
+      };
+      PROXY_CACHE.set(rawUrl, result);
+      if (PROXY_CACHE.size > MAX_PROXY_CACHE_ENTRIES) {
+        const oldest = PROXY_CACHE.keys().next().value;
+        if (oldest) PROXY_CACHE.delete(oldest);
+      }
+      return result;
+    } catch (err) {
+      lastErr = err;
+    }
   }
-  const contentType = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-  if (!contentType.startsWith('image/')) {
-    throw new Error(`URL did not return an image (got ${contentType || 'unknown'})`);
-  }
-  const buf = await res.arrayBuffer();
-  if (buf.byteLength === 0 || buf.byteLength > MAX_PROXY_BYTES) {
-    throw new Error(`Image size out of bounds (${buf.byteLength} bytes)`);
-  }
-  const base64 = arrayBufferToBase64(buf);
-  return {
-    ok: true,
-    dataUri: `data:${contentType};base64,${base64}`,
-    contentType,
-    byteLength: buf.byteLength,
-    originalUrl: rawUrl
-  };
+  throw lastErr || new Error('Image proxy failed');
 }
 
 export default async function handler(req) {
@@ -471,7 +622,8 @@ export default async function handler(req) {
       ok: true,
       query,
       orientation,
-      mode: 'live_image_search_only',
+      mode: 'live_image_search_only_keyless',
+      externalApiKeysRequired: false,
       aiGenerationDisabled: true,
       count: images.length,
       images
