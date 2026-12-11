@@ -157,7 +157,7 @@ function computeRelevanceHits(item, tokens) {
   try {
     urlSlug = decodeURIComponent(new URL(item.url).pathname).toLowerCase().replace(/[^a-z0-9]+/g, ' ');
   } catch {}
-  const haystack = `${String(item.title || '').toLowerCase()} ${urlSlug}`;
+  const haystack = `${String(item.title || '').toLowerCase()} ${String(item.description || '').toLowerCase()} ${urlSlug}`;
   let hits = 0;
   for (const t of tokens) {
     const stem = t.length >= 5 ? t.slice(0, t.length - 1) : t;
@@ -207,11 +207,15 @@ function scoreCandidate(item, orientation = 'landscape', query = '') {
 
   if (tokens.length > 0) {
     if (hits === 0) {
-      // Unrelated image — heavy penalty so it is filtered out
-      score -= 80;
+      // Strongly prefer direct token matches; penalize museum/NASA mismatches heavily, keep top semantic Wikipedia/Openverse as gentle fallback
+      const isSemanticEngine = item.source === 'Wikipedia' || item.source === 'Wikimedia Commons' || item.source === 'Openverse';
+      score -= isSemanticEngine ? 22 : 55;
     } else {
-      score += Math.round(matchRatio * 48) + Math.min(18, hits * 6);
+      score += Math.round(matchRatio * 48) + Math.min(20, hits * 7);
     }
+  }
+  if (item.source === 'Wikipedia' && Number(item.searchRank) > 0 && Number(item.searchRank) <= 3) {
+    score += (4 - Number(item.searchRank)) * 5;
   }
 
   // Penalize noisy non-photographic files unless explicitly requested
@@ -249,6 +253,7 @@ async function searchWikimedia(query, limit = 8) {
       const artistRaw = info.extmetadata?.Artist?.value || '';
       const artist = artistRaw.replace(/<[^>]+>/g, '').trim().slice(0, 60);
       const license = info.extmetadata?.LicenseShortName?.value || 'Wikimedia Commons';
+      const descRaw = `${info.extmetadata?.ImageDescription?.value || ''} ${info.extmetadata?.Categories?.value || ''}`.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320);
       out.push({
         url,
         thumbUrl,
@@ -257,7 +262,8 @@ async function searchWikimedia(query, limit = 8) {
         aspectRatio: Number((width / height).toFixed(2)),
         source: 'Wikimedia Commons',
         attribution: artist ? `${artist} (${license})` : license,
-        title: String(p.title || '').replace(/^File:/i, '').replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').trim()
+        title: String(p.title || '').replace(/^File:/i, '').replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').trim(),
+        description: descRaw
       });
     }
     return out;
@@ -271,7 +277,7 @@ async function searchWikipediaMedia(query, limit = 8) {
   try {
     const endpoint =
       `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}` +
-      `&gsrlimit=${Math.min(limit * 2, 12)}&prop=pageimages&piprop=thumbnail|original&pithumbsize=1400&pilicense=free&format=json&origin=*`;
+      `&gsrlimit=${Math.min(limit * 2, 12)}&prop=pageimages|extracts&exintro=1&explaintext=1&exchars=240&piprop=thumbnail|original&pithumbsize=1400&pilicense=free&format=json&origin=*`;
     const res = await fetchWithTimeout(endpoint);
     if (!res.ok) return [];
     const data = await res.json();
@@ -293,7 +299,9 @@ async function searchWikipediaMedia(query, limit = 8) {
         aspectRatio: Number((width / height).toFixed(2)),
         source: 'Wikipedia',
         attribution: `Wikipedia (${p.title || 'CC'})`,
-        title: String(p.title || query).slice(0, 120)
+        title: String(p.title || query).slice(0, 120),
+        description: String(p.extract || '').slice(0, 260),
+        searchRank: Number(p.index) || 9
       });
     }
     return out;
@@ -326,7 +334,8 @@ async function searchOpenverse(query, orientation = 'landscape', limit = 8) {
         aspectRatio: Number((width / height).toFixed(2)),
         source: 'Openverse',
         attribution: r.creator ? `${r.creator} (${r.license || 'CC'})` : `Openverse (${r.license || 'CC'})`,
-        title: String(r.title || query).slice(0, 120)
+        title: String(r.title || query).slice(0, 120),
+        description: Array.isArray(r.tags) ? r.tags.map(t => t?.name || '').join(' ').slice(0, 240) : ''
       });
     }
     return out;
@@ -359,7 +368,8 @@ async function searchNasaImages(query, limit = 6) {
         aspectRatio: 1.56,
         source: 'NASA Image Library',
         attribution: meta?.center ? `NASA / ${meta.center}` : 'NASA Public Domain',
-        title: String(meta?.title || query).slice(0, 120)
+        title: String(meta?.title || query).slice(0, 120),
+        description: String(meta?.description || '').slice(0, 260)
       });
     }
     return out;
@@ -509,9 +519,10 @@ export async function searchLiveImages({
         const key = normalizeImageDedupKey(item.url);
         if (!item.url || !key || seen.has(key)) continue;
         seen.add(key);
+        const score = scoreCandidate(item, orientation, activeQuery);
         combined.push({
           ...item,
-          score: scoreCandidate(item, orientation, activeQuery)
+          score
         });
       }
     }
@@ -531,11 +542,17 @@ export async function searchLiveImages({
   }
 
   const queryTokens = extractQueryTokens(cleaned);
-  const relevantOnly = queryTokens.length > 0
-    ? combined.filter(c => (c.relevanceHits || 0) >= 1 && c.score >= 48)
+  let selected = queryTokens.length > 0
+    ? combined.filter(c => (c.relevanceHits || 0) >= 1 && c.score >= 45)
     : combined;
-  relevantOnly.sort((a, b) => b.score - a.score);
-  return relevantOnly.slice(0, desired);
+  if (!selected.length) {
+    // Graceful semantic fallback: allow top-ranked Wikipedia/Wikimedia/Openverse hits that cleared quality checks
+    selected = combined.filter(c =>
+      (c.source === 'Wikipedia' || c.source === 'Wikimedia Commons' || c.source === 'Openverse') && c.score >= 52
+    );
+  }
+  selected.sort((a, b) => b.score - a.score);
+  return selected.slice(0, desired);
 }
 
 function arrayBufferToBase64(buffer) {

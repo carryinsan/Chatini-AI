@@ -821,13 +821,29 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
         });
 
         if (candidates.length < (isMulti ? 3 : 1)) {
-          const broader = await searchLiveImages({
-            query: cleanString(`${topic} ${slide.title.split(' ').slice(0, 3).join(' ')}`, 80),
-            orientation: 'landscape',
-            count: wantCount,
-            excludeUrls: Array.from(usedUrls).concat(candidates.map(c => c.url))
-          });
-          candidates = candidates.concat(broader);
+          const titleQuery = cleanString(slide.title.replace(/[^\w\s-]/g, ' ').split(/\s+/).filter(w => w.length > 3).slice(0, 4).join(' '), 60);
+          if (titleQuery && titleQuery.toLowerCase() !== slide.imageQuery.toLowerCase()) {
+            const broader = await searchLiveImages({
+              query: titleQuery,
+              orientation: 'landscape',
+              count: wantCount,
+              excludeUrls: Array.from(usedUrls).concat(candidates.map(c => c.url))
+            });
+            candidates = candidates.concat(broader);
+          }
+        }
+
+        if (candidates.length < 1 && (slide.layout === 'title_slide' || slide.layout === 'section_divider' || slide.layout === 'closing_cta' || slide.layout === 'split_image_text' || slide.layout === 'split_text_image')) {
+          const topicShort = cleanString(topic.replace(/[^\w\s-]/g, ' ').split(/\s+/).filter(w => w.length > 3).slice(0, 3).join(' '), 50);
+          if (topicShort) {
+            const topicHits = await searchLiveImages({
+              query: topicShort,
+              orientation: 'landscape',
+              count: wantCount,
+              excludeUrls: Array.from(usedUrls).concat(candidates.map(c => c.url))
+            });
+            candidates = candidates.concat(topicHits);
+          }
         }
 
         // Only accept truly relevant images; if none match this slide, degrade cleanly to a structured layout instead of showing an unrelated photo
