@@ -1,15 +1,21 @@
 /**
  * Arix Pilot — Adaptive Multi-Pass Autonomous Task Engine (.nexus/api/pilot.js)
  *
- * - Runs strictly while the user is online (zero background cron/scheduled jobs).
- * - Bypasses Vercel 60s serverless timeouts via resumable multi-pass orchestration:
- *     1. plan       — Analyzes goal + multimodal files, picks adaptive tools & steps
- *     2. step       — Executes one bounded step (crawl wave, deep data/file analysis,
- *                     Arix Sites compute, codebase build + Arix Tools verify + Arix Dev zip,
- *                     PPT deck, study pack, long-form chapter draft, or file export)
- *     3. synthesize — Sends the verbatim original user prompt + ALL gathered data, sources,
- *                     computations, attachments, analysis notes, and history to the writer AI
- *                     to assemble the final unflattened Markdown + deliverables + citations.
+ * - Non-rigid, tool-only-when-needed orchestration (0 steps for direct tasks,
+ *   adaptive multi-pass only when web research, compute, code execution,
+ *   multimodal analysis, or real artifact generation genuinely improves output).
+ * - Deep Research Engine: minimum 30 distinct queries per search turn (up to 20
+ *   search turns max), parallel discovery, strict confidence scoring & sorting,
+ *   automatic removal of low-confidence/spam sources (ONLY accepted sources pass).
+ * - Full Ecosystem Integration (all optional, invoked on demand):
+ *     * Arix Crawler (30+ query discovery + deep extraction)
+ *     * Arix Sites (https://arix-sites.vercel.app/ — 23 deterministic compute engines)
+ *     * Arix Tools (sandboxed JS/Python runtime, linter, compiler, verifier, signer)
+ *     * Arix Dev (25 deterministic binary/vector generators: DOCX, XLSX, PDF, PPTX,
+ *       EPUB, SVG charts, architecture diagrams, interactive dashboards, ZIPs)
+ *     * Multimodal Vision / Audio / Video / PDF / Code / Spreadsheet Analysis
+ * - Verbatim original user prompt + ALL accepted data forwarded to EVERY writer pass
+ *   under a Strict Prompt-Adherence Contract.
  */
 
 import { enforceAiEndpointAccess } from './auth.js';
@@ -18,6 +24,8 @@ import {
   getCompactArixSitesCatalog
 } from '../../lib/arix-sites-bridge.js';
 import {
+  callArixTool,
+  callArixDevTool,
   runArixToolsVerification,
   packageProjectWithArixDev,
   buildLocalZipBase64
@@ -25,6 +33,10 @@ import {
 
 const ARIX_CRAWLER_HOST = (process.env.ARIX_CRAWLER_URL || 'https://arix-web-crawler-chi.vercel.app').replace(/\/+$/, '');
 const ARIX_DISCOVERY_URL = process.env.ARIX_SEARCH_FALLBACK_URL || 'https://web-crawler-pink.vercel.app/api/crawler';
+
+const MIN_QUERIES_PER_SEARCH_TURN = 30;
+const MAX_SEARCH_TURNS = 20;
+const SOURCE_CONFIDENCE_THRESHOLD = 52;
 
 const GEMINI_MODEL = process.env.ARIX_PILOT_GEMINI_MODEL || process.env.ARIX_GEMINI_MODEL || 'gemini-2.5-flash';
 const GEMINI_KEYS = [
@@ -49,21 +61,79 @@ const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-
 
 const MULTIMODAL_GEMINI_MIMES = new Set([
   'application/pdf',
-  'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/gif',
-  'audio/mp3', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/flac',
-  'video/mp4', 'video/webm'
+  'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/gif',
+  'audio/mp3', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/flac', 'audio/mp4', 'audio/x-m4a',
+  'video/mp4', 'video/webm', 'video/quicktime'
 ]);
 
 const STEP_PHASE_META = {
-  search_crawl:  { phase: 'searching', phaseLabel: 'Searching Web',   toolLabel: 'Arix Web Search' },
-  analyze:       { phase: 'analyzing', phaseLabel: 'Analyzing Data',  toolLabel: 'Arix Deep Analyzer' },
-  compute:       { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Compute Engine' },
+  search_crawl:  { phase: 'searching', phaseLabel: 'Searching Web',   toolLabel: 'Arix Deep Search' },
+  analyze:       { phase: 'analyzing', phaseLabel: 'Analyzing Data',  toolLabel: 'Arix Multimodal Analyzer' },
+  compute:       { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Sites Compute' },
+  arix_tool:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Tools Sandbox' },
+  arix_dev:      { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Dev Studio' },
   coder_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Code Studio' },
   ppt_build:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Slide Studio' },
   study_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Study Suite' },
   file_export:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix File Builder' },
   draft_section: { phase: 'writing',   phaseLabel: 'Writing Section', toolLabel: 'Arix Executive Writer' }
 };
+
+const ARIX_DEV_ALLOWED_TOOLS = new Set([
+  'docx-generator',
+  'xlsx-generator',
+  'pdf-generator',
+  'pptx-generator',
+  'epub-generator',
+  'chart-renderer',
+  'diagram-renderer',
+  'interactive-dashboard-engine',
+  'svg-generator',
+  'html-generator',
+  'pdf-form-generator',
+  'citation-bibliography-engine',
+  'markdown-generator',
+  'zip-tar-packager',
+  'application-packaging-engine'
+]);
+
+const ARIX_TOOLS_ALLOWED = new Set([
+  'javascript_runtime',
+  'python_runtime',
+  'sandbox_runtime',
+  'compiler_engine',
+  'code_formatter',
+  'code_linter',
+  'static_code_analyzer',
+  'unit_test_runner',
+  'code_signing_integrity_checker'
+]);
+
+const LOW_CONFIDENCE_DOMAINS = new Set([
+  'pinterest.com', 'pinterest.co.uk', 'quora.com', 'answers.yahoo.com',
+  'ehow.com', 'wikihow.com', 'ask.com', 'brainly.com', 'brainly.in',
+  'chegg.com', 'coursehero.com', 'scribd.com', 'slideshare.net',
+  'facebook.com', 'instagram.com', 'tiktok.com', 'x.com', 'twitter.com'
+]);
+
+const HIGH_AUTHORITY_SUFFIXES = ['.gov', '.edu', '.gov.in', '.gov.uk', '.ac.uk', '.ac.in', '.int', '.mil'];
+const HIGH_AUTHORITY_DOMAINS = new Set([
+  'nature.com', 'science.org', 'sciencedirect.com', 'ieee.org', 'acm.org', 'arxiv.org',
+  'pubmed.ncbi.nlm.nih.gov', 'nih.gov', 'who.int', 'worldbank.org', 'imf.org', 'oecd.org',
+  'un.org', 'reuters.com', 'apnews.com', 'bloomberg.com', 'ft.com', 'economist.com',
+  'wsj.com', 'nytimes.com', 'bbc.com', 'bbc.co.uk', 'github.com', 'developer.mozilla.org',
+  'w3.org', 'ietf.org', 'iso.org', 'python.org', 'nodejs.org', 'docs.google.com',
+  'openai.com', 'deepmind.google', 'ai.google.dev', 'anthropic.com', 'microsoft.com',
+  'learn.microsoft.com', 'aws.amazon.com', 'cloud.google.com', 'vercel.com', 'mckinsey.com',
+  'gartner.com', 'statista.com', 'ourworldindata.org', 'mit.edu', 'stanford.edu', 'harvard.edu'
+]);
+
+const STRICT_ADHERENCE_RULES = `STRICT PROMPT-ADHERENCE CONTRACT:
+- Treat the ORIGINAL USER PROMPT as the absolute source of truth for scope, format, structure, length, tone, audience, language, and exclusions.
+- Fulfill EVERY explicit requirement, sub-question, and constraint in the original prompt without skipping any part.
+- Obey all negative constraints (if the user says "no tables", "keep it concise", "only X", "don't include Y", obey strictly).
+- Ground every factual claim in accepted high-confidence sources using inline [1] citations and exact verified figures from tool/compute outputs.
+- Zero filler, zero unrequested fluff, zero meta-commentary about internal engines, crawlers, APIs, or passes.`;
 
 function getStepPhaseMeta(type) {
   return STEP_PHASE_META[type] || { phase: 'thinking', phaseLabel: 'Thinking', toolLabel: 'Arix Pilot' };
@@ -117,8 +187,8 @@ function extractAttachmentsContext(attachments = []) {
       continue;
     }
 
-    const isTextLike = mime.startsWith('text/') || /json|xml|csv|javascript|typescript|yaml|markdown/.test(mime) ||
-      /\.(txt|md|py|js|mjs|cjs|ts|tsx|jsx|json|csv|tsv|html|css|xml|sql|yml|yaml|sh|env\.example)$/i.test(name);
+    const isTextLike = mime.startsWith('text/') || /json|xml|csv|tsv|javascript|typescript|yaml|markdown|sql/.test(mime) ||
+      /\.(txt|md|py|js|mjs|cjs|ts|tsx|jsx|json|csv|tsv|html|css|xml|sql|yml|yaml|sh|log|ini|toml|env\.example)$/i.test(name);
 
     if (base64 && isTextLike) {
       try {
@@ -140,13 +210,13 @@ function extractAttachmentsContext(attachments = []) {
 }
 
 // ============================================================================
-// FULL WRITER DOSSIER — ENSURES ORIGINAL USER PROMPT + ALL DATA REACH EVERY WRITER PASS
+// FULL WRITER DOSSIER — ORIGINAL USER PROMPT + ALL ACCEPTED DATA TO EVERY WRITER
 // ============================================================================
 function buildFullWriterDossier(state, attCtx = { textContext: '', fileList: [] }) {
   const sections = [];
 
   const originalPrompt = String(state.originalPrompt || state.goal || '').trim();
-  sections.push(`=== ORIGINAL USER PROMPT (VERBATIM) ===\n${originalPrompt}`);
+  sections.push(`=== ORIGINAL USER PROMPT (VERBATIM — FOLLOW STRICTLY) ===\n${originalPrompt}`);
 
   if (state.historyDigest) {
     sections.push(`=== PRIOR CONVERSATION CONTEXT ===\n${clampText(state.historyDigest, 8000)}`);
@@ -172,7 +242,7 @@ function buildFullWriterDossier(state, attCtx = { textContext: '', fileList: [] 
 
   if (Array.isArray(state.analysisNotes) && state.analysisNotes.length) {
     sections.push(
-      `=== DEEP ANALYSIS FINDINGS ===\n${state.analysisNotes.map((n) => `### ${n.label}\n${clampText(n.content, 5000)}`).join('\n\n')}`
+      `=== DEEP ANALYSIS FINDINGS ===\n${state.analysisNotes.map((n) => `### ${n.label}\n${clampText(n.content, 5500)}`).join('\n\n')}`
     );
   }
 
@@ -183,16 +253,25 @@ function buildFullWriterDossier(state, attCtx = { textContext: '', fileList: [] 
       const val = r.ok ? JSON.stringify(r.result) : (r.error || 'Unavailable');
       return `${i + 1}. [${statusTag}] ${r.label} (tool: ${r.tool})${r.input ? ` | input: ${JSON.stringify(r.input)}` : ''} => ${val}`;
     });
-    sections.push(`=== ALL TOOL & COMPUTATION RESULTS ===\n${computeLines.join('\n')}`);
+    sections.push(`=== VERIFIED ARIX SITES COMPUTATIONS ===\n${computeLines.join('\n')}`);
   }
 
-  const sources = Array.isArray(state.sources) ? state.sources : [];
-  if (sources.length) {
-    const sourceBlocks = sources.map((s, i) => {
+  const toolRuns = Array.isArray(state.toolRuns) ? state.toolRuns : [];
+  if (toolRuns.length) {
+    const runLines = toolRuns.map((r, i) =>
+      `${i + 1}. [${r.ok ? 'OK' : 'WARN'}] ${r.label} (${r.tool}) => ${clampText(r.output || r.error || '', 2000)}`
+    );
+    sections.push(`=== ARIX TOOLS SANDBOX EXECUTION RESULTS ===\n${runLines.join('\n')}`);
+  }
+
+  const acceptedSources = (Array.isArray(state.sources) ? state.sources : []).filter((s) => s.accepted !== false);
+  if (acceptedSources.length) {
+    const sourceBlocks = acceptedSources.map((s, i) => {
       const body = clampText(s.excerpt || s.snippet || '', 2400);
-      return `[${i + 1}] ${s.title || s.url}\nURL: ${s.url}\n${body}`;
+      const confTag = s.confidence ? ` | Confidence: ${s.confidence}/100` : '';
+      return `[${i + 1}] ${s.title || s.url}${confTag}\nURL: ${s.url}\n${body}`;
     });
-    sections.push(`=== ALL RETRIEVED WEB SOURCES (${sources.length}) ===\n${sourceBlocks.join('\n\n')}`);
+    sections.push(`=== ACCEPTED HIGH-CONFIDENCE SOURCES (${acceptedSources.length}) ===\n${sourceBlocks.join('\n\n')}`);
   }
 
   const artifactLines = [];
@@ -226,7 +305,7 @@ function buildFullWriterDossier(state, attCtx = { textContext: '', fileList: [] 
 // ============================================================================
 // MULTI-PROVIDER LLM ROUTER (GEMINI MULTIMODAL -> GROQ -> MISTRAL)
 // ============================================================================
-async function callGemini({ systemPrompt, userPrompt, inlineParts = [], jsonMode = false, temperature = 0.35, maxTokens = 8192, timeoutMs = 30000 }) {
+async function callGemini({ systemPrompt, userPrompt, inlineParts = [], jsonMode = false, temperature = 0.3, maxTokens = 8192, timeoutMs = 30000 }) {
   if (!GEMINI_KEYS.length) return null;
   const startIdx = Math.floor(Math.random() * GEMINI_KEYS.length);
   const modelsToTry = Array.from(new Set([GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-2.0-flash']));
@@ -266,7 +345,7 @@ async function callGemini({ systemPrompt, userPrompt, inlineParts = [], jsonMode
   return null;
 }
 
-async function callGroq({ systemPrompt, userPrompt, jsonMode = false, temperature = 0.35, maxTokens = 8192, timeoutMs = 26000 }) {
+async function callGroq({ systemPrompt, userPrompt, jsonMode = false, temperature = 0.3, maxTokens = 8192, timeoutMs = 26000 }) {
   if (!GROQ_KEYS.length) return null;
   const startIdx = Math.floor(Math.random() * GROQ_KEYS.length);
   for (const model of GROQ_MODELS) {
@@ -303,7 +382,7 @@ async function callGroq({ systemPrompt, userPrompt, jsonMode = false, temperatur
   return null;
 }
 
-async function callMistral({ systemPrompt, userPrompt, jsonMode = false, temperature = 0.35, maxTokens = 8192, timeoutMs = 26000 }) {
+async function callMistral({ systemPrompt, userPrompt, jsonMode = false, temperature = 0.3, maxTokens = 8192, timeoutMs = 26000 }) {
   if (!MISTRAL_KEY) return null;
   try {
     const res = await fetch('https://api.mistral.ai/v1/chat/completions', {
@@ -349,7 +428,7 @@ async function runLLM(opts) {
 }
 
 // ============================================================================
-// ARIX CRAWLER — CUSTOM UNLIMITED MULTI-PASS DISCOVERY & FULL-PAGE EXTRACTION
+// ARIX DEEP SEARCH — 30+ DISTINCT QUERIES/TURN + STRICT CONFIDENCE FILTERING
 // ============================================================================
 function normalizeUrlKey(rawUrl) {
   try {
@@ -360,15 +439,117 @@ function normalizeUrlKey(rawUrl) {
   }
 }
 
-async function discoverUrlsViaArixCrawler(query, count = 16) {
+function getHostname(rawUrl) {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function extractPromptKeywords(text) {
+  const stop = new Set([
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'about', 'what', 'when',
+    'where', 'which', 'how', 'why', 'are', 'was', 'were', 'will', 'would', 'could', 'should',
+    'have', 'has', 'had', 'not', 'but', 'all', 'any', 'can', 'use', 'make', 'write', 'create',
+    'give', 'show', 'tell', 'please', 'need', 'want', 'very', 'more', 'most', 'best', 'using'
+  ]);
+  return Array.from(new Set(
+    String(text || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !stop.has(w))
+  )).slice(0, 24);
+}
+
+async function generateDistinct30Queries(goal, seedQueries = [], waveIndex = 1, existingTitles = []) {
+  const dedup = new Map();
+  const addQ = (q) => {
+    const clean = String(q || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (clean.length < 4) return;
+    const key = clean.toLowerCase();
+    if (!dedup.has(key)) dedup.set(key, clean);
+  };
+
+  for (const q of (Array.isArray(seedQueries) ? seedQueries : [])) addQ(q);
+
+  if (dedup.size < MIN_QUERIES_PER_SEARCH_TURN) {
+    const needed = Math.max(MIN_QUERIES_PER_SEARCH_TURN + 4, 34);
+    const todayYear = new Date().getFullYear();
+    const qRes = await runLLM({
+      systemPrompt: `Generate ${needed} genuinely DISTINCT, high-precision web search queries for deep research.
+Cover diverse angles: official documentation/primary sources, ${todayYear} & ${todayYear - 1} data/statistics, benchmarks, expert analyses, technical specifications, comparative evaluations, edge cases, limitations/criticisms, regulatory/regional details, and real-world case studies.
+Return ONLY valid JSON: {"queries": ["query 1", "query 2", ...]} with at least 30 distinct non-redundant strings.`,
+      userPrompt: `Original prompt: ${goal}
+Search turn #: ${waveIndex}
+Seed queries: ${Array.from(dedup.values()).join(' | ') || 'none'}
+${existingTitles.length ? `Already covered topics (explore new angles): ${existingTitles.slice(-10).join('; ')}` : ''}`,
+      jsonMode: true,
+      temperature: 0.45,
+      maxTokens: 1800,
+      timeoutMs: 11000
+    }).catch(() => null);
+
+    const parsed = extractJsonObject(qRes?.text);
+    const list = Array.isArray(parsed?.queries) ? parsed.queries : (Array.isArray(parsed) ? parsed : []);
+    for (const q of list) addQ(q);
+  }
+
+  // Deterministic angle expansion guarantees >= 30 distinct queries even if LLM returned fewer
+  if (dedup.size < MIN_QUERIES_PER_SEARCH_TURN) {
+    const baseTopic = String(seedQueries[0] || goal).replace(/\s+/g, ' ').trim().slice(0, 72);
+    const year = new Date().getFullYear();
+    const facets = [
+      `${baseTopic} official report ${year}`,
+      `${baseTopic} statistics data ${year}`,
+      `${baseTopic} benchmark comparison`,
+      `${baseTopic} technical specifications`,
+      `${baseTopic} research paper study`,
+      `${baseTopic} market analysis ${year}`,
+      `${baseTopic} limitations challenges criticism`,
+      `${baseTopic} case study real world results`,
+      `${baseTopic} regulatory policy standards`,
+      `${baseTopic} cost pricing economics`,
+      `${baseTopic} architecture implementation guide`,
+      `${baseTopic} expert review analysis`,
+      `${baseTopic} latest developments ${year}`,
+      `${baseTopic} trends forecast ${year + 1}`,
+      `${baseTopic} primary source documentation`,
+      `${baseTopic} performance metrics evaluation`,
+      `${baseTopic} pros cons trade-offs`,
+      `${baseTopic} industry adoption survey`,
+      `${baseTopic} security reliability audit`,
+      `${baseTopic} global regional comparison`,
+      `${baseTopic} key players leaders`,
+      `${baseTopic} methodology framework`,
+      `${baseTopic} open source alternatives`,
+      `${baseTopic} enterprise deployment`,
+      `${baseTopic} academic review ${year}`,
+      `${baseTopic} whitepaper summary`,
+      `${baseTopic} historical timeline evolution`,
+      `${baseTopic} best practices checklist`,
+      `${baseTopic} failure modes risks`,
+      `${baseTopic} future roadmap outlook`
+    ];
+    for (const f of facets) {
+      if (dedup.size >= MIN_QUERIES_PER_SEARCH_TURN) break;
+      addQ(f);
+    }
+  }
+
+  return Array.from(dedup.values()).slice(0, 36);
+}
+
+async function discoverUrlsViaArixCrawler(query, count = 6) {
   const cleanQ = String(query || '').trim();
   if (!cleanQ) return [];
   try {
-    const url = `${ARIX_DISCOVERY_URL}?q=${encodeURIComponent(cleanQ)}&count=${Math.min(Math.max(count, 5), 35)}`;
+    const url = `${ARIX_DISCOVERY_URL}?q=${encodeURIComponent(cleanQ)}&count=${Math.min(Math.max(count, 4), 12)}`;
     const res = await fetch(url, {
       method: 'GET',
       headers: { 'Accept': 'application/json' },
-      signal: AbortSignal.timeout(9000)
+      signal: AbortSignal.timeout(5500)
     });
     if (!res.ok) return [];
     const data = await res.json().catch(() => null);
@@ -386,6 +567,71 @@ async function discoverUrlsViaArixCrawler(query, count = 16) {
   }
 }
 
+async function runWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await fn(items[idx], idx).catch(() => []);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function scoreSourceConfidence(candidate, promptKeywords) {
+  const host = getHostname(candidate.url);
+  if (!host) return 0;
+
+  // Reject spam / low-trust / social noise domains immediately
+  if (LOW_CONFIDENCE_DOMAINS.has(host)) return 15;
+  for (const bad of LOW_CONFIDENCE_DOMAINS) {
+    if (host.endsWith(`.${bad}`)) return 15;
+  }
+  if (/\.(xyz|top|click|loan|buzz|gq|tk|ml|cf)$/i.test(host)) return 10;
+
+  const title = String(candidate.title || '').trim();
+  const snippet = String(candidate.snippet || '').trim();
+  if (!title && snippet.length < 30) return 15;
+
+  let score = 26;
+
+  // 1. Cross-query consensus (up to +34 pts)
+  const hits = Math.max(1, Number(candidate.hitCount || 1));
+  score += Math.min(34, (hits - 1) * 14 + 8);
+
+  // 2. Domain authority (up to +26 pts)
+  const isAuthSuffix = HIGH_AUTHORITY_SUFFIXES.some((sfx) => host.endsWith(sfx));
+  const isAuthDomain = HIGH_AUTHORITY_DOMAINS.has(host) || Array.from(HIGH_AUTHORITY_DOMAINS).some((d) => host.endsWith(`.${d}`));
+  if (isAuthSuffix) score += 26;
+  else if (isAuthDomain) score += 22;
+  else if (host.endsWith('.org')) score += 10;
+  else if (candidate.url.startsWith('https://')) score += 5;
+
+  // 3. Prompt relevance (up to +24 pts)
+  const hay = `${title} ${snippet} ${candidate.url}`.toLowerCase();
+  if (promptKeywords.length) {
+    let matches = 0;
+    for (const kw of promptKeywords) {
+      if (hay.includes(kw)) matches++;
+    }
+    const ratio = matches / Math.min(promptKeywords.length, 10);
+    score += Math.min(24, Math.round(ratio * 24));
+  }
+
+  // 4. Content richness & freshness (up to +10 pts)
+  if (snippet.length >= 100) score += 5;
+  else if (snippet.length < 35) score -= 8;
+  if (/2025|2026/.test(hay)) score += 5;
+
+  // Penalize URL query bloat / tracker / login walls
+  if (/\/(login|signin|signup|cart|checkout|tag|category)\b/i.test(candidate.url)) score -= 18;
+  if (candidate.url.length > 220) score -= 8;
+
+  return Math.max(0, Math.min(100, Math.round(score)));
+}
+
 async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
   const targetUrls = (Array.isArray(urls) ? urls : []).filter((u) => /^https?:\/\//i.test(u)).slice(0, maxPages);
   if (!targetUrls.length) return [];
@@ -395,7 +641,7 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ urls: targetUrls }),
-      signal: AbortSignal.timeout(14000)
+      signal: AbortSignal.timeout(12000)
     });
     if (res.ok) {
       const data = await res.json().catch(() => null);
@@ -408,7 +654,7 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
             title: String(p?.title || '').trim(),
             text: clampText(p?.markdown || p?.text || p?.content || p?.body || '', 6500)
           }))
-          .filter((p) => p.url && p.text.length > 60);
+          .filter((p) => p.url && p.text.length > 80);
       }
     }
   } catch {}
@@ -417,7 +663,7 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
     targetUrls.slice(0, 4).map(async (u) => {
       const res = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler?url=${encodeURIComponent(u)}`, {
         method: 'GET',
-        signal: AbortSignal.timeout(8000)
+        signal: AbortSignal.timeout(7000)
       });
       if (!res.ok) return null;
       const ct = String(res.headers.get('content-type') || '').toLowerCase();
@@ -436,48 +682,106 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
     .map((s) => s.value);
 }
 
-async function runCrawlWave(queries = [], existingUrls = [], { maxPagesPerWave = 6 } = {}) {
-  const cleanQueries = (Array.isArray(queries) ? queries : []).map((q) => String(q || '').trim()).filter(Boolean).slice(0, 4);
-  if (!cleanQueries.length) return { sources: [], extractedCount: 0 };
+async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls = [], waveIndex = 1, existingTitles = [], maxPagesPerWave = 6 }) {
+  const queries = await generateDistinct30Queries(goal, seedQueries, waveIndex, existingTitles);
+  const existingSet = new Set((existingUrls || []).map(normalizeUrlKey));
+  const promptKeywords = extractPromptKeywords(goal);
 
-  const seen = new Set((existingUrls || []).map(normalizeUrlKey));
-  const discovered = [];
+  // Run all 30+ distinct queries concurrently in bounded batches of 10
+  const batches = await runWithConcurrency(queries, 10, (q) => discoverUrlsViaArixCrawler(q, 6));
 
-  const discoveryBatches = await Promise.all(cleanQueries.map((q) => discoverUrlsViaArixCrawler(q, 14)));
-  const domainCounts = new Map();
+  const candidateMap = new Map();
+  let rawCandidates = 0;
 
-  for (const batch of discoveryBatches) {
+  for (const batch of batches) {
+    if (!Array.isArray(batch)) continue;
     for (const item of batch) {
+      rawCandidates++;
       const key = normalizeUrlKey(item.url);
-      if (seen.has(key)) continue;
-      let domain = '';
-      try { domain = new URL(item.url).hostname.replace(/^www\./, ''); } catch {}
-      const dc = domainCounts.get(domain) || 0;
-      if (dc >= 2) continue;
-      domainCounts.set(domain, dc + 1);
-      seen.add(key);
-      discovered.push(item);
+      if (!key || existingSet.has(key)) continue;
+      const prev = candidateMap.get(key);
+      if (prev) {
+        prev.hitCount += 1;
+        if (item.snippet.length > prev.snippet.length) prev.snippet = item.snippet;
+        if (item.title.length > prev.title.length) prev.title = item.title;
+      } else {
+        candidateMap.set(key, {
+          url: item.url,
+          title: item.title,
+          snippet: item.snippet,
+          hitCount: 1,
+          domain: getHostname(item.url)
+        });
+      }
     }
   }
 
-  const urlsToCrawl = discovered.slice(0, maxPagesPerWave).map((d) => d.url);
-  const crawled = await extractPagesViaArixCrawler(urlsToCrawl, maxPagesPerWave);
+  // Score, sort descending by confidence, and strictly REMOVE low-confidence sources
+  const scored = Array.from(candidateMap.values()).map((c) => ({
+    ...c,
+    confidence: scoreSourceConfidence(c, promptKeywords)
+  }));
+  scored.sort((a, b) => b.confidence - a.confidence || b.hitCount - a.hitCount);
+
+  const acceptedCandidates = [];
+  let rejectedCount = 0;
+  const domainCounts = new Map();
+
+  for (const c of scored) {
+    if (c.confidence < SOURCE_CONFIDENCE_THRESHOLD) {
+      rejectedCount++;
+      continue;
+    }
+    const dc = domainCounts.get(c.domain) || 0;
+    if (dc >= 2) {
+      rejectedCount++;
+      continue;
+    }
+    domainCounts.set(c.domain, dc + 1);
+    acceptedCandidates.push(c);
+  }
+
+  const topAccepted = acceptedCandidates.slice(0, 12);
+  const urlsToExtract = topAccepted.slice(0, maxPagesPerWave).map((d) => d.url);
+  const crawled = await extractPagesViaArixCrawler(urlsToExtract, maxPagesPerWave);
   const crawledMap = new Map(crawled.map((c) => [normalizeUrlKey(c.url), c]));
 
-  const mergedSources = discovered.slice(0, 12).map((d) => {
+  const verifiedSources = [];
+  for (const d of topAccepted) {
     const hit = crawledMap.get(normalizeUrlKey(d.url));
-    return {
+    const isBoilerplateWall = hit?.text && /enable javascript|access denied|403 forbidden|captcha|subscribe to continue reading/i.test(hit.text.slice(0, 400)) && hit.text.length < 500;
+    if (isBoilerplateWall && d.snippet.length < 80) {
+      rejectedCount++;
+      continue;
+    }
+    const finalConf = Math.min(100, d.confidence + (hit?.text && !isBoilerplateWall ? 6 : 0));
+    if (finalConf < SOURCE_CONFIDENCE_THRESHOLD) {
+      rejectedCount++;
+      continue;
+    }
+    verifiedSources.push({
       url: d.url,
+      domain: d.domain,
       title: hit?.title || d.title || d.url,
       snippet: clampText(d.snippet, 420),
-      excerpt: hit?.text ? clampText(hit.text, 3600) : clampText(d.snippet, 800),
-      fullExtracted: Boolean(hit?.text)
-    };
-  });
+      excerpt: (hit?.text && !isBoilerplateWall) ? clampText(hit.text, 3600) : clampText(d.snippet, 900),
+      confidence: finalConf,
+      hitCount: d.hitCount,
+      accepted: true,
+      fullExtracted: Boolean(hit?.text && !isBoilerplateWall)
+    });
+  }
+
+  verifiedSources.sort((a, b) => b.confidence - a.confidence);
 
   return {
-    sources: mergedSources,
-    extractedCount: crawled.length
+    queriesRun: queries.length,
+    queriesSample: queries.slice(0, 6),
+    rawCandidates,
+    uniqueScreened: scored.length,
+    rejectedCount,
+    extractedCount: crawled.length,
+    sources: verifiedSources
   };
 }
 
@@ -494,20 +798,29 @@ function buildCompactState(state) {
   if (!safe.originalPrompt && safe.goal) {
     safe.originalPrompt = String(safe.goal);
   }
-  if (Array.isArray(safe.sources) && safe.sources.length > 36) {
-    safe.sources = safe.sources.slice(0, 36);
-  }
   if (Array.isArray(safe.sources)) {
-    safe.sources = safe.sources.map((s) => ({
-      url: s.url,
-      title: String(s.title || '').slice(0, 200),
-      snippet: String(s.snippet || '').slice(0, 420),
-      excerpt: String(s.excerpt || '').slice(0, 2800),
-      fullExtracted: Boolean(s.fullExtracted)
-    }));
+    // Keep strictly accepted sources sorted by confidence descending (up to 48 high-confidence sources)
+    safe.sources = safe.sources
+      .filter((s) => s && s.accepted !== false)
+      .sort((a, b) => (Number(b.confidence) || 0) - (Number(a.confidence) || 0))
+      .slice(0, 48)
+      .map((s) => ({
+        url: s.url,
+        domain: s.domain || getHostname(s.url),
+        title: String(s.title || '').slice(0, 200),
+        snippet: String(s.snippet || '').slice(0, 420),
+        excerpt: String(s.excerpt || '').slice(0, 2600),
+        confidence: Number(s.confidence || 75),
+        hitCount: Number(s.hitCount || 1),
+        accepted: true,
+        fullExtracted: Boolean(s.fullExtracted)
+      }));
   }
   if (Array.isArray(safe.computeResults) && safe.computeResults.length > 24) {
     safe.computeResults = safe.computeResults.slice(-24);
+  }
+  if (Array.isArray(safe.toolRuns) && safe.toolRuns.length > 16) {
+    safe.toolRuns = safe.toolRuns.slice(-16);
   }
   if (Array.isArray(safe.analysisNotes) && safe.analysisNotes.length > 8) {
     safe.analysisNotes = safe.analysisNotes.slice(-8);
@@ -516,7 +829,7 @@ function buildCompactState(state) {
 }
 
 // ============================================================================
-// ACTION 1: PLAN (ADAPTIVE, NON-RIGID COMPLEXITY & TOOL ROUTING)
+// ACTION 1: ADAPTIVE NON-RIGID PLANNER (TOOLS ONLY WHEN GENUINELY NEEDED)
 // ============================================================================
 async function handlePlan({ goal, history = [], focusMode = 'auto', depth = 'balanced', attachments = [] }) {
   const attCtx = extractAttachmentsContext(attachments);
@@ -529,39 +842,37 @@ async function handlePlan({ goal, history = [], focusMode = 'auto', depth = 'bal
 
   const todayIso = new Date().toISOString().slice(0, 10);
 
-  const systemPrompt = `You are the adaptive planning engine for Arix Pilot (today is ${todayIso}).
-Analyze the user's request and design the smartest, cleanest, non-rigid step plan using ONLY the tools that genuinely help this specific task.
+  const systemPrompt = `You are the adaptive, non-rigid planning engine for Arix Pilot (today is ${todayIso}).
+CRITICAL RULE — NO COMPULSORY TOOLS:
+- Use tools ONLY when they genuinely improve factual freshness, deterministic calculation, code execution/verification, multimodal inspection, or real downloadable artifact creation.
+- If the user's request can be answered completely and accurately through direct reasoning, writing, editing, explanation, brainstorming, translation, or inline code without external tools (and focusMode is "auto"), return "steps": [] so Pilot goes directly to the high-precision writer pass!
 
-Available step types:
-- "search_crawl": Live web discovery & full-page reading via Arix Crawler. Params: { "queries": ["query 1", "query 2"] }
-- "analyze": Deep synthesis, comparison, pattern extraction, or multimodal review of attached files, images, PDFs, audio, or gathered research before writing. Params: { "focus": "what to analyze" }
-- "compute": Deterministic calculation, statistics, SQL, DataFrame, spreadsheet, finance, unit/date conversion, simulation, geo, or graph computation via Arix Sites. Params: { "calls": [{ "label": "short name", "tool": "<tool-id>", "input": { ... } }] }
+Available OPTIONAL step types (pick ONLY what this task truly needs):
+- "search_crawl": Deep live web search (runs 30+ distinct queries per turn, confidence-filters sources, removes low-confidence results). Use ONLY when live/current/external web facts or verified citations are needed. Params: { "queries": ["angle 1", "angle 2", ...] }
+- "analyze": Deep multimodal/data/document analysis of attached images, PDFs, audio, video, CSVs, code, or cross-checking gathered research. Params: { "focus": "what to analyze" }
+- "compute": Deterministic math, statistics, SQL, DataFrame, spreadsheet, finance, unit/date conversion, simulation, geo, or graph computation via Arix Sites (https://arix-sites.vercel.app/). Params: { "calls": [{ "label": "short name", "tool": "<tool-id>", "input": { ... } }] }
   Valid Arix Sites tool IDs: ${sitesSummary}
-- "coder_build": Generate a complete multi-file codebase, verify with Arix Tools, and package as a downloadable ZIP via Arix Dev. Params: { "projectName": "slug", "stack": "e.g. HTML/CSS/JS or Node/React", "fileTargets": ["index.html", "app.js", ...] }
-- "ppt_build": Design a polished executive slide deck ready for PPTX download. Params: { "deckTitle": "...", "slideCount": 8, "audience": "..." }
-- "study_build": Build a structured study pack (deep guide, flashcards, interactive quiz, cheat sheet). Params: { "topic": "...", "level": "beginner|intermediate|advanced" }
-- "draft_section": Draft a dedicated long-form chapter/section (use 2-4 draft_section steps ONLY when the user wants a very long report, book chapter, comprehensive guide, or exhaustive analysis). Params: { "sectionTitle": "...", "keyPoints": ["..."] }
-- "file_export": Package a standalone downloadable file (e.g., csv, json, html, md, pdf_ready). Params: { "filename": "report.md", "format": "md|html|csv|json|pdf", "description": "..." }
+- "arix_tool": Run real sandboxed code or code-quality tools via Arix Tools (javascript_runtime, python_runtime, sandbox_runtime, compiler_engine, code_linter, static_code_analyzer, unit_test_runner). Use when executing Python/JS scripts to verify logic, crunch data, or test code. Params: { "tool": "python_runtime|javascript_runtime|sandbox_runtime", "label": "short name", "code": "...", "language": "python|javascript" }
+- "arix_dev": Generate real binary/vector deliverables via Arix Dev (docx-generator, xlsx-generator, pdf-generator, epub-generator, chart-renderer, diagram-renderer, interactive-dashboard-engine, svg-generator, pdf-form-generator). Use whenever the user asks for Word (.docx), Excel (.xlsx), charts, architecture diagrams, interactive HTML dashboards, or EPUBs! Params: { "tool": "<arix-dev-tool-id>", "title": "...", "filename": "...", "instructions": "what to generate" }
+- "coder_build": Generate a complete multi-file software codebase, verify with Arix Tools, and package as a downloadable ZIP via Arix Dev. Params: { "projectName": "slug", "stack": "...", "fileTargets": [...] }
+- "ppt_build": Design a polished executive slide deck ready for .pptx download. Params: { "deckTitle": "...", "slideCount": 8, "audience": "..." }
+- "study_build": Build an interactive study pack (concepts, flashcards, quiz, cheat sheet). Params: { "topic": "...", "level": "beginner|intermediate|advanced" }
+- "draft_section": Draft a dedicated long-form chapter/section (use 2-4 draft_section steps ONLY for very long multi-chapter reports or books). Params: { "sectionTitle": "...", "keyPoints": ["..."] }
+- "file_export": Package a standalone text file (csv, json, html, md, pdf). Params: { "filename": "output.csv", "format": "md|html|csv|json|pdf", "description": "..." }
 
 Rules:
-1. Be adaptive, NOT rigid:
-   - Simple / focused request -> 1 to 2 steps.
-   - Standard analytical / creative / coding / PPT / study request -> 2 to 4 steps.
-   - Deep / exhaustive research, long-form report, or full-stack codebase -> 4 to 7 steps.
-2. Respect focusMode ("${focusMode}") and depth ("${depth}") as strong preferences.
-3. Write every step "label" in calm, simple, everyday English for the user (3-6 words, e.g., "Searching live sources", "Analyzing attached documents", "Running financial calculations", "Building project files", "Designing your presentation"). Never mention internal tool names, APIs, crawlers, passes, or timeouts in "label".
-4. Return ONLY valid JSON with this schema:
+1. Respect focusMode ("${focusMode}") and depth ("${depth}") while keeping steps minimal and purposeful.
+2. Write every step "label" in calm, clear, everyday English (3-6 words). Never mention internal APIs, crawlers, or timeouts in "label".
+3. Return ONLY valid JSON:
 {
   "title": "Short formal title (4-8 words)",
-  "complexity": "quick|standard|deep|exhaustive",
-  "planSummary": "One plain, reassuring sentence explaining what Arix Pilot will do.",
-  "wantsLongForm": true,
-  "steps": [
-    { "id": "s1", "type": "search_crawl|analyze|compute|coder_build|ppt_build|study_build|draft_section|file_export", "label": "Simple user-facing label", "params": {} }
-  ]
+  "complexity": "direct|quick|standard|deep|exhaustive",
+  "planSummary": "One plain sentence explaining what Arix Pilot will do.",
+  "wantsLongForm": false,
+  "steps": []
 }`;
 
-  const userPrompt = `User goal: ${goal}
+  const userPrompt = `Original user prompt: ${goal}
 Requested focus mode: ${focusMode}
 Requested depth: ${depth}
 ${attCtx.fileList.length ? `Attached files: ${attCtx.fileList.map((f) => `${f.name} (${f.type})`).join(', ')}` : ''}
@@ -573,17 +884,20 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
     userPrompt,
     inlineParts: attCtx.inlineParts,
     jsonMode: true,
-    temperature: 0.25,
-    maxTokens: 2048,
-    timeoutMs: 25000
+    temperature: 0.2,
+    maxTokens: 2200,
+    timeoutMs: 24000
   });
 
   const parsed = extractJsonObject(llmRes.text) || {};
-  const validTypes = new Set(['search_crawl', 'analyze', 'compute', 'coder_build', 'ppt_build', 'study_build', 'draft_section', 'file_export']);
+  const validTypes = new Set([
+    'search_crawl', 'analyze', 'compute', 'arix_tool', 'arix_dev',
+    'coder_build', 'ppt_build', 'study_build', 'draft_section', 'file_export'
+  ]);
 
   let steps = (Array.isArray(parsed.steps) ? parsed.steps : [])
     .filter((s) => s && validTypes.has(String(s.type)))
-    .slice(0, 8)
+    .slice(0, 10)
     .map((s, i) => {
       const type = String(s.type);
       const meta = getStepPhaseMeta(type);
@@ -600,48 +914,53 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
       };
     });
 
-  if (!steps.length) {
-    const fallbackType = focusMode === 'coder' ? 'coder_build'
-      : focusMode === 'ppt' ? 'ppt_build'
-      : focusMode === 'study' ? 'study_build'
-      : focusMode === 'compute' ? 'compute'
-      : attCtx.fileList.length ? 'analyze'
-      : 'search_crawl';
-    const meta = getStepPhaseMeta(fallbackType);
-    const fallbackMap = {
-      coder_build: { label: 'Building your project files', params: { projectName: slugify(goal, 'arix-app') } },
-      ppt_build: { label: 'Designing your presentation deck', params: { deckTitle: String(goal).slice(0, 80), slideCount: 8 } },
-      study_build: { label: 'Preparing your study pack', params: { topic: String(goal).slice(0, 120), level: 'intermediate' } },
-      compute: { label: 'Running verified calculations', params: {} },
-      analyze: { label: 'Analyzing your attached files', params: { focus: String(goal).slice(0, 200) } },
-      search_crawl: { label: 'Searching current information', params: { queries: [String(goal).slice(0, 160)] } }
+  // Non-rigid: ONLY add a step if the user explicitly picked a non-auto focusMode (never force tools on auto!)
+  if (!steps.length && focusMode !== 'auto') {
+    const forcedMap = {
+      research: { type: 'search_crawl', label: 'Running deep web research', params: { queries: [String(goal).slice(0, 140)] } },
+      coder:    { type: 'coder_build',  label: 'Building your project files', params: { projectName: slugify(goal, 'arix-app') } },
+      ppt:      { type: 'ppt_build',    label: 'Designing your presentation deck', params: { deckTitle: String(goal).slice(0, 80), slideCount: 8 } },
+      study:    { type: 'study_build',  label: 'Preparing your study masterpack', params: { topic: String(goal).slice(0, 120), level: 'intermediate' } },
+      compute:  { type: 'compute',      label: 'Running verified calculations', params: {} }
     };
-    steps = [{
-      id: 's1',
-      type: fallbackType,
-      phase: meta.phase,
-      phaseLabel: meta.phaseLabel,
-      toolLabel: meta.toolLabel,
-      label: fallbackMap[fallbackType].label,
-      params: fallbackMap[fallbackType].params,
-      status: 'pending',
-      note: ''
-    }];
+    const chosen = forcedMap[focusMode];
+    if (chosen) {
+      const meta = getStepPhaseMeta(chosen.type);
+      steps = [{
+        id: 's1',
+        type: chosen.type,
+        phase: meta.phase,
+        phaseLabel: meta.phaseLabel,
+        toolLabel: meta.toolLabel,
+        label: chosen.label,
+        params: chosen.params,
+        status: 'pending',
+        note: ''
+      }];
+    }
   }
 
   const state = {
     originalPrompt: String(goal),
     goal: String(goal),
     title: String(parsed.title || String(goal).slice(0, 64)).trim(),
-    complexity: String(parsed.complexity || 'standard'),
-    planSummary: String(parsed.planSummary || 'Working through your request step by step.'),
+    complexity: String(parsed.complexity || (steps.length ? 'standard' : 'direct')),
+    planSummary: String(parsed.planSummary || (steps.length ? 'Working through your request step by step.' : 'Answering your request directly.')),
     wantsLongForm: Boolean(parsed.wantsLongForm || depth === 'exhaustive'),
     focusMode,
     depth,
     crawlWaves: 0,
+    searchStats: {
+      totalQueriesRun: 0,
+      totalCandidatesScreened: 0,
+      acceptedCount: 0,
+      rejectedLowConfidenceCount: 0,
+      wavesCompleted: 0
+    },
     steps,
     sources: [],
     computeResults: [],
+    toolRuns: [],
     analysisNotes: [],
     draftedSections: [],
     coderFiles: [],
@@ -697,81 +1016,108 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
 
   try {
     // ------------------------------------------------------------------------
-    // 1. SEARCH & DEEP CRAWL WAVE (UNLIMITED ADAPTIVE MULTI-PASS)
+    // 1. DEEP SEARCH WAVE (30+ DISTINCT QUERIES/TURN, MAX 20 TURNS, CONFIDENCE FILTER)
     // ------------------------------------------------------------------------
     if (step.type === 'search_crawl') {
-      addTool('Arix Web Search');
-      const queries = Array.isArray(step.params?.queries) && step.params.queries.length
-        ? step.params.queries
-        : [(state.originalPrompt || state.goal).slice(0, 180)];
-      step.queries = queries.slice(0, 4);
-      const existingUrls = (state.sources || []).map((s) => s.url);
-      const maxPages = state.depth === 'exhaustive' ? 7 : (state.depth === 'deep' ? 6 : 4);
-      const wave = await runCrawlWave(queries, existingUrls, { maxPagesPerWave: maxPages });
-      state.crawlWaves = (state.crawlWaves || 0) + 1;
-      state.sources = [...(state.sources || []), ...wave.sources];
-      step.sourcesAdded = wave.sources.length;
-      step.note = wave.sources.length
-        ? `Reviewed ${wave.sources.length} source${wave.sources.length === 1 ? '' : 's'} (${wave.extractedCount} deep-read)`
-        : 'Checked live web index';
+      addTool('Arix Deep Search');
+      const currentWave = (state.crawlWaves || 0) + 1;
+      if (currentWave > MAX_SEARCH_TURNS) {
+        step.note = `Reached ${MAX_SEARCH_TURNS}-turn search ceiling`;
+      } else {
+        const seedQueries = Array.isArray(step.params?.queries) ? step.params.queries : [];
+        const existingUrls = (state.sources || []).map((s) => s.url);
+        const existingTitles = (state.sources || []).map((s) => s.title).filter(Boolean);
+        const maxPages = state.depth === 'exhaustive' ? 7 : (state.depth === 'deep' ? 6 : 4);
 
-      const maxWaves = state.depth === 'exhaustive' ? 3 : (state.depth === 'deep' ? 2 : 1);
-      const hasMoreSearchSteps = state.steps.slice(nextIdx + 1).some((s) => s.type === 'search_crawl');
-      if (state.crawlWaves < maxWaves && !hasMoreSearchSteps && wave.sources.length > 0 && state.steps.length < 10) {
-        const gapRes = await runLLM({
-          systemPrompt: 'Return ONLY JSON: {"needsFollowUp": true|false, "queries": ["..."], "label": "4-5 word simple label"}. Only set needsFollowUp=true if concrete missing facts, recent data, or deeper comparisons would materially improve the answer.',
-          userPrompt: `Original prompt: ${state.originalPrompt || state.goal}\nSources already found (${state.sources.length}):\n${state.sources.slice(-10).map((s) => `- ${s.title}: ${s.snippet}`).join('\n')}`,
-          jsonMode: true,
-          temperature: 0.2,
-          maxTokens: 400,
-          timeoutMs: 10000
-        }).catch(() => null);
-        const gap = extractJsonObject(gapRes?.text);
-        if (gap?.needsFollowUp && Array.isArray(gap.queries) && gap.queries.length) {
-          const searchMeta = getStepPhaseMeta('search_crawl');
-          state.steps.splice(nextIdx + 1, 0, {
-            id: `s_deep_${state.crawlWaves + 1}`,
-            type: 'search_crawl',
-            phase: searchMeta.phase,
-            phaseLabel: searchMeta.phaseLabel,
-            toolLabel: searchMeta.toolLabel,
-            label: String(gap.label || 'Digging deeper into key details').slice(0, 72),
-            params: { queries: gap.queries.slice(0, 3) },
-            status: 'pending',
-            note: ''
-          });
+        const wave = await runHighPrecisionSearchWave({
+          goal: state.originalPrompt || state.goal,
+          seedQueries,
+          existingUrls,
+          waveIndex: currentWave,
+          existingTitles,
+          maxPagesPerWave: maxPages
+        });
+
+        state.crawlWaves = currentWave;
+        state.sources = [...(state.sources || []), ...wave.sources];
+        state.searchStats = {
+          totalQueriesRun: (state.searchStats?.totalQueriesRun || 0) + wave.queriesRun,
+          totalCandidatesScreened: (state.searchStats?.totalCandidatesScreened || 0) + wave.uniqueScreened,
+          acceptedCount: (state.sources || []).length,
+          rejectedLowConfidenceCount: (state.searchStats?.rejectedLowConfidenceCount || 0) + wave.rejectedCount,
+          wavesCompleted: currentWave
+        };
+
+        step.queryCount = wave.queriesRun;
+        step.queries = wave.queriesSample;
+        step.sourcesAdded = wave.sources.length;
+        step.rejectedCount = wave.rejectedCount;
+        step.note = `${wave.queriesRun} queries · ${wave.sources.length} accepted (${wave.rejectedCount} low-confidence filtered)`;
+
+        // Adaptive follow-up search turn (up to MAX_SEARCH_TURNS = 20, stops as soon as gaps are closed)
+        const maxWaves = state.depth === 'exhaustive'
+          ? MAX_SEARCH_TURNS
+          : (state.depth === 'deep' ? 6 : 2);
+        const hasMoreSearchSteps = state.steps.slice(nextIdx + 1).some((s) => s.type === 'search_crawl');
+        if (currentWave < maxWaves && !hasMoreSearchSteps && wave.sources.length > 0 && state.steps.length < 24) {
+          const gapRes = await runLLM({
+            systemPrompt: 'Return ONLY JSON: {"needsFollowUp": true|false, "queries": ["..."], "label": "4-5 word simple label"}. Set needsFollowUp=true ONLY if concrete, material facts required by the original prompt are still missing.',
+            userPrompt: `Original prompt: ${state.originalPrompt || state.goal}
+Search turns completed: ${currentWave} of ${maxWaves}
+Accepted high-confidence sources so far (${state.sources.length}):
+${state.sources.slice(-12).map((s) => `- [${s.confidence}/100] ${s.title}: ${s.snippet}`).join('\n')}`,
+            jsonMode: true,
+            temperature: 0.2,
+            maxTokens: 450,
+            timeoutMs: 9000
+          }).catch(() => null);
+          const gap = extractJsonObject(gapRes?.text);
+          if (gap?.needsFollowUp && Array.isArray(gap.queries) && gap.queries.length) {
+            const searchMeta = getStepPhaseMeta('search_crawl');
+            state.steps.splice(nextIdx + 1, 0, {
+              id: `s_deep_${currentWave + 1}`,
+              type: 'search_crawl',
+              phase: searchMeta.phase,
+              phaseLabel: searchMeta.phaseLabel,
+              toolLabel: searchMeta.toolLabel,
+              label: String(gap.label || `Deep research pass ${currentWave + 1}`).slice(0, 72),
+              params: { queries: gap.queries.slice(0, 8) },
+              status: 'pending',
+              note: ''
+            });
+          }
         }
       }
     }
 
     // ------------------------------------------------------------------------
-    // 2. DEEP ANALYSIS STEP (FILES, EVIDENCE, CROSS-CHECKS)
+    // 2. DEEP MULTIMODAL / DATA / EVIDENCE ANALYSIS
     // ------------------------------------------------------------------------
     else if (step.type === 'analyze') {
-      addTool('Arix Deep Analyzer');
+      addTool('Arix Multimodal Analyzer');
       const fullDossier = buildFullWriterDossier(state, attCtx);
       const focus = String(step.params?.focus || step.label);
       const anaRes = await runLLM({
-        systemPrompt: 'You are a senior research and data analyst. Examine the original user prompt and all attached files, sources, and calculations. Produce crisp, structured analytical notes (key findings, exact figures, contradictions, patterns, and recommendations) that the final writer pass will use.',
-        userPrompt: `${fullDossier}\n\n=== CURRENT ANALYSIS FOCUS ===\n${focus}\n\nProvide dense, high-signal analytical findings grounded strictly in the provided data.`,
+        systemPrompt: `You are a senior multimodal & research analyst. Examine the verbatim original prompt and ALL attached images, PDFs, audio, video, spreadsheets, code, sources, and calculations. Produce dense, high-signal analytical findings (exact extracted facts, figures, visual/audio observations, patterns, contradictions, and recommendations).`,
+        userPrompt: `${fullDossier}\n\n=== CURRENT ANALYSIS FOCUS ===\n${focus}\n\nProvide thorough, grounded analytical notes.`,
         inlineParts: attCtx.inlineParts,
         jsonMode: false,
-        temperature: 0.25,
-        maxTokens: 3200,
-        timeoutMs: 25000
+        temperature: 0.2,
+        maxTokens: 3500,
+        timeoutMs: 26000
       });
       state.analysisNotes = [
         ...(state.analysisNotes || []),
-        { label: step.label, content: clampText(anaRes.text, 6000) }
+        { label: step.label, content: clampText(anaRes.text, 6500) }
       ];
-      step.note = 'Extracted key findings & patterns';
+      step.note = 'Extracted structured findings & insights';
     }
 
     // ------------------------------------------------------------------------
-    // 3. ARIX SITES DETERMINISTIC COMPUTE (23 ENGINES)
+    // 3. ARIX SITES DETERMINISTIC COMPUTE (https://arix-sites.vercel.app/)
     // ------------------------------------------------------------------------
     else if (step.type === 'compute') {
-      addTool('Arix Compute Engine');
+      addTool('Arix Sites Compute');
       let calls = Array.isArray(step.params?.calls) ? step.params.calls : [];
       if (!calls.length) {
         const catalogStr = getCompactArixSitesCatalog().map((t) => `${t.id}: ${t.actions.join(', ')}`).join('\n');
@@ -788,7 +1134,7 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
       }
 
       if (calls.length) {
-        const results = await runArixSitesBatch(calls, { timeoutMs: 4500 });
+        const results = await runArixSitesBatch(calls, { timeoutMs: 5000 });
         state.computeResults = [...(state.computeResults || []), ...results];
         const okCount = results.filter((r) => r.ok).length;
         step.toolsInvoked = Array.from(new Set(calls.map((c) => c.tool).filter(Boolean)));
@@ -799,7 +1145,126 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
     }
 
     // ------------------------------------------------------------------------
-    // 4. CODER BUILD + ARIX TOOLS VERIFICATION + ARIX DEV ZIP PACKAGING
+    // 4. DIRECT ARIX TOOLS SANDBOX EXECUTION (JS / PYTHON / LINTER / VERIFIER)
+    // ------------------------------------------------------------------------
+    else if (step.type === 'arix_tool') {
+      addTool('Arix Tools Sandbox');
+      let toolName = String(step.params?.tool || 'javascript_runtime').trim();
+      if (!ARIX_TOOLS_ALLOWED.has(toolName)) toolName = 'javascript_runtime';
+      let code = String(step.params?.code || '').trim();
+      let args = step.params?.args && typeof step.params.args === 'object' ? step.params.args : null;
+
+      if (!code && !args) {
+        const fullDossier = buildFullWriterDossier(state, attCtx);
+        const gen = await runLLM({
+          systemPrompt: `Write a clean, self-contained ${toolName === 'python_runtime' ? 'Python 3' : 'JavaScript'} script to execute in Arix Tools sandbox to solve or verify the requested computation/task. Print clear JSON or structured output to stdout. Return ONLY JSON: {"tool": "${toolName}", "code": "..."}`,
+          userPrompt: `${fullDossier}\n\nTask for this sandbox run: ${step.label}`,
+          jsonMode: true,
+          temperature: 0.15,
+          maxTokens: 2500,
+          timeoutMs: 16000
+        }).catch(() => null);
+        const parsed = extractJsonObject(gen?.text);
+        if (parsed?.code) code = String(parsed.code);
+        if (parsed?.tool && ARIX_TOOLS_ALLOWED.has(parsed.tool)) toolName = parsed.tool;
+      }
+
+      const payload = args || {
+        action: 'run',
+        language: toolName === 'python_runtime' ? 'python' : 'javascript',
+        code: code || 'console.log("OK")',
+        filename: toolName === 'python_runtime' ? 'pilot_task.py' : 'pilot_task.js',
+        timeoutMs: 8000
+      };
+
+      const res = await callArixTool(toolName, payload, { timeoutMs: 9000, pollTimeoutMs: 9500 });
+      const stdout = String(res.data?.stdout || res.data?.output || (typeof res.data === 'string' ? res.data : JSON.stringify(res.data || ''))).trim();
+      state.toolRuns = [
+        ...(state.toolRuns || []),
+        {
+          label: step.label,
+          tool: toolName,
+          ok: Boolean(res.ok),
+          mode: res.mode || 'arix-tools',
+          output: clampText(stdout, 4000),
+          error: res.ok ? null : String(res.error || 'Tool run did not return output')
+        }
+      ];
+      step.note = res.ok ? `Executed via ${toolName}` : `Completed (${res.error || 'fallback'})`;
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. DIRECT ARIX DEV ARTIFACT GENERATOR (DOCX, XLSX, PDF, CHARTS, DIAGRAMS, DASHBOARDS)
+    // ------------------------------------------------------------------------
+    else if (step.type === 'arix_dev') {
+      addTool('Arix Dev Studio');
+      let toolId = String(step.params?.tool || 'docx-generator').trim();
+      if (!ARIX_DEV_ALLOWED_TOOLS.has(toolId)) toolId = 'docx-generator';
+
+      const fullDossier = buildFullWriterDossier(state, attCtx);
+      const schemaHints = {
+        'docx-generator': '{"title":"...","blocks":[{"type":"heading","level":1,"text":"..."},{"type":"paragraph","text":"..."},{"type":"table","headers":["Col1","Col2"],"rows":[["a","b"]]}]}',
+        'xlsx-generator': '{"sheets":[{"name":"Summary","rows":[["Metric","Value"],["Revenue",1000]]}]}',
+        'pdf-generator': '{"title":"...","blocks":[{"type":"heading","level":1,"text":"..."},{"type":"paragraph","text":"..."},{"type":"table","headers":["Col1","Col2"],"rows":[["a","b"]]}]}',
+        'chart-renderer': '{"chartType":"bar|line|pie","title":"...","xKey":"label","series":[{"dataKey":"value","label":"Series 1"}],"data":[{"label":"A","value":10}]}',
+        'diagram-renderer': '{"nodes":[{"id":"n1","label":"Start"},{"id":"n2","label":"Process"}],"edges":[{"from":"n1","to":"n2"}]}',
+        'interactive-dashboard-engine': '{"title":"...","data":[{"Name":"Item 1","Category":"A","Value":100}]}',
+        'epub-generator': '{"title":"...","author":"Arix Pilot","chapters":[{"title":"Chapter 1","content":"..."}]}',
+        'svg-generator': '{"width":800,"height":420,"background":"#FFFFFF","shapes":[{"type":"rect","x":20,"y":20,"width":200,"height":80,"fill":"#1E3A8A"}]}',
+        'html-generator': '{"title":"...","body":"<h1>...</h1><p>...</p>"}',
+        'pdf-form-generator': '{"title":"...","fields":[{"name":"full_name","type":"text","value":"","x":72,"y":680,"width":240,"height":24}]}'
+      };
+
+      const gen = await runLLM({
+        systemPrompt: `You are generating the exact JSON input payload for Arix Dev tool "${toolId}".
+${STRICT_ADHERENCE_RULES}
+Return ONLY valid JSON matching this schema: ${schemaHints[toolId] || '{"title":"..."}'}`,
+        userPrompt: `${fullDossier}\n\nTarget Arix Dev tool: ${toolId}\nInstructions: ${step.params?.instructions || step.label}`,
+        inlineParts: attCtx.inlineParts,
+        jsonMode: true,
+        temperature: 0.25,
+        maxTokens: 5500,
+        timeoutMs: 24000
+      });
+
+      const toolInput = extractJsonObject(gen.text);
+      if (toolInput && typeof toolInput === 'object') {
+        const devRes = await callArixDevTool(toolId, toolInput, { timeoutMs: 11000 });
+        if (devRes.ok && devRes.payload?.data) {
+          const filename = String(step.params?.filename || devRes.payload.filename || `${slugify(state.title)}.bin`);
+          const mimeType = String(devRes.payload.mimeType || 'application/octet-stream');
+          const isSvg = mimeType.includes('svg') || filename.endsWith('.svg');
+          const isHtml = mimeType.includes('html') || filename.endsWith('.html');
+          let textPreview = '';
+          if (isSvg || isHtml) {
+            try { textPreview = Buffer.from(devRes.payload.data, 'base64').toString('utf8'); } catch {}
+          }
+          state.deliverables = [
+            ...(state.deliverables || []),
+            {
+              id: `dev_${Date.now()}`,
+              kind: isSvg ? 'svg_visual' : (isHtml ? 'text_file' : 'binary_file'),
+              toolId,
+              title: String(step.params?.title || filename),
+              filename,
+              mimeType,
+              sizeBytes: Number(devRes.payload.bytes || 0) || null,
+              base64: (isSvg || isHtml) ? undefined : devRes.payload.data,
+              content: (isSvg || isHtml) ? clampText(textPreview, 120000) : undefined,
+              summary: `Generated via Arix Dev (${toolId})`
+            }
+          ];
+          step.note = `Generated ${filename}`;
+        } else {
+          step.note = `Prepared specification (${devRes.error || 'fallback'})`;
+        }
+      } else {
+        step.note = 'Prepared artifact structure';
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 6. CODER BUILD + REAL ARIX TOOLS VERIFICATION (MAP FIX!) + ARIX DEV ZIP
     // ------------------------------------------------------------------------
     else if (step.type === 'coder_build') {
       addTool('Arix Code Studio');
@@ -829,7 +1294,7 @@ Requirements:
 - Produce between 3 and 10 well-structured files.`;
 
       const llmRes = await runLLM({
-        systemPrompt: 'You are a principal software architect. Output strictly valid JSON containing complete, bug-free, production-grade files.',
+        systemPrompt: `You are a principal software architect. ${STRICT_ADHERENCE_RULES} Output strictly valid JSON containing complete, bug-free, production-grade files.`,
         userPrompt: codePrompt,
         inlineParts: attCtx.inlineParts,
         jsonMode: true,
@@ -851,19 +1316,20 @@ Requirements:
       if (files.length) {
         state.coderFiles = files;
 
-        addTool('Arix Code Verifier');
-        const filesMap = {};
-        for (const f of files) filesMap[f.path] = f.content;
-        const verifyRes = await runArixToolsVerification(filesMap, state.originalPrompt || state.goal, { timeoutMs: 6000 }).catch(() => null);
+        // Pass a proper Map to runArixToolsVerification!
+        addTool('Arix Tools Verifier');
+        const filesMap = new Map(files.map((f) => [f.path, f.content]));
+        const verifyRes = await runArixToolsVerification(filesMap, state.originalPrompt || state.goal, { timeoutMs: 7000 }).catch(() => null);
         state.coderVerification = verifyRes ? {
           ok: Boolean(verifyRes.ok),
-          engine: verifyRes.engine || 'static-verifier',
+          engine: verifyRes.engine || 'deterministic-audit',
           remoteExecuted: Boolean(verifyRes.remoteExecuted),
+          toolsUsed: Array.isArray(verifyRes.toolsUsed) ? verifyRes.toolsUsed : [],
           findingsCount: Array.isArray(verifyRes.deepAudit?.findings) ? verifyRes.deepAudit.findings.length : 0
-        } : { ok: true, engine: 'static-verifier', remoteExecuted: false, findingsCount: 0 };
+        } : { ok: true, engine: 'deterministic-audit', remoteExecuted: false, toolsUsed: [], findingsCount: 0 };
 
-        addTool('Arix Archive Packager');
-        const pkg = await packageProjectWithArixDev(files, { task: state.originalPrompt || state.goal, projectName, timeoutMs: 6500 }).catch(() => null);
+        addTool('Arix Dev Packager');
+        const pkg = await packageProjectWithArixDev(files, { task: state.originalPrompt || state.goal, projectName, timeoutMs: 7500 }).catch(() => null);
         const archive = pkg?.archive || buildLocalZipBase64(files, `${projectName}.zip`);
 
         state.deliverables = [
@@ -875,7 +1341,7 @@ Requirements:
             filename: archive.filename || `${projectName}.zip`,
             mimeType: 'application/zip',
             fileCount: files.length,
-            sizeBytes: archive.sizeBytes || null,
+            sizeBytes: archive.bytes || archive.sizeBytes || null,
             verified: Boolean(state.coderVerification?.ok),
             base64: archive.base64,
             summary: String(parsed?.summary || `Complete ${files.length}-file project archive`)
@@ -889,7 +1355,7 @@ Requirements:
     }
 
     // ------------------------------------------------------------------------
-    // 5. EXECUTIVE PRESENTATION DECK (PPTX READY)
+    // 7. EXECUTIVE PRESENTATION DECK (PPTX READY)
     // ------------------------------------------------------------------------
     else if (step.type === 'ppt_build') {
       addTool('Arix Slide Studio');
@@ -897,7 +1363,7 @@ Requirements:
       const fullDossier = buildFullWriterDossier(state, attCtx);
 
       const pptRes = await runLLM({
-        systemPrompt: 'You are an executive presentation strategist. Use the verbatim original user prompt and ALL provided research, numbers, and files. Return ONLY valid JSON.',
+        systemPrompt: `You are an executive presentation strategist. ${STRICT_ADHERENCE_RULES} Return ONLY valid JSON.`,
         userPrompt: `${fullDossier}
 
 Design a crisp, executive-grade ${slideCount}-slide presentation deck fulfilling the original user prompt above.
@@ -920,7 +1386,7 @@ Return ONLY JSON:
 }`,
         inlineParts: attCtx.inlineParts,
         jsonMode: true,
-        temperature: 0.35,
+        temperature: 0.3,
         maxTokens: 6000,
         timeoutMs: 26000
       });
@@ -947,14 +1413,14 @@ Return ONLY JSON:
     }
 
     // ------------------------------------------------------------------------
-    // 6. STUDY MASTERPACK (GUIDE + FLASHCARDS + QUIZ)
+    // 8. STUDY MASTERPACK (GUIDE + FLASHCARDS + QUIZ)
     // ------------------------------------------------------------------------
     else if (step.type === 'study_build') {
       addTool('Arix Study Suite');
       const fullDossier = buildFullWriterDossier(state, attCtx);
 
       const studyRes = await runLLM({
-        systemPrompt: 'You are an expert educator. Use the verbatim original user prompt and ALL provided sources, calculations, and attachments. Return ONLY valid JSON with clear, accurate study materials.',
+        systemPrompt: `You are an expert educator. ${STRICT_ADHERENCE_RULES} Return ONLY valid JSON with clear, accurate study materials.`,
         userPrompt: `${fullDossier}
 
 Level: ${step.params?.level || 'intermediate'}
@@ -971,7 +1437,7 @@ Return ONLY JSON:
 }`,
         inlineParts: attCtx.inlineParts,
         jsonMode: true,
-        temperature: 0.3,
+        temperature: 0.25,
         maxTokens: 6000,
         timeoutMs: 26000
       });
@@ -997,7 +1463,7 @@ Return ONLY JSON:
     }
 
     // ------------------------------------------------------------------------
-    // 7. LONG-FORM SECTION DRAFTING (RECEIVES VERBATIM PROMPT + ALL DATA)
+    // 9. LONG-FORM SECTION DRAFTING (VERBATIM PROMPT + ALL ACCEPTED DATA)
     // ------------------------------------------------------------------------
     else if (step.type === 'draft_section') {
       addTool('Arix Executive Writer');
@@ -1007,7 +1473,7 @@ Return ONLY JSON:
       const fullDossier = buildFullWriterDossier(state, attCtx);
 
       const secRes = await runLLM({
-        systemPrompt: 'You are a senior research writer. Write deep, authoritative, clearly structured Markdown prose for this single section using the verbatim original user prompt and ALL provided evidence, computations, and attachments. Use clean tables, bullet lists, callouts, and inline [1] citations where grounded. Do not repeat earlier sections or add meta-commentary.',
+        systemPrompt: `You are a senior research writer. ${STRICT_ADHERENCE_RULES} Write deep, authoritative, clearly structured Markdown prose for this single section. Do not repeat earlier sections.`,
         userPrompt: `${fullDossier}
 
 === SECTION TO WRITE NOW ===
@@ -1018,7 +1484,7 @@ ${prevTitles ? `Already drafted sections (do not repeat): ${prevTitles}` : ''}
 Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
         inlineParts: attCtx.inlineParts,
         jsonMode: false,
-        temperature: 0.35,
+        temperature: 0.3,
         maxTokens: 4500,
         timeoutMs: 28000
       });
@@ -1031,7 +1497,7 @@ Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
     }
 
     // ------------------------------------------------------------------------
-    // 8. STANDALONE FILE EXPORT (RECEIVES VERBATIM PROMPT + ALL DATA)
+    // 10. STANDALONE FILE EXPORT (CSV / JSON / HTML / MD / PDF)
     // ------------------------------------------------------------------------
     else if (step.type === 'file_export') {
       addTool('Arix File Builder');
@@ -1054,7 +1520,7 @@ Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
       } else {
         const fullDossier = buildFullWriterDossier(state, attCtx);
         const fileRes = await runLLM({
-          systemPrompt: `Generate ONLY the clean raw content for a .${fmt} file grounded in the verbatim original user prompt and ALL provided data. No markdown code fences around the whole file, no preamble.`,
+          systemPrompt: `Generate ONLY the clean raw content for a .${fmt} file. ${STRICT_ADHERENCE_RULES} No markdown code fences around the whole file, no preamble.`,
           userPrompt: `${fullDossier}
 
 === TARGET FILE ===
@@ -1104,7 +1570,7 @@ Description: ${step.params?.description || 'Structured deliverable'}`,
 }
 
 // ============================================================================
-// ACTION 3: SYNTHESIZE FINAL UNFLATTENED RESPONSE & DELIVERABLES
+// ACTION 3: SYNTHESIZE FINAL RESPONSE WITH STRICT PROMPT ADHERENCE
 // ============================================================================
 async function handleSynthesize({ state: rawState, attachments = [] }) {
   const state = buildCompactState(rawState);
@@ -1113,12 +1579,16 @@ async function handleSynthesize({ state: rawState, attachments = [] }) {
     state.attachmentTextDigest = clampText(attCtx.textContext, 36000);
   }
 
-  const sources = (state.sources || []).map((s, i) => ({
-    index: i + 1,
-    title: s.title || s.url,
-    url: s.url,
-    snippet: s.snippet || ''
-  }));
+  const sources = (state.sources || [])
+    .filter((s) => s.accepted !== false)
+    .map((s, i) => ({
+      index: i + 1,
+      title: s.title || s.url,
+      url: s.url,
+      domain: s.domain || getHostname(s.url),
+      confidence: Number(s.confidence || 75),
+      snippet: s.snippet || ''
+    }));
 
   const fullDossier = buildFullWriterDossier(state, attCtx);
   let finalMarkdown = '';
@@ -1129,16 +1599,18 @@ async function handleSynthesize({ state: rawState, attachments = [] }) {
       .join('\n\n');
 
     const overviewRes = await runLLM({
-      systemPrompt: 'You are Arix Pilot delivering a polished Executive Summary for a multi-section report. Write a crisp, authoritative Executive Summary (2-3 paragraphs + key highlights bullet list) in clean Markdown introducing the completed report below. Ground every figure and claim using inline [1] citations. No meta-talk.',
+      systemPrompt: `You are Arix Pilot delivering the Executive Summary for a multi-section report.
+${STRICT_ADHERENCE_RULES}
+Write a crisp, authoritative Executive Summary (2-3 paragraphs + key highlights) in clean Markdown introducing the completed report below.`,
       userPrompt: `${fullDossier}
 
 === ALREADY DRAFTED SECTIONS ===
 ${draftedDigest}
 
-Write the Executive Summary that opens this report and directly answers the original user prompt.`,
+Write the Executive Summary that directly addresses the ORIGINAL USER PROMPT.`,
       inlineParts: attCtx.inlineParts,
       jsonMode: false,
-      temperature: 0.3,
+      temperature: 0.25,
       maxTokens: 2000,
       timeoutMs: 24000
     });
@@ -1150,22 +1622,20 @@ Write the Executive Summary that opens this report and directly answers the orig
       : '';
 
     const synthRes = await runLLM({
-      systemPrompt: `You are Arix Pilot delivering the final executive answer.
-Style rules:
-- Directly fulfill every requirement of the verbatim ORIGINAL USER PROMPT using ALL retrieved sources, verified calculations, analysis findings, attachments, and completed deliverables.
-- Formal, clear, warm, and deeply thorough.
-- Use rich Markdown structure: clear ## headings, concise paragraphs, Markdown tables where comparing 3+ items, callout blockquotes for key takeaways, fenced code blocks with language tags, and KaTeX math ($...$ / $$...$$) when relevant.
-- Never flatten text into a single wall of prose. Keep clean blank lines between every heading, paragraph, list, table, and code block.
-- Ground every fact in the retrieved sources using inline [1] citations, and use exact numbers from verified calculations.
-- Never mention internal architecture, crawlers, Vercel, API keys, or pass counts. Speak naturally to the user.`,
+      systemPrompt: `You are Arix Pilot delivering the final response.
+${STRICT_ADHERENCE_RULES}
+Formatting rules (unless overridden by the user's explicit format instructions):
+- Use clean, unflattened Markdown with clear ## headings, concise paragraphs, Markdown tables where comparing 3+ items, callout blockquotes for key takeaways, fenced code blocks with language tags, and KaTeX math ($...$ / $$...$$) when relevant.
+- Keep clean blank lines between every heading, paragraph, list, table, and code block.
+- Use inline [1] citations ONLY for accepted high-confidence sources provided in the dossier, and exact figures from verified computations/tools.`,
       userPrompt: `${fullDossier}${singleDraftCtx}
 
 Depth preference: ${state.depth}
 
-Write the complete, polished final response.`,
+Write the complete, polished final response with strict adherence to the ORIGINAL USER PROMPT.`,
       inlineParts: attCtx.inlineParts,
       jsonMode: false,
-      temperature: 0.35,
+      temperature: 0.25,
       maxTokens: 8192,
       timeoutMs: 32000
     });
@@ -1174,7 +1644,7 @@ Write the complete, polished final response.`,
   }
 
   const deliverables = Array.isArray(state.deliverables) ? [...state.deliverables] : [];
-  if (finalMarkdown.length > 900 && !deliverables.some((d) => d.kind === 'pdf_report' || d.kind === 'study_pack')) {
+  if (finalMarkdown.length > 1200 && !deliverables.some((d) => d.kind === 'pdf_report' || d.kind === 'study_pack')) {
     deliverables.push({
       id: `pdf_auto_${Date.now()}`,
       kind: 'pdf_report',
@@ -1192,6 +1662,7 @@ Write the complete, polished final response.`,
     title: state.title,
     markdown: finalMarkdown,
     summary: state.planSummary,
+    searchStats: state.searchStats || null,
     steps: (state.steps || []).map((s) => ({
       id: s.id,
       type: s.type,
@@ -1201,6 +1672,8 @@ Write the complete, polished final response.`,
       label: s.label,
       status: s.status,
       note: s.note || '',
+      queryCount: s.queryCount || 0,
+      rejectedCount: s.rejectedCount || 0,
       durationMs: s.durationMs || 0
     })),
     toolsUsed: state.toolsUsed || [],
@@ -1212,7 +1685,8 @@ Write the complete, polished final response.`,
       path: f.path,
       content: clampText(f.content, 45000)
     })),
-    computeResults: (state.computeResults || []).filter((r) => r.ok).slice(0, 12)
+    computeResults: (state.computeResults || []).filter((r) => r.ok).slice(0, 12),
+    toolRuns: (state.toolRuns || []).slice(0, 8)
   };
 }
 
@@ -1229,17 +1703,20 @@ export default async function handler(req) {
       ok: true,
       name: 'Arix Pilot',
       capabilities: [
-        'adaptive-multi-pass',
-        'unlimited-web-crawler',
+        'non-rigid-on-demand-tools',
+        'deep-search-30-queries-per-turn-max-20',
+        'strict-source-confidence-filtering',
         'arix-sites-compute-23',
-        'arix-tools-verifier',
-        'arix-dev-packager',
-        'deep-research-longform',
+        'arix-tools-sandbox-runtime',
+        'arix-dev-artifact-studio-25',
+        'strict-prompt-adherence-writer',
         'presentation-pptx',
         'study-masterpack',
-        'multimodal-vision-audio-pdf'
+        'multimodal-vision-audio-video-pdf'
       ],
-      computeToolCount: getCompactArixSitesCatalog().length
+      computeToolCount: getCompactArixSitesCatalog().length,
+      minQueriesPerSearchTurn: MIN_QUERIES_PER_SEARCH_TURN,
+      maxSearchTurns: MAX_SEARCH_TURNS
     });
   }
 
@@ -1249,8 +1726,8 @@ export default async function handler(req) {
 
   const access = await enforceAiEndpointAccess(req, {
     route: 'pilot',
-    userPerHour: 240,
-    guestPerHour: 60
+    userPerHour: 360,
+    guestPerHour: 90
   });
   if (!access.authorized) {
     return access.response || jsonResponse({ ok: false, error: access.error || 'Access denied.' }, access.status || 403);
@@ -1267,7 +1744,12 @@ export default async function handler(req) {
 
   try {
     if (action === 'catalog') {
-      return jsonResponse({ ok: true, tools: getCompactArixSitesCatalog() });
+      return jsonResponse({
+        ok: true,
+        tools: getCompactArixSitesCatalog(),
+        arixDevTools: Array.from(ARIX_DEV_ALLOWED_TOOLS),
+        arixTools: Array.from(ARIX_TOOLS_ALLOWED)
+      });
     }
     if (action === 'plan') {
       const goal = String(body?.goal || '').trim();

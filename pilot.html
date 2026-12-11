@@ -1542,6 +1542,79 @@
       line-height: 1.5;
     }
 
+    
+    .composer-card.drag-over {
+      border-color: var(--accent);
+      background: #F8FAFF;
+      box-shadow: 0 0 0 3px rgba(30, 58, 138, 0.14);
+    }
+    .att-thumb {
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+    }
+    .att-size {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+    .conf-badge {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: #ECFDF5;
+      color: #047857;
+      border: 1px solid #A7F3D0;
+      flex-shrink: 0;
+    }
+    .svg-preview-box {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: #FFFFFF;
+      padding: 14px;
+      overflow-x: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .svg-preview-box svg {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+    .tool-run-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #0F172A;
+      color: #E2E8F0;
+      overflow: hidden;
+    }
+    .tool-run-head {
+      padding: 8px 13px;
+      background: #1E293B;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .tool-run-out {
+      margin: 0;
+      padding: 11px 13px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
     @media (max-width: 720px) {
       .phase-ribbon { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .msg-assistant { padding: 18px 18px; }
@@ -1627,7 +1700,7 @@
           <button class="mini-btn" onclick="stopCurrentRun()"><i class="ph-bold ph-stop-circle"></i> Stop</button>
         </div>
 
-        <div class="composer-card">
+        <div id="composer-card" class="composer-card">
           <div id="composer-attachments" class="composer-attachments" style="display:none;"></div>
           <textarea
             id="pilot-input"
@@ -1637,7 +1710,7 @@
           ></textarea>
           <div class="composer-bar">
             <div class="composer-controls">
-              <input type="file" id="pilot-file-input" multiple style="display:none;" accept="image/*,application/pdf,audio/*,video/*,.txt,.md,.csv,.json,.xml,.js,.ts,.py,.html,.css,.sql,.yml,.yaml" />
+              <input type="file" id="pilot-file-input" multiple style="display:none;" accept="image/*,application/pdf,audio/*,video/*,.txt,.md,.csv,.tsv,.json,.xml,.xlsx,.docx,.pptx,.js,.mjs,.ts,.tsx,.jsx,.py,.html,.css,.sql,.yml,.yaml,.sh,.log,.toml" />
               <button class="mini-btn" onclick="document.getElementById('pilot-file-input').click()" title="Attach images, PDFs, audio, video, spreadsheets, or code">
                 <i class="ph-bold ph-paperclip"></i> Attach
               </button>
@@ -1746,10 +1819,38 @@
       return s.extId === PILOT_EXT_ID || Boolean(s.extra?.isArixPilot) || String(s.id || '').startsWith('pilot_');
     }
 
+    // Deterministic message ordering: guarantees user prompt ALWAYS precedes its AI response on reload
+    function sortMissionMessages(messages) {
+      if (!Array.isArray(messages) || messages.length < 2) return Array.isArray(messages) ? messages : [];
+      return messages
+        .map((m, origIdx) => ({ m, origIdx }))
+        .sort((a, b) => {
+          const seqA = Number.isFinite(Number(a.m?.seq)) ? Number(a.m.seq) : (Number.isFinite(Number(a.m?.extra?.seq)) ? Number(a.m.extra.seq) : null);
+          const seqB = Number.isFinite(Number(b.m?.seq)) ? Number(b.m.seq) : (Number.isFinite(Number(b.m?.extra?.seq)) ? Number(b.m.extra.seq) : null);
+          if (seqA !== null && seqB !== null && seqA !== seqB) return seqA - seqB;
+
+          const tA = Date.parse(a.m?.createdAt || '') || 0;
+          const tB = Date.parse(b.m?.createdAt || '') || 0;
+          if (tA && tB && Math.abs(tA - tB) > 10) return tA - tB;
+
+          // Tie-breaker for equal/near-equal timestamps (fixes legacy cloud records where 'a_' < 'u_'):
+          // user prompt ALWAYS comes before assistant reply
+          const rA = a.m?.role === 'user' ? 0 : 1;
+          const rB = b.m?.role === 'user' ? 0 : 1;
+          if (rA !== rB) return rA - rB;
+
+          return a.origIdx - b.origIdx;
+        })
+        .map((x) => x.m);
+    }
+
     function readLocalSessions() {
       try {
         const raw = JSON.parse(localStorage.getItem(SESSIONS_KEY) || '[]');
-        return Array.isArray(raw) ? raw : [];
+        if (!Array.isArray(raw)) return [];
+        return raw.map((s) => (isPilotSession(s) && Array.isArray(s.messages))
+          ? { ...s, messages: sortMissionMessages(s.messages) }
+          : s);
       } catch { return []; }
     }
 
@@ -1852,7 +1953,8 @@
           })) : [],
           extra: {
             mode: 'pilot',
-            sources: Array.isArray(m.sources) ? m.sources.slice(0, 40) : [],
+            seq: Number.isFinite(Number(m.seq)) ? Number(m.seq) : idx,
+            sources: Array.isArray(m.sources) ? m.sources.slice(0, 48) : [],
             ...(m.pilotPayload ? { pilotPayload: compactPilotPayloadForStorage(m.pilotPayload, 160000) } : {})
           }
         }));
@@ -1962,7 +2064,7 @@
         const data = await res.json().catch(() => null);
         const rows = Array.isArray(data?.data?.messages) ? data.data.messages : [];
         if (!rows.length) return;
-        const hydrated = rows.map((m) => ({
+        const hydrated = sortMissionMessages(rows.map((m) => ({
           id: String(m.id),
           chatId: String(m.chatId || mission.id),
           role: String(m.role || 'assistant'),
@@ -1970,10 +2072,11 @@
           modelId: m.modelId || 'arix-pilot',
           createdAt: m.createdAt,
           updatedAt: m.updatedAt,
+          seq: Number.isFinite(Number(m.extra?.seq)) ? Number(m.extra.seq) : undefined,
           sources: Array.isArray(m.extra?.sources) ? m.extra.sources : [],
           attachmentsMeta: Array.isArray(m.attachments) ? m.attachments : [],
           pilotPayload: m.extra?.pilotPayload || undefined
-        }));
+        })));
         if (hydrated.length >= (mission.messages || []).length) {
           mission.messages = hydrated;
           mission._cloudLoaded = true;
@@ -2365,6 +2468,8 @@
         pptx_deck: 'ph-presentation-chart',
         study_pack: 'ph-graduation-cap',
         pdf_report: 'ph-file-pdf',
+        binary_file: 'ph-file-arrow-down',
+        svg_visual: 'ph-chart-bar',
         text_file: 'ph-file-text'
       };
 
@@ -2382,6 +2487,11 @@
                   <button class="mini-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'pdf')"><i class="ph-bold ph-file-pdf"></i> Export PDF</button>`;
         } else if (d.kind === 'pdf_report') {
           btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'pdf')"><i class="ph-bold ph-file-pdf"></i> Export PDF</button>`;
+        } else if (d.kind === 'binary_file') {
+          btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'download')"><i class="ph-bold ph-download-simple"></i> Download File</button>`;
+        } else if (d.kind === 'svg_visual') {
+          btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'download')"><i class="ph-bold ph-download-simple"></i> Download SVG</button>
+                  <button class="mini-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'preview')"><i class="ph-bold ph-eye"></i> Fullscreen</button>`;
         } else {
           btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'download')"><i class="ph-bold ph-download-simple"></i> Download</button>
                   <button class="mini-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'preview')"><i class="ph-bold ph-eye"></i> View</button>`;
@@ -2420,7 +2530,7 @@
       const t = String(step?.type || '');
       if (t === 'search_crawl') return 'searching';
       if (t === 'analyze') return 'analyzing';
-      if (t === 'compute' || t === 'coder_build' || t === 'ppt_build' || t === 'study_build' || t === 'file_export') return 'tools';
+      if (t === 'compute' || t === 'arix_tool' || t === 'arix_dev' || t === 'coder_build' || t === 'ppt_build' || t === 'study_build' || t === 'file_export') return 'tools';
       if (t === 'draft_section' || t === 'synthesize') return 'writing';
       return 'thinking';
     }
@@ -2439,7 +2549,8 @@
     }
 
     function buildStepsHtml(steps = [], isLive = false, payload = {}) {
-      if (!Array.isArray(steps) || !steps.length) return '';
+      const stepList = Array.isArray(steps) ? steps : [];
+      if (!stepList.length && !isLive) return '';
 
       const doneSteps = steps.filter((s) => s.status === 'completed');
       const errorSteps = steps.filter((s) => s.status === 'error');
@@ -2504,7 +2615,7 @@
                   ${activeTool ? `<span class="hud-tool-chip"><i class="ph-bold ph-cpu" style="margin-right:4px;"></i>${escapeHtml(activeTool)}</span>` : ''}
                 </div>
                 <div class="hud-headline">${escapeHtml(activeLabel)}</div>
-                <div class="hud-subline">${escapeHtml(pMeta.desc)} · Step ${Math.min(doneSteps.length + 1, steps.length)} of ${steps.length}</div>
+                <div class="hud-subline">${escapeHtml(pMeta.desc)}${steps.length ? ` · Step ${Math.min(doneSteps.length + 1, steps.length)} of ${steps.length}` : ' · Direct response'}</div>
               </div>
             </div>
             <div class="hud-timer" data-live-timer="1">${getElapsedClock(payload.startedAt)}</div>
@@ -2512,7 +2623,7 @@
           <div class="phase-ribbon">${ribbonHtml}</div>
           ${queriesHtml}
           <div class="progress-rail"><div class="progress-rail-fill" style="width:${pct}%;"></div></div>
-          <div class="hud-steps-wrap">${rows}</div>
+          ${rows ? `<div class="hud-steps-wrap">${rows}</div>` : ''}
         </div>`;
       }
 
@@ -2604,18 +2715,54 @@
       exportReportAsPdf(mission.title || 'Arix Pilot Report', msg.content || '', msg.pilotPayload?.sources || msg.sources || []);
     };
 
-    function buildSourcesHtml(sources = []) {
+    function buildSvgVisualsHtml(deliverables = []) {
+      const svgs = (Array.isArray(deliverables) ? deliverables : []).filter((d) => d.kind === 'svg_visual' && d.content && d.content.includes('<svg'));
+      if (!svgs.length) return '';
+      return svgs.map((d) => {
+        const cleanSvg = window.DOMPurify ? DOMPurify.sanitize(d.content, { USE_PROFILES: { svg: true, svgFilters: true } }) : '';
+        if (!cleanSvg) return '';
+        return `<div class="deliverables-block">
+          <div class="section-kicker"><i class="ph-bold ph-chart-bar" style="margin-right:5px;color:var(--accent);"></i>${escapeHtml(d.title || 'Generated Visual')}</div>
+          <div class="svg-preview-box">${cleanSvg}</div>
+        </div>`;
+      }).join('');
+    }
+
+    function buildToolRunsHtml(toolRuns = []) {
+      const list = (Array.isArray(toolRuns) ? toolRuns : []).filter((r) => r && (r.output || r.error));
+      if (!list.length) return '';
+      const cards = list.slice(0, 4).map((r) => `
+        <div class="tool-run-card">
+          <div class="tool-run-head">
+            <span><i class="ph-bold ph-terminal-window" style="margin-right:6px;color:#34D399;"></i>${escapeHtml(r.label || r.tool)}</span>
+            <span style="font-size:11px;color:${r.ok ? '#34D399' : '#FBBF24'};">${r.ok ? 'VERIFIED' : 'NOTE'} · ${escapeHtml(r.tool || 'sandbox')}</span>
+          </div>
+          <pre class="tool-run-out">${escapeHtml(String(r.output || r.error || '').slice(0, 1200))}</pre>
+        </div>`).join('');
+      return `<div class="deliverables-block">
+        <div class="section-kicker"><i class="ph-bold ph-wrench" style="margin-right:5px;color:#047857;"></i>Sandbox Execution Results</div>
+        <div style="display:flex;flex-direction:column;gap:8px;">${cards}</div>
+      </div>`;
+    }
+
+    function buildSourcesHtml(sources = [], searchStats = null) {
       if (!Array.isArray(sources) || !sources.length) return '';
-      const pills = sources.slice(0, 16).map((s, i) => {
+      const pills = sources.slice(0, 24).map((s, i) => {
         let host = '';
         try { host = new URL(s.url).hostname.replace(/^www\./, ''); } catch {}
-        return `<a class="source-pill" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.title || s.url)}">
+        const conf = Number(s.confidence || 0);
+        const confHtml = conf >= 50 ? `<span class="conf-badge">${conf}%</span>` : '';
+        return `<a class="source-pill" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.title || s.url)}${conf ? ` · Confidence ${conf}/100` : ''}">
           <strong style="color:var(--accent);">[${i + 1}]</strong>
           <span>${escapeHtml(s.title || host || s.url)}</span>
+          ${confHtml}
         </a>`;
       }).join('');
+      const statsNote = searchStats && searchStats.totalQueriesRun
+        ? ` · ${searchStats.totalQueriesRun} queries · ${searchStats.rejectedLowConfidenceCount || 0} low-confidence filtered`
+        : '';
       return `<div class="deliverables-block">
-        <div class="section-kicker"><i class="ph-bold ph-globe-hemisphere-west" style="margin-right:5px;color:#0369A1;"></i>Verified Sources (${sources.length})</div>
+        <div class="section-kicker"><i class="ph-bold ph-globe-hemisphere-west" style="margin-right:5px;color:#0369A1;"></i>Accepted High-Confidence Sources (${sources.length}${statsNote})</div>
         <div class="sources-list">${pills}</div>
       </div>`;
     }
@@ -2648,6 +2795,7 @@
         }
       }
 
+      mission.messages = sortMissionMessages(mission.messages);
       inner.innerHTML = mission.messages.map((m) => {
         if (m.role === 'user') {
           const filesHtml = Array.isArray(m.attachmentsMeta) && m.attachmentsMeta.length
@@ -2673,9 +2821,11 @@
         return `<article class="msg-assistant" data-msg-id="${escapeHtml(m.id)}">
           ${buildStepsHtml(p.steps || [], isLiveMsg, p)}
           ${bodyHtml}
+          ${buildSvgVisualsHtml(p.deliverables || [])}
           ${buildComputeStripHtml(p.computeResults || [])}
+          ${buildToolRunsHtml(p.toolRuns || [])}
           ${buildDeliverablesHtml(m.id, p)}
-          ${buildSourcesHtml(msgSources)}
+          ${buildSourcesHtml(msgSources, p.searchStats || null)}
         </article>`;
       }).join('');
 
@@ -2721,6 +2871,26 @@
         openStudyInteractive(payload.studyPack);
         return;
       }
+      if (d.kind === 'binary_file') {
+        let b64 = d.base64;
+        if (!b64) b64 = await loadBlobArtifact(`${mission.id}:${d.id}`);
+        if (b64) {
+          downloadBlob(base64ToBlob(b64, d.mimeType || 'application/octet-stream'), d.filename || 'arix-file');
+        } else {
+          alert('File data was cleared from local browser storage.');
+        }
+        return;
+      }
+      if (d.kind === 'svg_visual') {
+        const svgContent = String(d.content || '');
+        if (mode === 'preview') {
+          const cleanSvg = window.DOMPurify ? DOMPurify.sanitize(svgContent, { USE_PROFILES: { svg: true, svgFilters: true } }) : '';
+          openModal(d.title || d.filename || 'Visual Preview', `<div class="svg-preview-box">${cleanSvg}</div>`);
+        } else {
+          downloadBlob(new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' }), d.filename || 'arix-visual.svg');
+        }
+        return;
+      }
       if (d.kind === 'text_file') {
         const content = String(d.content || '');
         if (mode === 'preview') {
@@ -2739,6 +2909,13 @@
     // =========================================================================
     // ATTACHMENTS HANDLER (MULTIMODAL: IMAGES, PDF, AUDIO, VIDEO, CODE, CSV)
     // =========================================================================
+    function formatBytesShort(bytes) {
+      const b = Number(bytes || 0);
+      if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+      if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+      return `${b} B`;
+    }
+
     function renderAttachmentChips() {
       const box = document.getElementById('composer-attachments');
       if (!pendingAttachments.length) {
@@ -2747,12 +2924,18 @@
         return;
       }
       box.style.display = 'flex';
-      box.innerHTML = pendingAttachments.map((a, i) => `
-        <span class="att-chip">
-          <i class="ph-bold ph-paperclip"></i>
+      box.innerHTML = pendingAttachments.map((a, i) => {
+        const isImg = String(a.type || '').startsWith('image/') && a.base64;
+        const preview = isImg
+          ? `<img class="att-thumb" src="data:${escapeHtml(a.type)};base64,${a.base64}" alt="" />`
+          : `<i class="ph-bold ${String(a.type || '').includes('pdf') ? 'ph-file-pdf' : (String(a.type || '').startsWith('audio/') ? 'ph-waveform' : (String(a.type || '').startsWith('video/') ? 'ph-film-strip' : 'ph-paperclip'))}"></i>`;
+        return `<span class="att-chip">
+          ${preview}
           <span>${escapeHtml(a.name)}</span>
+          ${a.size ? `<span class="att-size">${formatBytesShort(a.size)}</span>` : ''}
           <button class="icon-btn" style="width:18px;height:18px;" onclick="removeAttachment(${i})"><i class="ph-bold ph-x" style="font-size:11px;"></i></button>
-        </span>`).join('');
+        </span>`;
+      }).join('');
     }
 
     window.removeAttachment = function (idx) {
@@ -2760,11 +2943,11 @@
       renderAttachmentChips();
     };
 
-    document.getElementById('pilot-file-input').addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files || []).slice(0, 8);
+    async function ingestFiles(fileList) {
+      const files = Array.from(fileList || []).slice(0, Math.max(0, 12 - pendingAttachments.length));
       for (const file of files) {
-        if (file.size > 12 * 1024 * 1024) {
-          alert(`${file.name} is larger than 12 MB and was skipped.`);
+        if (file.size > 16 * 1024 * 1024) {
+          alert(`${file.name} is larger than 16 MB and was skipped.`);
           continue;
         }
         const base64 = await new Promise((resolve) => {
@@ -2777,14 +2960,35 @@
           reader.readAsDataURL(file);
         });
         pendingAttachments.push({
-          name: file.name,
+          name: file.name || `pasted-${Date.now()}.png`,
           type: file.type || 'application/octet-stream',
           size: file.size,
           base64
         });
       }
-      e.target.value = '';
       renderAttachmentChips();
+    }
+
+    document.getElementById('pilot-file-input').addEventListener('change', async (e) => {
+      await ingestFiles(e.target.files);
+      e.target.value = '';
+    });
+
+    // Drag & drop + Clipboard image paste for seamless multimodality
+    const composerCardEl = document.getElementById('composer-card');
+    if (composerCardEl) {
+      composerCardEl.addEventListener('dragover', (e) => { e.preventDefault(); composerCardEl.classList.add('drag-over'); });
+      composerCardEl.addEventListener('dragleave', () => composerCardEl.classList.remove('drag-over'));
+      composerCardEl.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        composerCardEl.classList.remove('drag-over');
+        if (e.dataTransfer?.files?.length) await ingestFiles(e.dataTransfer.files);
+      });
+    }
+    document.getElementById('pilot-input').addEventListener('paste', async (e) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const mediaFiles = items.filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean);
+      if (mediaFiles.length) await ingestFiles(mediaFiles);
     });
 
     // =========================================================================
@@ -2964,16 +3168,18 @@
 
       // Create or reuse mission record
       let mission = getActiveMission();
-      const nowIso = new Date().toISOString();
+      const baseMs = Date.now();
+      const userIso = new Date(baseMs).toISOString();
+      const assistantIso = new Date(baseMs + 100).toISOString();
       if (!mission) {
-        activeMissionId = `pilot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        activeMissionId = `pilot_${baseMs}_${Math.random().toString(36).slice(2, 6)}`;
         mission = {
           id: activeMissionId,
           title: (text || attachmentsMeta[0]?.name || 'Pilot Mission').slice(0, 68),
           extId: PILOT_EXT_ID,
-          date: Date.now(),
-          createdAt: nowIso,
-          updatedAt: nowIso,
+          date: baseMs,
+          createdAt: userIso,
+          updatedAt: userIso,
           pinned: false,
           extra: { isArixPilot: true, page: 'pilot.html', focusMode, depth },
           messages: []
@@ -2982,28 +3188,32 @@
         window.history.replaceState({}, '', `./pilot.html?id=${encodeURIComponent(activeMissionId)}`);
       }
 
-      const historySnapshot = (mission.messages || []).map((m) => ({ role: m.role, content: m.content }));
+      mission.messages = sortMissionMessages(mission.messages || []);
+      const historySnapshot = mission.messages.map((m) => ({ role: m.role, content: m.content }));
+      const nextSeq = mission.messages.length;
 
       mission.messages.push({
-        id: `u_${Date.now()}`,
+        id: `m_${baseMs}_0_u`,
         chatId: mission.id,
         role: 'user',
+        seq: nextSeq,
         content: text || 'Analyze the attached files and prepare a complete deliverable.',
-        createdAt: nowIso,
-        updatedAt: nowIso,
+        createdAt: userIso,
+        updatedAt: userIso,
         attachmentsMeta
       });
 
-      const liveMsgId = `a_${Date.now()}`;
-      const runStartMs = Date.now();
+      const liveMsgId = `m_${baseMs}_1_a`;
+      const runStartMs = baseMs;
       const liveMsg = {
         id: liveMsgId,
         chatId: mission.id,
         role: 'assistant',
+        seq: nextSeq + 1,
         content: '',
         modelId: 'arix-pilot',
-        createdAt: nowIso,
-        updatedAt: nowIso,
+        createdAt: assistantIso,
+        updatedAt: assistantIso,
         sources: [],
         pilotPayload: {
           version: 2,
@@ -3030,7 +3240,7 @@
       startLiveTimer();
       setRunningUI(true, 'Planning your mission', 'thinking');
 
-      const WRITER_OR_ANALYSIS_STEPS = new Set(['analyze', 'draft_section', 'coder_build', 'ppt_build', 'study_build', 'file_export']);
+      const WRITER_OR_ANALYSIS_STEPS = new Set(['analyze', 'arix_tool', 'arix_dev', 'draft_section', 'coder_build', 'ppt_build', 'study_build', 'file_export']);
 
       try {
         // PASS 1: PLAN
@@ -3057,7 +3267,7 @@
         // PASS 2..N: ADAPTIVE STEP EXECUTION LOOP (BYPASSES 60s SERVERLESS LIMITS)
         let guardLoops = 0;
         let nextAction = planRes.nextAction;
-        while (nextAction === 'step' && !stopRequested && guardLoops < 14) {
+        while (nextAction === 'step' && !stopRequested && guardLoops < 26) {
           guardLoops++;
           const pendingStep = (state.steps || []).find((s) => s.status === 'pending');
           const stepPhase = pendingStep ? resolveStepPhase(pendingStep) : 'thinking';
@@ -3095,6 +3305,8 @@
           liveMsg.pilotPayload.pptDeck = state.pptDeck || null;
           liveMsg.pilotPayload.studyPack = state.studyPack || null;
           liveMsg.pilotPayload.computeResults = state.computeResults || [];
+          liveMsg.pilotPayload.toolRuns = state.toolRuns || [];
+          liveMsg.pilotPayload.searchStats = state.searchStats || null;
           writeLocalSessions(allSessions);
           renderActiveMission();
         }
@@ -3134,7 +3346,9 @@
           pptDeck: finalRes.pptDeck || null,
           studyPack: finalRes.studyPack || null,
           coderFiles: finalRes.coderFiles || [],
-          computeResults: finalRes.computeResults || []
+          computeResults: finalRes.computeResults || [],
+          toolRuns: finalRes.toolRuns || [],
+          searchStats: finalRes.searchStats || state.searchStats || null
         };
 
         mission.date = Date.now();
