@@ -2429,18 +2429,87 @@ let isProcessing = false;
 let activeAbortController = null;
 let activeStreamReader = null;
 
+// Per-chat isolation state: prevents Chat A's AI response from leaking into Chat B
+const activeChatRequests = new Map(); // chatId -> { abortController, streamReader, startedAt }
+window.__arixIsFreshNewChat = true;
+window.__arixBatchRendering = false;
+let arixUserScrolledUp = false;
+let arixScrollListenerBound = false;
+
+function isChatProcessing(chatId = currentChatId) {
+    return activeChatRequests.has(String(chatId || ''));
+}
+function isAnyChatProcessing() {
+    return activeChatRequests.size > 0;
+}
+window.__arixIsChatProcessing = isChatProcessing;
+window.__arixIsAnyChatProcessing = isAnyChatProcessing;
+
+function syncGlobalProcessingState() {
+    const activeReq = activeChatRequests.get(String(currentChatId || ''));
+    isProcessing = !!activeReq;
+    activeAbortController = activeReq ? activeReq.abortController : null;
+    activeStreamReader = activeReq ? activeReq.streamReader : null;
+    if (typeof els !== 'undefined' && els && els.indicator) {
+        if (!isProcessing) els.indicator.classList.add('hidden');
+    }
+    if (typeof updateUIState === 'function') updateUIState();
+}
+
+function isCanvasNearBottom(threshold = 120) {
+    if (typeof els === 'undefined' || !els || !els.canvas) return true;
+    const gap = els.canvas.scrollHeight - els.canvas.scrollTop - els.canvas.clientHeight;
+    return gap <= threshold;
+}
+
+function bindCanvasScrollTracker() {
+    if (arixScrollListenerBound || typeof els === 'undefined' || !els || !els.canvas) return;
+    arixScrollListenerBound = true;
+    els.canvas.addEventListener('scroll', () => {
+        arixUserScrolledUp = !isCanvasNearBottom(90);
+    }, { passive: true });
+}
+
+function scrollCanvasToBottom({ force = false } = {}) {
+    if (typeof els === 'undefined' || !els || !els.canvas) return;
+    bindCanvasScrollTracker();
+    if (force) {
+        arixUserScrolledUp = false;
+        els.canvas.scrollTop = els.canvas.scrollHeight;
+        return;
+    }
+    if (!arixUserScrolledUp && isCanvasNearBottom(180)) {
+        els.canvas.scrollTop = els.canvas.scrollHeight;
+    }
+}
+
+function computeMessagesFingerprint(list) {
+    if (!Array.isArray(list) || list.length === 0) return 'empty';
+    return list.map((m) => {
+        const id = String(m?.id || '');
+        const role = String(m?.role || '');
+        const content = String(m?.content || '');
+        return `${id}:${role}:${content.length}:${content.slice(0, 24)}:${content.slice(-24)}`;
+    }).join('|');
+}
+window.__arixComputeMessagesFingerprint = computeMessagesFingerprint;
+
 function stopGeneration() {
-    if (!isProcessing) return;
-    if (activeAbortController) {
-        try { activeAbortController.abort(); } catch(e) {}
+    const activeId = String(currentChatId || '');
+    const activeReq = activeChatRequests.get(activeId);
+    if (!activeReq && !isProcessing) return;
+    const ctrl = activeReq?.abortController || activeAbortController;
+    const rdr = activeReq?.streamReader || activeStreamReader;
+    if (ctrl) {
+        try { ctrl.abort(); } catch(e) {}
     }
-    if (activeStreamReader) {
-        try { activeStreamReader.cancel(); } catch(e) {}
+    if (rdr) {
+        try { rdr.cancel(); } catch(e) {}
     }
-    isProcessing = false;
+    activeChatRequests.delete(activeId);
     document.querySelectorAll('.typing-cursor').forEach(el => el.classList.remove('typing-cursor'));
     if (els.indicator) els.indicator.classList.add('hidden');
-    updateUIState();
+    syncGlobalProcessingState();
     showToast("Generation stopped");
 }
 
@@ -2553,13 +2622,14 @@ window.onload = async () => {
     const shareId = urlParams.get('share');
     const fullChatId = urlParams.get('chat');
     const projectId = urlParams.get('project');
+    bindCanvasScrollTracker();
     const isDeepLink = !!(shareId || fullChatId || projectId);
     if (!isDeepLink) {
-        const lastChatId = localStorage.getItem('arix_last_chat_id');
-        const targetChat = (lastChatId && chats.find(c => String(c.id) === String(lastChatId))) || chats[0];
-        if (targetChat) await loadChat(targetChat.id);
-        else createNewChat();
+        // Default behavior: always open a fresh New Chat on revisit or reload.
+        // Past chats remain accessible in the sidebar whenever the user chooses to open one.
+        createNewChat();
     } else {
+        window.__arixIsFreshNewChat = false;
         messages = [];
         renderMessagesToUI();
     }
@@ -2667,23 +2737,6 @@ window.onload = async () => {
                 return;
             }
 
-            // Normalize message IDs and populate global source memory so shared chats keep them
-            window.MSG_SOURCES = window.MSG_SOURCES || {};
-            messages = data.chat.messages.map((m, index) => {
-                const normId = String(m && m.id ? m.id : `shared_${String(fullChatId)}_${index}`);
-                const srcList = Array.isArray(m?.sources) ? m.sources : ((m?.extra && Array.isArray(m.extra.sources)) ? m.extra.sources : []);
-                if (srcList.length > 0) {
-                    window.MSG_SOURCES[normId] = srcList;
-                }
-                return {
-                    ...m,
-                    id: normId,
-                    role: String(m && m.role ? m.role : 'assistant'),
-                    content: String(m && m.content != null ? m.content : ''),
-                    sources: srcList,
-                    attachmentsMeta: Array.isArray(m && m.attachmentsMeta) ? m.attachmentsMeta : (Array.isArray(m && m.attachments) ? m.attachments.map(a => ({ name: a?.name || '', type: a?.type || '', id: a?.id || '', url: a?.url || null, size: a?.size ?? null })) : [])
-                };
-            });
             // Normalize message IDs and populate global source memory so shared chats keep them
             window.MSG_SOURCES = window.MSG_SOURCES || {};
             messages = data.chat.messages.map((m, index) => {
@@ -4813,103 +4866,185 @@ function safePersistSessionsToLocalStorage(chatsList, priorityChatId = '') {
     }
 }
 
-function saveCurrentChat() {
-    if (messages.length === 0) return; 
-    const chatIndex = chats.findIndex(c => c.id === currentChatId);
-    let title = "New Conversation"; 
-    const firstUserMsg = messages.find(m => m.role === 'user'); 
-    if (firstUserMsg) title = firstUserMsg.content.substring(0, 35) + (firstUserMsg.content.length > 35 ? '...' : "");
-    
-    const safeMessages = messages.map(m => {
-        const boundSources = (Array.isArray(m.sources) && m.sources.length) 
-            ? m.sources 
-            : ((window.MSG_SOURCES && Array.isArray(window.MSG_SOURCES[m.id]) && window.MSG_SOURCES[m.id].length) 
-                ? window.MSG_SOURCES[m.id] 
+function serializeMessagesForStorage(msgList) {
+    return (Array.isArray(msgList) ? msgList : []).map(m => {
+        const boundSources = (Array.isArray(m.sources) && m.sources.length)
+            ? m.sources
+            : ((window.MSG_SOURCES && Array.isArray(window.MSG_SOURCES[m.id]) && window.MSG_SOURCES[m.id].length)
+                ? window.MSG_SOURCES[m.id]
                 : undefined);
         const hasEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_ORACLE_DOSSIER_V1:');
         const hasCoderEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_CODER_BUNDLE_V1:');
         const hasPptEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_PPT_DECK_V1:');
         const hasWorkspaceEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_WORKSPACE_RUN_V1:');
         return {
-            id: m.id, 
-            role: m.role, 
+            id: m.id,
+            role: m.role,
             content: m.content,
-            modelId: m.modelId, 
+            modelId: m.modelId,
+            createdAt: m.createdAt || undefined,
+            updatedAt: m.updatedAt || undefined,
             sources: boundSources,
             // Avoid duplicating full dossier/bundle/deck/workspace run in localStorage when content envelope already embeds it
             oraclePayload: hasEnvelope ? undefined : (m.oraclePayload || undefined),
             coderBundle: hasCoderEnvelope ? undefined : (m.coderBundle || undefined),
             pptPayload: hasPptEnvelope ? undefined : (m.pptPayload || undefined),
             workspaceRun: hasWorkspaceEnvelope ? undefined : (m.workspaceRun || undefined),
-            attachmentsMeta: m.attachments ? m.attachments.map(a => ({name: a.name, type: a.type})) : (m.attachmentsMeta || []) 
+            attachmentsMeta: m.attachments ? m.attachments.map(a => ({ name: a.name, type: a.type })) : (m.attachmentsMeta || [])
         };
     });
-    
-    const chatData = { 
-            id: currentChatId, 
-            title: chatIndex > -1 ? chats[chatIndex].title : title,
-            messages: safeMessages, 
-            extId: currentChatExtId, 
-            date: Date.now(),
-            pinned: chatIndex > -1 ? chats[chatIndex].pinned : false,
-            shareSourceId: chatIndex > -1 ? (chats[chatIndex].shareSourceId || null) : null,
-            _cloudLoaded: chatIndex > -1 ? !!chats[chatIndex]._cloudLoaded : false
-        };
-    
-    if (chatIndex > -1) chats[chatIndex] = chatData; 
+}
+
+function saveChatById(targetChatId, explicitMessages = null, explicitExtId = undefined) {
+    const cid = String(targetChatId || currentChatId || '');
+    if (!cid) return;
+    const isActive = String(currentChatId) === cid;
+    const chatIndex = chats.findIndex(c => String(c.id) === cid);
+    const sourceMessages = Array.isArray(explicitMessages)
+        ? explicitMessages
+        : (isActive ? messages : (chatIndex > -1 && Array.isArray(chats[chatIndex].messages) ? chats[chatIndex].messages : []));
+    if (!Array.isArray(sourceMessages) || sourceMessages.length === 0) return;
+
+    let title = "New Conversation";
+    const firstUserMsg = sourceMessages.find(m => m.role === 'user');
+    if (firstUserMsg && firstUserMsg.content) {
+        title = firstUserMsg.content.substring(0, 35) + (firstUserMsg.content.length > 35 ? '...' : "");
+    }
+
+    const safeMessages = serializeMessagesForStorage(sourceMessages);
+    const nowTs = Date.now();
+    const nowIsoStr = new Date(nowTs).toISOString();
+    const existing = chatIndex > -1 ? chats[chatIndex] : null;
+    const chatData = {
+        id: existing ? existing.id : cid,
+        title: existing ? existing.title : title,
+        messages: safeMessages,
+        extId: explicitExtId !== undefined ? explicitExtId : (existing ? existing.extId : (isActive ? currentChatExtId : null)),
+        date: nowTs,
+        createdAt: existing?.createdAt || nowIsoStr,
+        updatedAt: nowIsoStr,
+        pinned: existing ? !!existing.pinned : false,
+        shareSourceId: existing ? (existing.shareSourceId || null) : null,
+        _cloudLoaded: existing ? !!existing._cloudLoaded : true
+    };
+
+    if (chatIndex > -1) chats[chatIndex] = chatData;
     else chats.unshift(chatData);
-    try { if (currentChatId) localStorage.setItem('arix_last_chat_id', String(currentChatId)); } catch (_) {}
-    safePersistSessionsToLocalStorage(chats, currentChatId);
-    renderHistoryList(); // Refresh the UI immediately after saving
+
+    if (isActive) {
+        window.__arixIsFreshNewChat = false;
+    }
+
+    safePersistSessionsToLocalStorage(chats, cid);
+    renderHistoryList();
 }
 
-function createNewChat() { 
+function saveCurrentChat(targetChatId = null) {
+    const cid = targetChatId ? String(targetChatId) : String(currentChatId || '');
+    saveChatById(cid);
+}
+
+// Safely commits an AI/assistant message to the exact chat that initiated the request.
+// Never leaks messages or DOM updates into another chat if the user switched tabs/chats.
+function commitAssistantMessage(targetChatId, msgRecord, liveContainerEl = null) {
+    const cid = String(targetChatId || '');
+    if (!cid || !msgRecord) return;
+
+    let chatObj = chats.find(c => String(c.id) === cid);
+    if (!chatObj) {
+        chatObj = {
+            id: cid,
+            title: 'New Conversation',
+            messages: [],
+            extId: null,
+            date: Date.now(),
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            pinned: false,
+            shareSourceId: null,
+            _cloudLoaded: true
+        };
+        chats.unshift(chatObj);
+    }
+
+    if (!Array.isArray(chatObj.messages)) chatObj.messages = [];
+    const existingIdx = chatObj.messages.findIndex(m => m && String(m.id) === String(msgRecord.id));
+    if (existingIdx >= 0) chatObj.messages[existingIdx] = msgRecord;
+    else chatObj.messages.push(msgRecord);
+
+    const isActive = String(currentChatId) === cid;
+    if (isActive) {
+        const activeIdx = messages.findIndex(m => m && String(m.id) === String(msgRecord.id));
+        if (activeIdx >= 0) messages[activeIdx] = msgRecord;
+        else messages.push(msgRecord);
+
+        // If user switched away and switched back while generating, the original live container
+        // was detached when the DOM re-rendered — render the completed message into the active DOM now.
+        if (liveContainerEl && !liveContainerEl.isConnected && !document.getElementById('msg-wrapper-' + String(msgRecord.id))) {
+            appendMessage(msgRecord.role || 'assistant', msgRecord.content || '', msgRecord.modelId || activeModelId, msgRecord.id, msgRecord.attachmentsMeta || [], null, msgRecord);
+        }
+    }
+
+    saveChatById(cid, chatObj.messages, chatObj.extId);
+    if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
+        window.ArixStorage.syncCurrentChat(cid).catch(() => {});
+    }
+}
+
+function createNewChat() {
+    if (typeof window.__arixBumpChatEpoch === 'function') window.__arixBumpChatEpoch();
     if (typeof cancelEditMessage === 'function') cancelEditMessage();
-    currentChatId = Date.now().toString(); 
-    messages = []; 
-    pendingFiles = []; 
-    currentChatExtId = null; 
-    els.extSelector.value = ""; 
+    currentChatId = Date.now().toString() + '_' + Math.random().toString(36).slice(2, 6);
+    window.__arixIsFreshNewChat = true;
+    messages = [];
+    pendingFiles = [];
+    currentChatExtId = null;
+    if (els.extSelector) els.extSelector.value = "";
     renderStagingArea();
-    renderMessagesToUI(); 
-    if(!els.sidebar.classList.contains('-translate-x-full') && window.innerWidth < 1024) toggleSidebar(); 
+    renderMessagesToUI({ scrollToBottom: true });
+    if (els.sidebar && !els.sidebar.classList.contains('-translate-x-full') && window.innerWidth < 1024) toggleSidebar();
     renderHistoryList(); // Reset sidebar active states
-    appendMessage('assistant', '<p>Have a business or want to start? Visit <a href="/business.html">Business</a>.</p>', activeModelId, 'init', [], 'ArixAI'); 
-    closeCanvas(); 
+    appendMessage('assistant', '<p>Have a business or want to start? Visit <a href="/business.html">Business</a>.</p>', activeModelId, 'init', [], 'ArixAI');
+    closeCanvas();
     renderPulseTodayWidget();
+    syncGlobalProcessingState();
 }
 
-async function loadChat(id) { 
-    const chat = chats.find(c => c.id === id); 
-    if (chat) { 
+async function loadChat(id) {
+    const chat = chats.find(c => String(c.id) === String(id));
+    if (chat) {
+        if (typeof window.__arixBumpChatEpoch === 'function') window.__arixBumpChatEpoch();
         if (typeof cancelEditMessage === 'function') cancelEditMessage();
-        currentChatId = chat.id; 
-        try { localStorage.setItem('arix_last_chat_id', String(chat.id)); } catch (_) {}
-        messages = chat.messages || []; 
+        currentChatId = chat.id;
+        window.__arixIsFreshNewChat = false;
+        // Clone array so mutating `messages` in one chat never mutates another chat's backing array directly
+        messages = Array.isArray(chat.messages) ? [...chat.messages] : [];
         window.MSG_SOURCES = window.MSG_SOURCES || {};
         (messages || []).forEach(m => {
-            if (m.sources && Array.isArray(m.sources)) {
+            if (m && m.sources && Array.isArray(m.sources)) {
                 window.MSG_SOURCES[m.id] = m.sources;
             }
         });
-        currentChatExtId = chat.extId || null; 
-        els.extSelector.value = currentChatExtId || ""; 
-        renderMessagesToUI(); 
-        if(!els.sidebar.classList.contains('-translate-x-full') && window.innerWidth < 1024) toggleSidebar(); 
-        closeCanvas(); 
+        currentChatExtId = chat.extId || null;
+        if (els.extSelector) els.extSelector.value = currentChatExtId || "";
+        renderMessagesToUI({ scrollToBottom: true });
+        renderHistoryList();
+        if (els.sidebar && !els.sidebar.classList.contains('-translate-x-full') && window.innerWidth < 1024) toggleSidebar();
+        closeCanvas();
         renderPulseTodayWidget();
+        syncGlobalProcessingState();
 
-        // ON-DEMAND CLOUD FETCH: If messages are empty, pull them from Supabase
+        // ON-DEMAND CLOUD FETCH: If messages are empty or not yet cloud-loaded, pull them from Supabase
         const isCloud = typeof cloudEnabled === 'function' ? cloudEnabled() : localStorage.getItem('Arix_storage_mode') === 'cloud';
         const targetId = chat.id || id;
         if (isCloud && (!messages || messages.length === 0 || !chat._cloudLoaded)) {
             if (typeof window.loadCloudChat === 'function') {
-                await window.loadCloudChat(targetId, { background: false });
+                await window.loadCloudChat(targetId, { background: messages.length > 0 });
             } else if (typeof loadCloudChat === 'function') {
-                await loadCloudChat(targetId, { background: false });
+                await loadCloudChat(targetId, { background: messages.length > 0 });
             }
         }
-    } 
+    }
 }
 
 function deleteChat(id, e) { 
@@ -7477,7 +7612,7 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
                 div.appendChild(loadingCard);
                 window.__arixPendingOracleHydrations.push({ container: div, payload: savedOraclePayload, fallbackTopic });
             }
-            els.canvas.scrollTop = els.canvas.scrollHeight;
+            if (!window.__arixBatchRendering) scrollCanvasToBottom({ force: false });
             return { container: div, id: msgId };
         }
 
@@ -7496,7 +7631,7 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
             const coderHost = div.querySelector('.msg-content');
             renderSavedCoderWorkspace(coderHost, msgId, savedCoderBundle);
             els.container.appendChild(div);
-            els.canvas.scrollTop = els.canvas.scrollHeight;
+            if (!window.__arixBatchRendering) scrollCanvasToBottom({ force: false });
             return { container: coderHost, id: msgId };
         }
 
@@ -7523,7 +7658,7 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
             const wsHost = div.querySelector('.msg-content');
             renderSavedWorkspaceRunCard(wsHost, msgId, savedWorkspaceRun);
             els.container.appendChild(div);
-            els.canvas.scrollTop = els.canvas.scrollHeight;
+            if (!window.__arixBatchRendering) scrollCanvasToBottom({ force: false });
             return { container: wsHost, id: msgId };
         }
     }
@@ -7565,7 +7700,7 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
             </div>`;
     }
     els.container.appendChild(div); 
-    els.canvas.scrollTop = els.canvas.scrollHeight; 
+    if (!window.__arixBatchRendering) scrollCanvasToBottom({ force: isUser }); 
     return { container: div.querySelector('.msg-content'), id: msgId };
 }
 
@@ -7602,8 +7737,8 @@ function appendResearchTerminal(initText = 'Initializing Agent...', type = 'rese
         </div>`;
         
     els.container.appendChild(div); 
-    els.canvas.scrollTop = els.canvas.scrollHeight; 
-    return document.getElementById('research-logs');
+    scrollCanvasToBottom({ force: false }); 
+    return div.querySelector('#research-logs') || document.getElementById('research-logs');
 }
 
         // Define global ZIP & per-file download helpers (works even after chat reload via localStorage cache)
@@ -7799,10 +7934,25 @@ function appendResearchTerminal(initText = 'Initializing Agent...', type = 'rese
             };
         }
 
-function renderMessagesToUI() { 
-    els.container.innerHTML = ""; 
+function renderMessagesToUI({ preserveScroll = false, scrollToBottom = true } = {}) {
+    bindCanvasScrollTracker();
+    const prevScrollTop = els.canvas ? els.canvas.scrollTop : 0;
+    const wasNearBottom = isCanvasNearBottom(120);
+    els.container.innerHTML = "";
     window.ARTIFACT_STORE = {};
-    messages.forEach(msg => appendMessage(msg.role, msg.content, msg.modelId, msg.id, msg.attachmentsMeta || [], null, msg)); 
+    window.__arixBatchRendering = true;
+    try {
+        (messages || []).forEach(msg => appendMessage(msg.role, msg.content, msg.modelId, msg.id, msg.attachmentsMeta || [], null, msg));
+    } finally {
+        window.__arixBatchRendering = false;
+    }
+    if (els.canvas) {
+        if (preserveScroll) {
+            els.canvas.scrollTop = wasNearBottom ? els.canvas.scrollHeight : prevScrollTop;
+        } else if (scrollToBottom) {
+            scrollCanvasToBottom({ force: true });
+        }
+    }
 }
 
 // ====== CORE NETWORK PROCESSING LOOP (handleSend) ======
@@ -7810,15 +7960,34 @@ async function handleSend() {
     let text = els.input.value.trim();
     // Set this lock synchronously before any await; prevents Enter + click or
     // rapid double-click from appending the same user prompt twice.
-    if ((!text && pendingFiles.length === 0) || isProcessing || isSendDispatching) return;
+    const originChatId = String(currentChatId || '');
+    const originModelId = activeModelId;
+    const originExtId = currentChatExtId;
+    if ((!text && pendingFiles.length === 0) || isChatProcessing(originChatId) || isSendDispatching) return;
     isSendDispatching = true;
+    window.__arixIsFreshNewChat = false;
+
+    const isOriginActive = () => String(currentChatId) === originChatId;
+    const createDetachedMsgObj = (specificId = null) => ({
+        container: document.createElement('div'),
+        id: String(specificId || (Date.now().toString() + Math.random().toString(36).substr(2, 5))),
+        detached: true
+    });
+    const safeAppendForOrigin = (role, content, modelId = originModelId, specificId = null, attMeta = [], senderName = null, rawObj = null) => {
+        if (!isOriginActive()) return createDetachedMsgObj(specificId);
+        return appendMessage(role, content, modelId, specificId, attMeta, senderName, rawObj);
+    };
+    const finishOriginProcessing = () => {
+        activeChatRequests.delete(originChatId);
+        syncGlobalProcessingState();
+    };
 
     // Erase subsequent data only when user sends their edited prompt
     if (editingMessageId) {
         const editIdx = messages.findIndex(m => m.id === editingMessageId);
         if (editIdx !== -1) {
             messages = messages.slice(0, editIdx);
-            renderMessagesToUI();
+            renderMessagesToUI({ preserveScroll: true });
         }
         editingMessageId = null;
         editingOriginalText = "";
@@ -7834,10 +8003,10 @@ async function handleSend() {
     const userMsgObj = appendMessage('user', text, null, null, attachmentsMeta);
     let payloadFiles = [...pendingFiles];
     
-    if (messages.length === 0 && currentChatExtId) {
+    if (messages.length === 0 && originExtId) {
         try {
             const exts = await DB.getAll();
-            const activeExt = exts.find(e => e.id === currentChatExtId);
+            const activeExt = exts.find(e => e.id === originExtId);
             if (activeExt && activeExt.files) payloadFiles = [...payloadFiles, ...activeExt.files];
         } catch (extError) {
             console.warn('[ArixAI] Could not load extension attachments:', extError);
@@ -7849,21 +8018,31 @@ async function handleSend() {
         content: text, 
         id: userMsgObj.id, 
         attachments: payloadFiles, 
-        attachmentsMeta: attachmentsMeta 
+        attachmentsMeta: attachmentsMeta,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
     };
-    messages.push(currentMessage);
-    saveCurrentChat(); // <-- FIX: Saves immediately to prevent vanishing chats
+    if (isOriginActive()) {
+        messages.push(currentMessage);
+    } else {
+        const originChat = chats.find(c => String(c.id) === originChatId);
+        if (originChat && Array.isArray(originChat.messages)) originChat.messages.push(currentMessage);
+    }
+    saveChatById(originChatId, isOriginActive() ? messages : null, originExtId);
+    if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
+        window.ArixStorage.syncCurrentChat(originChatId).catch(() => {});
+    }
     
-    // 3. UI Cleanup & Lock
+    // 3. UI Cleanup & Per-Chat Lock
     els.input.value = ""; 
     els.input.style.height = 'auto'; 
     pendingFiles = []; 
     renderStagingArea();
-    isProcessing = true;
-    isSendDispatching = false; // The normal processing lock takes over now.
-    activeAbortController = new AbortController();
-    activeStreamReader = null;
-    updateUIState();
+    const originAbortController = new AbortController();
+    const originReqEntry = { abortController: originAbortController, streamReader: null, startedAt: Date.now() };
+    activeChatRequests.set(originChatId, originReqEntry);
+    isSendDispatching = false;
+    syncGlobalProcessingState();
     triggerPulseDetection(text);
     msgCountForMemory++;
     
@@ -7926,7 +8105,7 @@ async function handleSend() {
                 if (latest && window.ArixCoderWorkspace) window.ArixCoderWorkspace.openIDE(latest.msgId);
                 else showToast('No built Coder project in this chat yet.');
             }
-            isProcessing = false; updateUIState(); return;
+            finishOriginProcessing(); return;
         }
         if (slashEntry && slashEntry.macro && slashBody) {
             text = slashEntry.macro + slashBody;
@@ -7951,16 +8130,14 @@ async function handleSend() {
         const cleanPrompt = text.replace(/^\/workspace\b/i, '').trim();
         if (!cleanPrompt) {
             showToast("Enter a goal for the Workspace Agent.");
-            isProcessing = false;
-            updateUIState();
+            finishOriginProcessing();
             return;
         }
 
         // The user message has already been persisted by handleSend().
         // Do not add a second history entry for the same prompt.
         openOrchestratorTab(cleanPrompt);
-        isProcessing = false;
-        updateUIState();
+        finishOriginProcessing();
         return;
     }
 
@@ -7993,7 +8170,7 @@ async function handleSend() {
                             try {
                                 const data = JSON.parse(dataStr);
                                 // Target UI log styling
-                                if (data.log) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-emerald-500"></i><span class="text-[14px] text-gray-700">${data.log}</span></div></div>`; els.canvas.scrollTop = els.canvas.scrollHeight; }
+                                if (data.log && isOriginActive()) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-emerald-500"></i><span class="text-[14px] text-gray-700">${data.log}</span></div></div>`; scrollCanvasToBottom({ force: false }); }
                                 if (data.done) { 
                                     compiledPayload = data.payload; 
                                     logContainer.innerHTML += `<div class="flex items-center justify-between mt-2"><div class="flex items-center gap-3"><i class="ph-bold ph-check-circle text-emerald-600"></i><span class="text-[14px] text-emerald-700 font-bold">Rendering Interactive Cartesian Grid...</span></div></div>`;
@@ -8015,20 +8192,21 @@ async function handleSend() {
             logContainer.parentElement.parentElement.remove();
             
             if (compiledPayload) {
-                const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
+                const assistantMsgObj = safeAppendForOrigin('assistant', "", originModelId, null, []);
                 const rawJson = JSON.stringify(compiledPayload);
                 const artifactContent = `<artifact title="${compiledPayload.title}" type="math">\n${rawJson}\n</artifact>`;
-                assistantMsgObj.container.innerHTML = parseRichText(artifactContent, false, assistantMsgObj.id);
-                messages.push({ role: 'assistant', content: artifactContent, id: assistantMsgObj.id, modelId: activeModelId });
-                saveCurrentChat();
+                if (isOriginActive() && assistantMsgObj.container.isConnected) {
+                    assistantMsgObj.container.innerHTML = parseRichText(artifactContent, false, assistantMsgObj.id);
+                }
+                commitAssistantMessage(originChatId, { role: 'assistant', content: artifactContent, id: assistantMsgObj.id, modelId: originModelId }, assistantMsgObj.container);
             }
         } catch (err) {
             logContainer.innerHTML += `<div class="text-red-500 font-medium">Network Error establishing Agent stream.</div>`; 
             await new Promise(r => setTimeout(r, 2000));
-            logContainer.parentElement.parentElement.remove();
-            sendTelemetry('maths', activeModelId, 'error', err.message);
+            try { logContainer.parentElement.parentElement.remove(); } catch (_) {}
+            sendTelemetry('maths', originModelId, 'error', err.message);
         }
-        isProcessing = false; updateUIState(); return;
+        finishOriginProcessing(); return;
     }
     
     // 5B. PRESENTATION ENGINE INTERCEPT
@@ -8072,7 +8250,7 @@ async function handleSend() {
                         if (!dataStr) return;
                         try {
                             const data = JSON.parse(dataStr);
-                            if (data.log) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-blue-500"></i><span class="text-[14px] text-gray-700">${data.log}</span></div></div>`; els.canvas.scrollTop = els.canvas.scrollHeight; }
+                            if (data.log && isOriginActive()) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-blue-500"></i><span class="text-[14px] text-gray-700">${data.log}</span></div></div>`; scrollCanvasToBottom({ force: false }); }
                             if (data.done) { 
                                 compiledPayload = data.payload; 
                                 logContainer.innerHTML += `<div class="flex items-center justify-between mt-2"><div class="flex items-center gap-3"><i class="ph-bold ph-check-circle text-theme-600"></i><span class="text-[14px] text-theme-700 font-bold">Bespoke Slide Deck Compiled. Transferring...</span></div></div>`;
@@ -8123,25 +8301,23 @@ async function handleSend() {
             logContainer.parentElement.parentElement.remove();
             
             if (compiledPayload) {
-                const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
+                const assistantMsgObj = safeAppendForOrigin('assistant', "", originModelId, null, []);
                 const rawJson = JSON.stringify(compiledPayload);
                 const safePresTitle = sanitizeArtifactAttr(compiledPayload?.metadata?.title || 'Presentation Deck');
                 const artifactContent = `<artifact title="${safePresTitle}" type="presentation">\n${rawJson}\n</artifact>`;
                 const persistedPptContent = encodePptEnvelope(artifactContent, compiledPayload);
-                assistantMsgObj.container.innerHTML = parseRichText(artifactContent, false, assistantMsgObj.id);
-                messages.push({ role: 'assistant', content: persistedPptContent, id: assistantMsgObj.id, modelId: activeModelId, pptPayload: compiledPayload });
-                saveCurrentChat();
-                if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
-                    window.ArixStorage.syncCurrentChat(currentChatId).catch(() => {});
+                if (isOriginActive() && assistantMsgObj.container.isConnected) {
+                    assistantMsgObj.container.innerHTML = parseRichText(artifactContent, false, assistantMsgObj.id);
                 }
+                commitAssistantMessage(originChatId, { role: 'assistant', content: persistedPptContent, id: assistantMsgObj.id, modelId: originModelId, pptPayload: compiledPayload }, assistantMsgObj.container);
             }
         } catch (err) {
             logContainer.innerHTML += `<div class="text-red-500 font-medium">Network Error establishing Agent stream.</div>`; 
             await new Promise(r => setTimeout(r, 2000));
-            logContainer.parentElement.parentElement.remove();
-            sendTelemetry('slides', activeModelId, 'error', err.message);
+            try { logContainer.parentElement.parentElement.remove(); } catch (_) {}
+            sendTelemetry('slides', originModelId, 'error', err.message);
         }
-        isProcessing = false; updateUIState(); return;
+        finishOriginProcessing(); return;
     }
     
     // 5C. PODCAST ENGINE
@@ -8157,19 +8333,20 @@ async function handleSend() {
             const data = await res.json();
             logContainer.parentElement.parentElement.remove();
             if (data.success && data.data) {
-                const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
+                const assistantMsgObj = safeAppendForOrigin('assistant', "", originModelId, null, []);
                 const artifactContent = `<artifact title="${data.data.title}" type="podcast">\n${JSON.stringify(data.data)}\n</artifact>`;
-                assistantMsgObj.container.innerHTML = parseRichText(artifactContent, false, assistantMsgObj.id);
-                messages.push({ role: 'assistant', content: artifactContent, id: assistantMsgObj.id, modelId: activeModelId });
-                saveCurrentChat();
+                if (isOriginActive() && assistantMsgObj.container.isConnected) {
+                    assistantMsgObj.container.innerHTML = parseRichText(artifactContent, false, assistantMsgObj.id);
+                }
+                commitAssistantMessage(originChatId, { role: 'assistant', content: artifactContent, id: assistantMsgObj.id, modelId: originModelId }, assistantMsgObj.container);
             } else {
-                appendMessage('assistant', `<span class="text-red-500 font-medium">Failed to generate audio script: ${data.error}</span>`, activeModelId);
+                safeAppendForOrigin('assistant', `<span class="text-red-500 font-medium">Failed to generate audio script: ${data.error}</span>`, originModelId);
             }
         } catch (err) {
-            logContainer.parentElement.parentElement.remove();
-            appendMessage('assistant', `<span class="text-red-500 font-medium">Network Error.</span>`, activeModelId);
+            try { logContainer.parentElement.parentElement.remove(); } catch (_) {}
+            safeAppendForOrigin('assistant', `<span class="text-red-500 font-medium">Network Error.</span>`, originModelId);
         }
-        isProcessing = false; updateUIState(); return;
+        finishOriginProcessing(); return;
     }
     
     // 5D. WEB APP BUILDER (SSE LIVE CODER UI)
@@ -8350,7 +8527,7 @@ async function handleSend() {
                         } catch (e) {}
                     }
                 }
-                els.canvas.scrollTop = els.canvas.scrollHeight;
+                if (isOriginActive()) scrollCanvasToBottom({ force: false });
             }
             return stepResult;
         };
@@ -8451,7 +8628,7 @@ async function handleSend() {
                 } catch (_) {}
 
                 if (window.ArixCoderWorkspace) {
-                    window.ArixCoderWorkspace.saveCoderCheckpoint(currentChatId, {
+                    window.ArixCoderWorkspace.saveCoderCheckpoint(originChatId, {
                         msgId: assistantMsgObj.id,
                         label: text.slice(0, 80),
                         files: finalResult.files,
@@ -8473,25 +8650,25 @@ async function handleSend() {
             subEl.innerText = "Connection lost.";
         }
         
-        isProcessing = false; updateUIState();
+        finishOriginProcessing();
         if (persistedCoderBundle) {
             const summaryText = `[ARIX CODER PROJECT] ${persistedCoderBundle.note} (${persistedCoderBundle.files.length} files)`;
             const encodedContent = encodeCoderBundleEnvelope(summaryText, persistedCoderBundle);
-            messages.push({
+            commitAssistantMessage(originChatId, {
                 role: 'assistant',
                 content: encodedContent,
                 id: assistantMsgObj.id,
-                modelId: activeModelId,
+                modelId: originModelId,
                 coderBundle: persistedCoderBundle
-            });
+            }, assistantMsgObj.container);
         } else {
-            messages.push({ role: 'assistant', content: 'Arix Coder build finished without packaged files.', id: assistantMsgObj.id, modelId: activeModelId });
+            commitAssistantMessage(originChatId, {
+                role: 'assistant',
+                content: 'Arix Coder build finished without packaged files.',
+                id: assistantMsgObj.id,
+                modelId: originModelId
+            }, assistantMsgObj.container);
         }
-        saveCurrentChat();
-        if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
-            window.ArixStorage.syncCurrentChat(currentChatId).catch(() => {});
-        }
-        
         return;
     }
     
@@ -8516,13 +8693,12 @@ if (
     }
 
     if (!cleanPrompt) {
-        appendMessage(
+        safeAppendForOrigin(
             'assistant',
             `<span class="text-red-500 font-medium">Please describe the ${detectedVideo ? 'video' : 'image'} you want to generate.</span>`,
-            activeModelId
+            originModelId
         );
-        isProcessing = false;
-        updateUIState();
+        finishOriginProcessing();
         return;
     }
 
@@ -8846,7 +9022,7 @@ if (
                 }
             }
 
-            els.canvas.scrollTop = els.canvas.scrollHeight;
+            if (isOriginActive()) scrollCanvasToBottom({ force: false });
         }
 
         /*
@@ -8970,14 +9146,12 @@ if (
             }
             // -----------------------------------------------
 
-            messages.push({
+            commitAssistantMessage(originChatId, {
                 role: 'assistant',
                 content: htmlWidget,
                 id: aiMsgObj.id,
-                modelId: activeModelId
-            });
-
-            saveCurrentChat();
+                modelId: originModelId
+            }, aiMsgObj.container);
 
         sendTelemetry(
             modality === 'video' ? 'video_generation' : 'image_generation',
@@ -9011,8 +9185,7 @@ if (
         );
     }
 
-    isProcessing = false;
-    updateUIState();
+    finishOriginProcessing();
     return;
 }
     
@@ -9023,8 +9196,7 @@ if (
         } catch (error) {
             showStudyError(error?.message || 'Study execution failed.');
         } finally {
-            isProcessing = false;
-            updateUIState();
+            finishOriginProcessing();
         }
         return;
     }
@@ -9157,8 +9329,8 @@ if (
                                     if (oracleTerm) oracleTerm.setJobId(data.jobId);
                                 }
                                 if (data.log) {
-                                    if (oracleTerm) oracleTerm.appendLog(data.log, data.status || 'info', data.phaseLabel || '');
-                                    els.canvas.scrollTop = els.canvas.scrollHeight;
+                                    if (oracleTerm && isOriginActive()) oracleTerm.appendLog(data.log, data.status || 'info', data.phaseLabel || '');
+                                    if (isOriginActive()) scrollCanvasToBottom({ force: false });
                                 }
                                 if (data.checkpointed && data.nextStepUrl) {
                                     stepCheckpointedUrl = data.nextStepUrl;
@@ -9168,11 +9340,11 @@ if (
                                     compiledResearchContext = data.context || data.report || '';
                                     oracleFinalReportText = data.report || '';
                                     window.__arixLastOracleDossier = data.dossier || null;
-                                    if (oracleTerm) {
+                                    if (oracleTerm && isOriginActive()) {
                                         oracleTerm.complete(data.dossier, oracleFinalReportText);
                                         oracleRenderedComplete = Boolean(oracleFinalReportText || compiledResearchContext);
                                     }
-                                    els.canvas.scrollTop = els.canvas.scrollHeight;
+                                    if (isOriginActive()) scrollCanvasToBottom({ force: false });
                                     stepFinished = true;
                                 }
                                 if (data.error) {
@@ -9246,11 +9418,7 @@ if (
                 sendTelemetry(currentAction, activeModelId, 'error', err?.message || 'connection_error');
             }
         } finally {
-            activeAbortController = null;
-            activeStreamReader = null;
-            isProcessing = false;
-            if (els.indicator) els.indicator.classList.add('hidden');
-            if (typeof updateUIState === 'function') updateUIState();
+            finishOriginProcessing();
         }
         if (compiledResearchContext || oracleFinalReportText) {
             // Persist full interactive research workspace (localStorage + Supabase extra + failsafe content envelope; zero SQL changes)
@@ -9275,27 +9443,16 @@ if (
                         } catch (_) {}
                     }
                 }
-                if (typeof messages !== 'undefined' && Array.isArray(messages)) {
-                    const existingIdx = messages.findIndex(m => m && String(m.id) === String(oracleMsgId));
-                    const researchMsgRecord = {
-                        id: oracleMsgId,
-                        role: 'assistant',
-                        modelId: 'oracle',
-                        content: persistedContent,
-                        oraclePayload: compactPayload || undefined,
-                        createdAt: new Date().toISOString(),
-                        updatedAt: new Date().toISOString()
-                    };
-                    if (existingIdx >= 0) messages[existingIdx] = researchMsgRecord;
-                    else messages.push(researchMsgRecord);
-                }
-                if (typeof saveCurrentChat === 'function') saveCurrentChat();
-                // Explicitly flush to Supabase Cloud Storage (using existing messages.content + extra JSONB — zero SQL schema changes!)
-                if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
-                    await window.ArixStorage.syncCurrentChat(currentChatId).catch((syncErr) => {
-                        console.warn('[ArixAI] Research cloud sync deferred to retry queue:', syncErr);
-                    });
-                }
+                const researchMsgRecord = {
+                    id: oracleMsgId,
+                    role: 'assistant',
+                    modelId: 'oracle',
+                    content: persistedContent,
+                    oraclePayload: compactPayload || undefined,
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString()
+                };
+                commitAssistantMessage(originChatId, researchMsgRecord);
             } catch (persistErr) {
                 console.warn('[ArixAI] Research persistence fallback triggered:', persistErr);
             }
@@ -9308,12 +9465,12 @@ if (
         return;
     }
     
-    if (!isDeepResearchOn) {
-        const currentModel = CONFIG.models[activeModelId];
+    if (!isDeepResearchOn && isOriginActive()) {
+        const currentModel = CONFIG.models[originModelId] || CONFIG.models.oracle;
         els.indicatorIcon.className = `ph-bold text-lg text-theme-600 transition-colors duration-500 ${currentModel.icon}`;
-        els.indicatorText.textContent = currentChatExtId ? "Analyzing Extension Data..." : "ArixAI is analyzing...";
+        els.indicatorText.textContent = originExtId ? "Analyzing Extension Data..." : "ArixAI is analyzing...";
         els.indicator.classList.remove('hidden'); 
-        els.canvas.scrollTop = els.canvas.scrollHeight;
+        scrollCanvasToBottom({ force: false });
     }
     
     try {
@@ -9333,34 +9490,32 @@ if (
         // ==========================================
         // LOCAL OFFLINE AI INFERENCE (SPARKer / FLiX)
         // ==========================================
-        if (activeModelId === 'sparker' || activeModelId === 'FLiX') {
-            els.indicator.classList.add('hidden');
-            const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
+        if (originModelId === 'sparker' || originModelId === 'FLiX') {
+            if (isOriginActive()) els.indicator.classList.add('hidden');
+            const assistantMsgObj = safeAppendForOrigin('assistant', "", originModelId, null, []);
             const contentContainer = assistantMsgObj.container;
             contentContainer.classList.add('typing-cursor');
 
             // Auto-Wake Engine if page was reloaded
             if (!window.localAIEngine) {
-                contentContainer.innerHTML = `<span class="text-emerald-600 font-semibold"><i class="ph-bold ph-spinner animate-spin"></i> Waking up Offline Engine...</span>`;
-                if (window.loadLocalModel) await window.loadLocalModel(activeModelId);
-                
+                if (isOriginActive() && contentContainer.isConnected) {
+                    contentContainer.innerHTML = `<span class="text-emerald-600 font-semibold"><i class="ph-bold ph-spinner animate-spin"></i> Waking up Offline Engine...</span>`;
+                }
+                if (window.loadLocalModel) await window.loadLocalModel(originModelId);
+
                 // If it STILL fails to wake up
                 if (!window.localAIEngine) {
+                    const offlineErr = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> Offline Engine failed to initialize.</span>`;
                     contentContainer.classList.remove('typing-cursor');
-        contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
-
-        // Permanently bundle all sources inside fullResponse so reload, share, and revisit always retain the sources dropdown
-        const persistentSources = (window.MSG_SOURCES && window.MSG_SOURCES[assistantMsgObj.id]) ? window.MSG_SOURCES[assistantMsgObj.id] : [];
-        if (persistentSources.length > 0 && !fullResponse.includes('<sources>')) {
-            fullResponse += `\n\n<sources>${JSON.stringify(persistentSources)}</sources>`;
-        }
-
-        messages.push({ role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: activeModelId, sources: persistentSources });
-        saveCurrentChat();
-                    isProcessing = false; return;
+                    if (isOriginActive() && contentContainer.isConnected) {
+                        contentContainer.innerHTML = offlineErr;
+                    }
+                    commitAssistantMessage(originChatId, { role: 'assistant', content: offlineErr, id: assistantMsgObj.id, modelId: originModelId }, contentContainer);
+                    finishOriginProcessing();
+                    return;
                 }
             }
-            
+
             try {
                 // Fail-safe Context Window: Grabs last 30 messages (Safe 8k tokens) to prevent WebGPU OOM Crashes
                 const safeContextWindow = contextMessages.slice(-30).map(m => ({ role: m.role, content: m.content }));
@@ -9374,38 +9529,42 @@ if (
                 let fullResponse = "";
                 for await (const chunk of stream) {
                     fullResponse += chunk.choices[0]?.delta?.content || "";
-                    contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
-                    els.canvas.scrollTop = els.canvas.scrollHeight;
+                    if (isOriginActive() && contentContainer.isConnected) {
+                        contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
+                        scrollCanvasToBottom({ force: false });
+                    }
                 }
 
                 contentContainer.classList.remove('typing-cursor');
-        contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
+                if (isOriginActive() && contentContainer.isConnected) {
+                    contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
+                }
 
-        // Permanently bundle all sources inside fullResponse & message object
-        const finalSources = (window.MSG_SOURCES && window.MSG_SOURCES[assistantMsgObj.id]) ? window.MSG_SOURCES[assistantMsgObj.id] : [];
-        if (finalSources.length > 0 && !fullResponse.includes('<sources>')) {
-            fullResponse += `\n\n<sources>${JSON.stringify(finalSources)}</sources>`;
-        }
+                // Permanently bundle all sources inside fullResponse & message object
+                const finalSources = (window.MSG_SOURCES && window.MSG_SOURCES[assistantMsgObj.id]) ? window.MSG_SOURCES[assistantMsgObj.id] : [];
+                if (finalSources.length > 0 && !fullResponse.includes('<sources>')) {
+                    fullResponse += `\n\n<sources>${JSON.stringify(finalSources)}</sources>`;
+                }
 
-        messages.push({ 
-            role: 'assistant', 
-            content: fullResponse, 
-            id: assistantMsgObj.id, 
-            modelId: activeModelId, 
-            sources: finalSources 
-        });
-        saveCurrentChat();
-        if (typeof syncCurrentChat === 'function') {
-            syncCurrentChat(currentChatId);
-        }
-                isProcessing = false; updateUIState(); return; // Exit cleanly without calling cloud API
+                commitAssistantMessage(originChatId, {
+                    role: 'assistant',
+                    content: fullResponse,
+                    id: assistantMsgObj.id,
+                    modelId: originModelId,
+                    sources: finalSources
+                }, contentContainer);
+                finishOriginProcessing();
+                return;
 
             } catch (err) {
+                const errHtml = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> Offline Inference Failed: ${err.message}</span>`;
                 contentContainer.classList.remove('typing-cursor');
-                contentContainer.innerHTML = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> Offline Inference Failed: ${err.message}</span>`;
-                messages.push({ role: 'assistant', content: contentContainer.innerHTML, id: assistantMsgObj.id, modelId: activeModelId });
-                saveCurrentChat();
-                isProcessing = false; updateUIState(); return;
+                if (isOriginActive() && contentContainer.isConnected) {
+                    contentContainer.innerHTML = errHtml;
+                }
+                commitAssistantMessage(originChatId, { role: 'assistant', content: errHtml, id: assistantMsgObj.id, modelId: originModelId }, contentContainer);
+                finishOriginProcessing();
+                return;
             }
         }
         // ==========================================
@@ -9424,10 +9583,10 @@ if (
         const response = await fetch('/api/chat1', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            signal: activeAbortController?.signal,
+            signal: originAbortController.signal,
             body: JSON.stringify({ 
                 messages: contextMessages.slice(-1000), 
-                modelId: activeModelId,
+                modelId: originModelId,
                 researchContext: compiledResearchContext, 
                 userProfile: userProfile,
                 useGlobalMemory: shouldReadMemory,
@@ -9437,7 +9596,7 @@ if (
             })
         });
         
-        els.indicator.classList.add('hidden');
+        if (isOriginActive()) els.indicator.classList.add('hidden');
         if (!response.ok || !response.body) {
             let errText = `Server error (${response.status}). Please try again.`;
             try {
@@ -9446,18 +9605,18 @@ if (
             } catch (_) {}
             const safeErr = errText.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
             const errHtml = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> ${safeErr}</span>`;
-            const errObj = appendMessage('assistant', errHtml, activeModelId, null, []);
-            messages.push({ role: 'assistant', content: errHtml, id: errObj.id, modelId: activeModelId });
-            saveCurrentChat();
-            sendTelemetry(currentAction, activeModelId, 'error', errText);
+            const errObj = safeAppendForOrigin('assistant', errHtml, originModelId, null, []);
+            commitAssistantMessage(originChatId, { role: 'assistant', content: errHtml, id: errObj.id, modelId: originModelId }, errObj.container);
+            sendTelemetry(currentAction, originModelId, 'error', errText);
             return;
         }
-        const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
+        const assistantMsgObj = safeAppendForOrigin('assistant', "", originModelId, null, []);
         const contentContainer = assistantMsgObj.container;
         contentContainer.classList.add('typing-cursor');
         
         const reader = response.body.getReader(); 
-        activeStreamReader = reader; 
+        originReqEntry.streamReader = reader;
+        if (isOriginActive()) activeStreamReader = reader;
         const decoder = new TextDecoder();
         let fullResponse = ""; 
         let buffer = "";
@@ -9466,18 +9625,21 @@ if (
         
         let lastRenderTs = 0;
         let pendingRenderTimer = null;
+        const renderStreamFrame = () => {
+            if (!isOriginActive() || !contentContainer.isConnected) return;
+            contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
+            scrollCanvasToBottom({ force: false });
+        };
         const scheduleStreamRender = () => {
             const now = Date.now();
             if (now - lastRenderTs >= 65) {
                 lastRenderTs = now;
-                contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
-                els.canvas.scrollTop = els.canvas.scrollHeight;
+                renderStreamFrame();
             } else if (!pendingRenderTimer) {
                 pendingRenderTimer = setTimeout(() => {
                     pendingRenderTimer = null;
                     lastRenderTs = Date.now();
-                    contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
-                    els.canvas.scrollTop = els.canvas.scrollHeight;
+                    renderStreamFrame();
                 }, 65);
             }
         };
@@ -9506,9 +9668,9 @@ if (
                                 if (data.ui_error) { 
                                     const safeUiErr = String(data.ui_error).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
                                     fullResponse = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> ${safeUiErr}</span>`; 
-                                    contentContainer.innerHTML = fullResponse;
+                                    if (isOriginActive() && contentContainer.isConnected) contentContainer.innerHTML = fullResponse;
                                     uiErrFlag = true; 
-                                    sendTelemetry(currentAction, activeModelId, 'error', data.ui_error); 
+                                    sendTelemetry(currentAction, originModelId, 'error', data.ui_error); 
                                     break; 
                                 }
                                 
@@ -9531,57 +9693,67 @@ if (
                 if (done) break;
             }
         } catch (streamErr) {
-            if (streamErr.name === 'AbortError' || activeAbortController?.signal.aborted) {
+            if (streamErr.name === 'AbortError' || originAbortController.signal.aborted) {
                 console.log("Stream aborted by user");
             } else if (streamErr === "Stream Timeout" || streamErr.message === "Stream Timeout") {
                 console.warn("Stream Auto-Completed (Watchdog)");
             } else { 
                 uiErrFlag = true; 
-                sendTelemetry(currentAction, activeModelId, 'error', streamErr.message);
+                sendTelemetry(currentAction, originModelId, 'error', streamErr.message);
                 throw streamErr; 
             }
         } finally { 
             clearTimeout(streamTimeout);
             if (pendingRenderTimer) { clearTimeout(pendingRenderTimer); pendingRenderTimer = null; }
-            activeStreamReader = null;
+            originReqEntry.streamReader = null;
+            if (isOriginActive()) activeStreamReader = null;
         }
         
         contentContainer.classList.remove('typing-cursor');
-        contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
-        if (window.ArixV5Bridge && typeof window.ArixV5Bridge.attachMessageBar === 'function') {
-            const strategyUsed = compiledResearchContext
-                ? 'web_research_synthesis'
-                : (pendingFiles && pendingFiles.length > 0 ? 'multimodal_file_analysis' : ('model_' + String(activeModelId || 'default')));
-            window.ArixV5Bridge.attachMessageBar(contentContainer, {
-                ...(v5PromptContext || {}),
-                query: text,
-                responseText: fullResponse,
-                messageId: assistantMsgObj.id,
-                strategyUsed,
-                toolUsed: window.__arixLastToolUsed || '',
-                modelId: activeModelId,
-                projectId: activeProjObj?.id || ''
-            });
-            window.__arixLastToolUsed = '';
+        if (isOriginActive() && contentContainer.isConnected) {
+            contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
+            if (window.ArixV5Bridge && typeof window.ArixV5Bridge.attachMessageBar === 'function') {
+                const strategyUsed = compiledResearchContext
+                    ? 'web_research_synthesis'
+                    : (payloadFiles && payloadFiles.length > 0 ? 'multimodal_file_analysis' : ('model_' + String(originModelId || 'default')));
+                window.ArixV5Bridge.attachMessageBar(contentContainer, {
+                    ...(v5PromptContext || {}),
+                    query: text,
+                    responseText: fullResponse,
+                    messageId: assistantMsgObj.id,
+                    strategyUsed,
+                    toolUsed: window.__arixLastToolUsed || '',
+                    modelId: originModelId,
+                    projectId: activeProjObj?.id || ''
+                });
+                window.__arixLastToolUsed = '';
+            }
         }
-        messages.push({ role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: activeModelId });
-        saveCurrentChat();
+        const boundSources = (window.MSG_SOURCES && Array.isArray(window.MSG_SOURCES[assistantMsgObj.id]))
+            ? window.MSG_SOURCES[assistantMsgObj.id]
+            : undefined;
+        commitAssistantMessage(originChatId, {
+            role: 'assistant',
+            content: fullResponse,
+            id: assistantMsgObj.id,
+            modelId: originModelId,
+            sources: boundSources,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+        }, contentContainer);
         
-        if (!uiErrFlag) sendTelemetry(currentAction, activeModelId, 'success');
+        if (!uiErrFlag) sendTelemetry(currentAction, originModelId, 'success');
         
     } catch (error) {
-        els.indicator.classList.add('hidden');
-        if (error.name !== 'AbortError' && !activeAbortController?.signal.aborted) {
-            const errObj = appendMessage('assistant', `<span class="text-red-500 font-semibold">Network Error. Failed to generate response.</span>`, activeModelId);
-            messages.push({ role: 'assistant', content: `<span class="text-red-500 font-semibold">Network Error. Failed to generate response.</span>`, id: errObj.id, modelId: activeModelId });
-            saveCurrentChat();
-            sendTelemetry(currentAction, activeModelId, 'error', error.message);
+        if (isOriginActive()) els.indicator.classList.add('hidden');
+        if (error.name !== 'AbortError' && !originAbortController.signal.aborted) {
+            const errHtml = `<span class="text-red-500 font-semibold">Network Error. Failed to generate response.</span>`;
+            const errObj = safeAppendForOrigin('assistant', errHtml, originModelId);
+            commitAssistantMessage(originChatId, { role: 'assistant', content: errHtml, id: errObj.id, modelId: originModelId }, errObj.container);
+            sendTelemetry(currentAction, originModelId, 'error', error.message);
         }
     } finally {
-        activeAbortController = null;
-        activeStreamReader = null;
-        isProcessing = false; 
-        updateUIState();
+        finishOriginProcessing();
     }
 }
 
@@ -10211,10 +10383,17 @@ async function executeLabTool() {
     closeExperimentalModal();
     if (input) input.value = "";
     
+    const originChatId = String(currentChatId || '');
+    const originModelId = activeModelId;
+    const isOriginActive = () => String(currentChatId) === originChatId;
+    window.__arixIsFreshNewChat = false;
+
     const userMsgObj = appendMessage('user', `[LAB BRAINSTORM LAUNCH]: ${ideaText}`, null, null, []);
     messages.push({ role: 'user', content: `[LAB BRAINSTORM LAUNCH]: ${ideaText}`, id: userMsgObj.id });
-    isProcessing = true;
-    updateUIState();
+    saveChatById(originChatId, messages);
+    const labCtrl = new AbortController();
+    activeChatRequests.set(originChatId, { abortController: labCtrl, streamReader: null, startedAt: Date.now() });
+    syncGlobalProcessingState();
     
     els.indicator.classList.add('hidden');
     const logContainer = appendResearchTerminal('Initializing Experimental Lab Engine...', 'research');
@@ -10223,13 +10402,16 @@ async function executeLabTool() {
         const res = await fetch('/api/lab', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: labCtrl.signal,
             body: JSON.stringify({
                 idea: ideaText,
                 chatHistory: messages.slice(-200) 
             })
         });
         
-        const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
+        const assistantMsgObj = isOriginActive()
+            ? appendMessage('assistant', "", originModelId, null, [])
+            : { container: document.createElement('div'), id: Date.now().toString() + Math.random().toString(36).substr(2, 5) };
         const contentContainer = assistantMsgObj.container;
         contentContainer.classList.add('typing-cursor');
         const reader = res.body.getReader();
@@ -10251,29 +10433,32 @@ async function executeLabTool() {
                         const data = JSON.parse(dataStr);
                         if (data.ui_error) {
                             fullResponse = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> ${data.ui_error}</span>`;
-                            contentContainer.innerHTML = fullResponse;
+                            if (isOriginActive() && contentContainer.isConnected) contentContainer.innerHTML = fullResponse;
                             break;
                         }
                         let chunk = data.choices?.[0]?.delta?.content || data.candidates?.[0]?.content?.parts?.[0]?.text || "";
                         fullResponse += chunk;
-                        contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
-                        els.canvas.scrollTop = els.canvas.scrollHeight;
+                        if (isOriginActive() && contentContainer.isConnected) {
+                            contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
+                            scrollCanvasToBottom({ force: false });
+                        }
                     } catch(e) {}
                 }
             }
         }
         
-        logContainer.parentElement.parentElement.remove();
+        try { logContainer.parentElement.parentElement.remove(); } catch (_) {}
         contentContainer.classList.remove('typing-cursor');
-        contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
-        messages.push({ role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: activeModelId });
-        saveCurrentChat();
+        if (isOriginActive() && contentContainer.isConnected) {
+            contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
+        }
+        commitAssistantMessage(originChatId, { role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: originModelId }, contentContainer);
     } catch (err) {
-        logContainer.parentElement.parentElement.remove();
-        appendMessage('assistant', `<span class="text-red-500 font-semibold">Lab Engine Exception: ${err.message}</span>`, activeModelId);
+        try { logContainer.parentElement.parentElement.remove(); } catch (_) {}
+        if (isOriginActive()) appendMessage('assistant', `<span class="text-red-500 font-semibold">Lab Engine Exception: ${err.message}</span>`, originModelId);
     }
-    isProcessing = false;
-    updateUIState();
+    activeChatRequests.delete(originChatId);
+    syncGlobalProcessingState();
 }
 
 // ====== DIGITAL TWIN HANDLER ======
@@ -10284,10 +10469,17 @@ async function executeTwinTool() {
     closeExperimentalModal();
     if (input) input.value = "";
     
+    const originChatId = String(currentChatId || '');
+    const originModelId = activeModelId;
+    const isOriginActive = () => String(currentChatId) === originChatId;
+    window.__arixIsFreshNewChat = false;
+
     const userMsgObj = appendMessage('user', `[DIGITAL TWIN SIMULATION]: ${promptText}`, null, null, []);
     messages.push({ role: 'user', content: `[DIGITAL TWIN SIMULATION]: ${promptText}`, id: userMsgObj.id });
-    isProcessing = true;
-    updateUIState();
+    saveChatById(originChatId, messages);
+    const twinCtrl = new AbortController();
+    activeChatRequests.set(originChatId, { abortController: twinCtrl, streamReader: null, startedAt: Date.now() });
+    syncGlobalProcessingState();
     
     els.indicator.classList.add('hidden');
     const logContainer = appendResearchTerminal('Synthesizing Cognitive Profile & Digital Twin...', 'research');
@@ -10296,13 +10488,16 @@ async function executeTwinTool() {
         const res = await fetch('/api/twin', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: twinCtrl.signal,
             body: JSON.stringify({
                 prompt: promptText,
                 chatHistory: messages.slice(-200),
                 userProfile: userProfile
             })
         });
-        const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
+        const assistantMsgObj = isOriginActive()
+            ? appendMessage('assistant', "", originModelId, null, [])
+            : { container: document.createElement('div'), id: Date.now().toString() + Math.random().toString(36).substr(2, 5) };
         const contentContainer = assistantMsgObj.container;
         contentContainer.classList.add('typing-cursor');
         const reader = res.body.getReader();
@@ -10324,28 +10519,31 @@ async function executeTwinTool() {
                         const data = JSON.parse(dataStr);
                         if (data.ui_error) {
                             fullResponse = `<span class="text-red-500 font-semibold"><i class="ph-bold ph-warning-circle"></i> ${data.ui_error}</span>`;
-                            contentContainer.innerHTML = fullResponse;
+                            if (isOriginActive() && contentContainer.isConnected) contentContainer.innerHTML = fullResponse;
                             break;
                         }
                         let chunk = data.choices?.[0]?.delta?.content || data.candidates?.[0]?.content?.parts?.[0]?.text || "";
                         fullResponse += chunk;
-                        contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
-                        els.canvas.scrollTop = els.canvas.scrollHeight;
+                        if (isOriginActive() && contentContainer.isConnected) {
+                            contentContainer.innerHTML = parseRichText(fullResponse, true, assistantMsgObj.id);
+                            scrollCanvasToBottom({ force: false });
+                        }
                     } catch(e) {}
                 }
             }
         }
-        logContainer.parentElement.parentElement.remove();
+        try { logContainer.parentElement.parentElement.remove(); } catch (_) {}
         contentContainer.classList.remove('typing-cursor');
-        contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
-        messages.push({ role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: activeModelId });
-        saveCurrentChat();
+        if (isOriginActive() && contentContainer.isConnected) {
+            contentContainer.innerHTML = parseRichText(fullResponse, false, assistantMsgObj.id);
+        }
+        commitAssistantMessage(originChatId, { role: 'assistant', content: fullResponse, id: assistantMsgObj.id, modelId: originModelId }, contentContainer);
     } catch (err) {
-        logContainer.parentElement.parentElement.remove();
-        appendMessage('assistant', `<span class="text-red-500 font-semibold">Digital Twin Error: ${err.message}</span>`, activeModelId);
+        try { logContainer.parentElement.parentElement.remove(); } catch (_) {}
+        if (isOriginActive()) appendMessage('assistant', `<span class="text-red-500 font-semibold">Digital Twin Error: ${err.message}</span>`, originModelId);
     }
-    isProcessing = false;
-    updateUIState();
+    activeChatRequests.delete(originChatId);
+    syncGlobalProcessingState();
 }
 
 // Auto-inject Digital Twin Card into Experimental Suite Modal
@@ -12549,13 +12747,22 @@ document.addEventListener('DOMContentLoaded', () => {
                     ? parseRichText(artifactContent, false, assistant.id)
                     : `<pre class="whitespace-pre-wrap">${escapeHtml(serialized)}</pre>`;
 
-                messages.push({
-                    role: 'assistant',
-                    content: artifactContent,
-                    id: assistant.id,
-                    modelId: activeModelId || 'study'
-                });
-                if (typeof saveCurrentChat === 'function') saveCurrentChat();
+                if (typeof commitAssistantMessage === 'function') {
+                    commitAssistantMessage(currentChatId, {
+                        role: 'assistant',
+                        content: artifactContent,
+                        id: assistant.id,
+                        modelId: activeModelId || 'study'
+                    }, assistant.container);
+                } else {
+                    messages.push({
+                        role: 'assistant',
+                        content: artifactContent,
+                        id: assistant.id,
+                        modelId: activeModelId || 'study'
+                    });
+                    if (typeof saveCurrentChat === 'function') saveCurrentChat();
+                }
             }
         } catch {}
 
@@ -13466,6 +13673,9 @@ window.downloadWorkspaceZip = async function() {
         authenticated: false,
         busy: false,
         loadEpoch: 0,
+        lastRemoteSig: '',
+        lastRemoteTime: 0,
+        lastGlanceAt: 0,
         syncTimer: null,
         syncPromise: null,
         syncAgain: false,
@@ -13473,6 +13683,10 @@ window.downloadWorkspaceZip = async function() {
         chatSyncPendingIds: new Set(),
         challengeId: null,
         authMode: 'login'
+    };
+    window.__arixBumpChatEpoch = () => {
+        bridge.loadEpoch += 1;
+        return bridge.loadEpoch;
     };
 
     const qs = (id) => document.getElementById(id);
@@ -14335,84 +14549,122 @@ window.downloadWorkspaceZip = async function() {
         refreshExtSelectors();
         updateUIState();
 
-        // Check if the user is currently viewing the newly imported shared chat
-        const activeLocal = unuploadedLocalChats.find(c => String(c.id) === String(currentChatId));
+        // Record the canonical server top-chat signature so probeAndSync never false-triggers on clock skew
+        if (cloudChats.length > 0) {
+            const topRemote = cloudChats[0];
+            bridge.lastRemoteSig = `${String(topRemote.id)}:${String(topRemote.updatedAt || topRemote.createdAt || '')}`;
+            bridge.lastRemoteTime = localTime(topRemote.updatedAt || topRemote.createdAt);
+        }
 
-        if (activeLocal) {
-            // Do not wipe the screen with "Loading secure workspace"! Keep the shared chat visible.
+        // CRITICAL: Never hijack the user's current view or force-open a past chat (chats[0])!
+        // On revisit/reload, the user stays on their fresh New Chat while past chats populate in the sidebar.
+        const isOnFreshNewChat = !!window.__arixIsFreshNewChat || (
+            (!messages || messages.length === 0) &&
+            !chats.some(c => String(c.id) === String(currentChatId))
+        );
+        if (isOnFreshNewChat) {
             renderHistoryList();
-            renderMessagesToUI();
-        } else if (chats.length) {
-            const active = chats.find(c => String(c.id) === String(currentChatId)) || chats[0];
-            currentChatId = active.id;
-            if (!active._cloudLoaded || !active.messages || active.messages.length === 0) {
-            await loadCloudChat(active.id, { background: false });
-        } else {
+            return;
+        }
+
+        const activeLocal = unuploadedLocalChats.find(c => String(c.id) === String(currentChatId));
+        if (activeLocal) {
+            // Keep the active local/shared chat visible without wiping or scrolling
+            renderHistoryList();
+            return;
+        }
+
+        const active = chats.find(c => String(c.id) === String(currentChatId));
+        if (active) {
+            if (!active._cloudLoaded && !(typeof window.__arixIsChatProcessing === 'function' && window.__arixIsChatProcessing(active.id))) {
+                await loadCloudChat(active.id, { background: true });
+            } else {
                 renderHistoryList();
-                renderMessagesToUI();
             }
-        } else {
-            currentChatId = Date.now().toString();
-            messages = [];
-            createNewChat();
         }
     }
 
     window.loadCloudChat = loadCloudChat;
     async function loadCloudChat(chatId, { background = false } = {}) {
+        const requestedChatId = String(chatId || '');
+        if (!requestedChatId || !cloudEnabled()) return;
+        // Never overwrite an active chat while it is streaming/generating
+        if (typeof window.__arixIsChatProcessing === 'function' && window.__arixIsChatProcessing(requestedChatId)) return;
+
+        const chat = chats.find((c) => String(c.id) === requestedChatId);
+        if (!chat) return;
+
+        // Background loads must NEVER hijack currentChatId if the user switched away or is on a New Chat
+        if (background && (window.__arixIsFreshNewChat || String(currentChatId) !== requestedChatId)) return;
+
         const epoch = ++bridge.loadEpoch;
-        const chat = chats.find((c) => String(c.id) === String(chatId));
-        if (!chat || !cloudEnabled()) return;
-        currentChatId = chat.id;
-        currentChatExtId = chat.extId || null;
-        els.extSelector.value = currentChatExtId || '';
-        const cachedMessages = Array.isArray(chat.messages) ? chat.messages : [];
-        messages = cachedMessages;
-        if (cachedMessages.length > 0) {
-            renderMessagesToUI();
-        } else {
-            renderMessagesToUI();
-            if (!background) {
+        const isStillActive = () => epoch === bridge.loadEpoch && String(currentChatId) === requestedChatId && !window.__arixIsFreshNewChat;
+        const cachedMessages = Array.isArray(chat.messages) ? [...chat.messages] : [];
+        const initialFingerprint = typeof window.__arixComputeMessagesFingerprint === 'function'
+            ? window.__arixComputeMessagesFingerprint(cachedMessages)
+            : '';
+
+        if (!background) {
+            currentChatId = chat.id;
+            window.__arixIsFreshNewChat = false;
+            currentChatExtId = chat.extId || null;
+            if (els.extSelector) els.extSelector.value = currentChatExtId || '';
+            messages = [...cachedMessages];
+            if (cachedMessages.length > 0) {
+                renderMessagesToUI({ scrollToBottom: true });
+            } else {
+                renderMessagesToUI({ scrollToBottom: true });
                 els.container.innerHTML = '<div class="flex flex-col items-center justify-center py-20 text-gray-500 font-medium w-full animate-pulse"><i class="ph-bold ph-spinner animate-spin text-4xl mb-3 text-theme-500"></i> Loading secure workspace...</div>';
             }
+            renderHistoryList();
+            if (typeof syncGlobalProcessingState === 'function') syncGlobalProcessingState();
         }
+
+        let lastRenderedFingerprint = initialFingerprint;
         try {
             let before = null;
             const all = [];
             let pages = 0;
             do {
-                const payload = { action: 'chat', chatId: String(chatId), limit: 100 };
+                const payload = { action: 'chat', chatId: requestedChatId, limit: 100 };
                 if (before) payload.before = before;
                 const response = await apiJson('/api/storage', payload, 45_000);
+                if (!isStillActive()) return;
                 const page = response?.data || {};
                 if (page.chat) {
                     chat.title = page.chat.title || chat.title;
                     chat.extId = page.chat.extId || chat.extId || null;
                     chat.pinned = !!page.chat.pinned;
+                    chat.updatedAt = page.chat.updatedAt || chat.updatedAt;
                     chat.date = localTime(page.chat.updatedAt || chat.date);
                 }
                 if (Array.isArray(page.messages)) all.push(...page.messages);
                 before = page.nextBefore || null;
                 pages++;
-                // First non-empty page is immediately visible; never replace a valid
-                // cached conversation with an empty response while pagination continues.
-                if (pages === 1) {
-                    if (epoch !== bridge.loadEpoch) return;
+                // On initial foreground load of an empty cache, show page 1 immediately
+                if (pages === 1 && !background && cachedMessages.length === 0) {
+                    if (!isStillActive()) return;
                     const firstPageMessages = all.map(cloudMessageToLocal);
-                    if (firstPageMessages.length > 0 && firstPageMessages.length >= cachedMessages.length) {
-                        messages = firstPageMessages;
-                        chat.messages = messages;
+                    if (firstPageMessages.length > 0) {
+                        messages = [...firstPageMessages];
+                        chat.messages = [...firstPageMessages];
                         chat._cloudLoaded = true;
-                        renderMessagesToUI();
+                        lastRenderedFingerprint = typeof window.__arixComputeMessagesFingerprint === 'function'
+                            ? window.__arixComputeMessagesFingerprint(firstPageMessages)
+                            : '';
+                        renderMessagesToUI({ scrollToBottom: true });
                     }
                 }
                 if (pages > 200) break;
             } while (before);
-            if (epoch !== bridge.loadEpoch) return;
+
+            if (!isStillActive()) return;
+            if (typeof window.__arixIsChatProcessing === 'function' && window.__arixIsChatProcessing(requestedChatId)) return;
+
             const remoteMessages = all.map(cloudMessageToLocal);
+            let finalMessages = cachedMessages;
             if (remoteMessages.length > 0) {
                 if (cachedMessages.length > remoteMessages.length) {
-                    const remoteById = new Map(remoteMessages.map(m => [String(m.id), m]));
                     const mergedMessages = [];
                     const seenIds = new Set();
                     for (const rm of remoteMessages) {
@@ -14425,8 +14677,8 @@ window.downloadWorkspaceZip = async function() {
                             seenIds.add(String(lm.id));
                         }
                     }
-                    messages = mergedMessages;
-                    chat.messages = mergedMessages;
+                    finalMessages = mergedMessages;
+                    chat.messages = [...mergedMessages];
                     chat._cloudLoaded = true;
                     try { await syncCurrentChat(chat.id); } catch (_) {}
                 } else {
@@ -14441,15 +14693,13 @@ window.downloadWorkspaceZip = async function() {
                         }
                         return rm;
                     });
-                    messages = enrichedRemote;
-                    chat.messages = enrichedRemote;
+                    finalMessages = enrichedRemote;
+                    chat.messages = [...enrichedRemote];
                     chat._cloudLoaded = true;
                 }
             } else if (cachedMessages.length > 0) {
-                // Recovery path: the chat row exists but its message rows do not.
-                // Keep the local copy and attempt to restore those messages to storage.
-                messages = cachedMessages;
-                chat.messages = cachedMessages;
+                finalMessages = cachedMessages;
+                chat.messages = [...cachedMessages];
                 try {
                     const recoveryResult = await sendSync({
                         chats: [chatMeta(chat, String(chat.id))],
@@ -14469,22 +14719,31 @@ window.downloadWorkspaceZip = async function() {
                     console.warn('[ArixAI] Cached chat recovery sync failed:', recoveryError);
                 }
             } else {
-                messages = [];
+                finalMessages = [];
                 chat.messages = [];
                 chat._cloudLoaded = true;
             }
-            // Preserve message bodies in the local recovery cache rather than writing
-            // metadata-only rows that make a later refresh render an empty chat.
+
+            if (!isStillActive()) return;
+            messages = [...finalMessages];
             try { localStorage.setItem('arix_sessions', JSON.stringify(chats)); } catch {}
-            renderMessagesToUI();
+
+            const finalFingerprint = typeof window.__arixComputeMessagesFingerprint === 'function'
+                ? window.__arixComputeMessagesFingerprint(finalMessages)
+                : Math.random().toString();
+
+            // Only re-render the DOM if the message list actually changed (or we showed a spinner).
+            // Never wipe/scroll the UI when data is unchanged!
+            const hadSpinner = !background && cachedMessages.length === 0;
+            if (hadSpinner || finalFingerprint !== lastRenderedFingerprint) {
+                renderMessagesToUI({ preserveScroll: background || cachedMessages.length > 0, scrollToBottom: !background && cachedMessages.length === 0 });
+            }
             renderHistoryList();
         } catch (error) {
-            // A transient database/network failure must not blank a conversation
-            // that was already available from the local recovery cache.
-            if (epoch === bridge.loadEpoch && cachedMessages.length > 0) {
-                messages = cachedMessages;
-                chat.messages = cachedMessages;
-                try { renderMessagesToUI(); renderHistoryList(); } catch (_) {}
+            if (isStillActive() && !background && cachedMessages.length > 0) {
+                messages = [...cachedMessages];
+                chat.messages = [...cachedMessages];
+                try { renderMessagesToUI({ preserveScroll: true }); renderHistoryList(); } catch (_) {}
             }
             if (error?.status === 401) {
                 bridge.authenticated = false;
@@ -14808,7 +15067,7 @@ window.downloadWorkspaceZip = async function() {
         const original = window[name];
         if (typeof original !== 'function' || original.__arixWrapped) return;
         const wrapped = function(...args) {
-            const savedChatId = name === 'saveCurrentChat' ? String(currentChatId || '') : null;
+            const savedChatId = name === 'saveCurrentChat' ? String(args[0] || currentChatId || '') : null;
             const result = original.apply(this, args);
             Promise.resolve().then(() => {
                 if (name === 'saveCurrentChat') return after(savedChatId, result);
@@ -14869,15 +15128,28 @@ window.downloadWorkspaceZip = async function() {
             if (cloudEnabled()) {
                 const chat = chats.find((c) => String(c.id) === String(id));
                 if (chat && chat._cloudLoaded && Array.isArray(chat.messages) && chat.messages.length > 0) {
+                    bridge.loadEpoch += 1;
+                    if (typeof cancelEditMessage === 'function') cancelEditMessage();
                     currentChatId = chat.id;
-                    messages = chat.messages;
+                    window.__arixIsFreshNewChat = false;
+                    messages = [...chat.messages];
+                    window.MSG_SOURCES = window.MSG_SOURCES || {};
+                    messages.forEach(m => {
+                        if (m && m.sources && Array.isArray(m.sources)) {
+                            window.MSG_SOURCES[m.id] = m.sources;
+                        }
+                    });
                     currentChatExtId = chat.extId || null;
-                    els.extSelector.value = currentChatExtId || '';
-                    renderMessagesToUI();
+                    if (els.extSelector) els.extSelector.value = currentChatExtId || '';
+                    renderMessagesToUI({ scrollToBottom: true });
+                    renderHistoryList();
+                    if (els.sidebar && !els.sidebar.classList.contains('-translate-x-full') && window.innerWidth < 1024) toggleSidebar();
+                    closeCanvas();
                     renderPulseTodayWidget();
+                    if (typeof syncGlobalProcessingState === 'function') syncGlobalProcessingState();
                     return;
                 }
-                return loadCloudChat(id);
+                return loadCloudChat(id, { background: false });
             }
             return originalLoadChat.apply(this, arguments);
         };
@@ -15022,17 +15294,23 @@ window.downloadWorkspaceZip = async function() {
     if (localBroadcast) {
         localBroadcast.onmessage = (e) => {
             if (e.data === 'REMOTE_UPDATE' && cloudEnabled()) {
+                if (typeof window.__arixIsAnyChatProcessing === 'function' && window.__arixIsAnyChatProcessing()) return;
+                const activeBefore = String(currentChatId || '');
+                const wasFresh = !!window.__arixIsFreshNewChat;
                 loadCloudBootstrap({ migrateLocal: false }).then(() => {
-                    if (currentChatId) loadCloudChat(currentChatId, { background: true });
-                });
+                    if (!wasFresh && activeBefore && String(currentChatId) === activeBefore && chats.some(c => String(c.id) === activeBefore)) {
+                        loadCloudChat(activeBefore, { background: true });
+                    }
+                }).catch(() => {});
             }
         };
     }
 
-    // Broadcast local outbound syncs to sibling tabs instantly
+    // Broadcast local outbound syncs to sibling tabs instantly & advance local watermark
     const originalSendSync = sendSync;
     sendSync = async function(...args) {
         const result = await originalSendSync.apply(this, args);
+        bridge.lastRemoteTime = Math.max(bridge.lastRemoteTime, Date.now() + 2000);
         if (localBroadcast) localBroadcast.postMessage('REMOTE_UPDATE');
         registerActivityBurst();
         return result;
@@ -15053,13 +15331,14 @@ window.downloadWorkspaceZip = async function() {
         }, { passive: true });
     });
 
-    // 2. The 1-Row Sentinel Micro-Probe
+    // 2. The 1-Row Sentinel Micro-Probe (Clock-skew safe, zero forced UI refresh/scroll)
     async function probeAndSync() {
         if (!cloudEnabled() || isAutoPulling || bridge.busy || isProcessing) return;
+        if (typeof window.__arixIsAnyChatProcessing === 'function' && window.__arixIsAnyChatProcessing()) return;
         if (document.visibilityState !== 'visible') return;
 
         // Draft Interlock: Do not pull if the user has an unsubmitted prompt typed
-        const currentInput = document.getElementById('chat-input');
+        const currentInput = document.getElementById('chat-input') || document.getElementById('user-input');
         if (currentInput && currentInput.value.trim().length > 0) return;
 
         isAutoPulling = true;
@@ -15078,16 +15357,35 @@ window.downloadWorkspaceZip = async function() {
             const remoteTop = probe?.data?.chats?.[0];
             if (!remoteTop) return;
 
+            const remoteSig = `${String(remoteTop.id)}:${String(remoteTop.updatedAt || remoteTop.createdAt || '')}`;
             const remoteTime = localTime(remoteTop.updatedAt || remoteTop.createdAt);
-            const localTimeCurrent = Math.max(...(chats || []).map(c => localTime(c.updatedAt || c.date || 0)), 0);
 
-            // True remote update detected from Device A
-            if (remoteTime > localTimeCurrent) {
-                const activeId = currentChatId;
-                await loadCloudBootstrap({ migrateLocal: false });
-                if (activeId && chats.some(c => c.id === activeId)) {
-                    await loadCloudChat(activeId, { background: true });
-                }
+            // Seed baseline without triggering a refresh if we haven't recorded one yet
+            if (!bridge.lastRemoteSig) {
+                bridge.lastRemoteSig = remoteSig;
+                bridge.lastRemoteTime = Math.max(bridge.lastRemoteTime, remoteTime);
+                return;
+            }
+
+            // Ignore identical top-chat signature or minor client/server clock skew (< 2s)
+            if (remoteSig === bridge.lastRemoteSig) return;
+            if (remoteTime <= bridge.lastRemoteTime + 2000) {
+                bridge.lastRemoteSig = remoteSig;
+                return;
+            }
+
+            // True remote update detected from another device
+            bridge.lastRemoteSig = remoteSig;
+            bridge.lastRemoteTime = remoteTime;
+
+            const activeId = String(currentChatId || '');
+            const wasFresh = !!window.__arixIsFreshNewChat;
+            await loadCloudBootstrap({ migrateLocal: false });
+
+            // Only background-refresh the currently open chat if it is NOT a fresh New Chat
+            // AND the remote update actually touched this exact chat.
+            if (!wasFresh && activeId && String(currentChatId) === activeId && String(remoteTop.id) === activeId && chats.some(c => String(c.id) === activeId)) {
+                await loadCloudChat(activeId, { background: true });
             }
         } catch (_) {
             // Silently swallow transient network blips
@@ -15096,7 +15394,7 @@ window.downloadWorkspaceZip = async function() {
         }
     }
 
-    // 3. Adaptive Decay Engine
+    // 3. Adaptive Decay Engine (calm cadence, never disrupts reading/scrolling)
     function scheduleNextPulse() {
         clearTimeout(autoSyncTimer);
 
@@ -15109,14 +15407,11 @@ window.downloadWorkspaceZip = async function() {
         let nextDelayMs;
 
         if (idleSeconds < 60) {
-            // Active conversation burst: smooth 8-second sync
-            nextDelayMs = 8000;
+            nextDelayMs = 30000;
         } else if (idleSeconds < 180) {
-            // Slow reading: decay to 25 seconds
-            nextDelayMs = 25000;
-        } else if (idleSeconds < 600) {
-            // Passive idle: relax to 60 seconds
             nextDelayMs = 60000;
+        } else if (idleSeconds < 600) {
+            nextDelayMs = 120000;
         } else {
             // Deep idle (>10 minutes without touching): Sleep until interaction
             return;
@@ -15128,9 +15423,12 @@ window.downloadWorkspaceZip = async function() {
         }, nextDelayMs);
     }
 
-    // 4. Instant Glance-Wake Triggers
+    // 4. Instant Glance-Wake Triggers (with 30s cooldown so alt-tab/focus never spams refreshes)
     function handleGlanceWake() {
         registerActivityBurst();
+        const now = Date.now();
+        if (now - bridge.lastGlanceAt < 30000) return;
+        bridge.lastGlanceAt = now;
         probeAndSync();
     }
 
