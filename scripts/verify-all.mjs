@@ -844,6 +844,34 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   assert(abSrc.includes("permissions.execute = parseBoolean(permissions.execute, true)"), 'app-builder.js: defaults execute permission to true so runtime verification never fails with EXECUTE_PERMISSION_REQUIRED');
   assert(!appHtml11.includes('arx_dev_DjCj0O') && !appHtml11.includes('arix_live_mJwB3'), 'Security: Arix Dev & Arix Tools API keys are strictly server-side and NEVER exposed in app.html');
   assert(appHtml11.includes('downloadArixSingleFile') && appHtml11.includes('previewArixBuiltApp') && appHtml11.includes('arix_coder_bundle_'), 'app.html: supports instant ZIP download, per-file download, live Canvas preview, and reload persistence');
+
+  // 20. Multi-Writer Per-File Parallel Workers, Integrator Wiring Audit & Full Arix Tools/Dev Tool Usage
+  assert(abSrc.includes('expandTasksToFileWriters') && abSrc.includes('runSingleFileWriter') && abSrc.includes('buildIntegratorPrompt') && abSrc.includes('INTEGRATOR-AGENT'), 'Multi-Writer Architecture: app-builder.js assigns dedicated per-file writers and runs a cross-file Integrator pass');
+  assert(abSrc.includes('isGreenfieldBuild') && abSrc.includes('extractFallbackSingleFileCode'), 'Multi-Writer Failsafe: skips Fast Path on greenfield builds and recovers raw code blocks without dropping files');
+  assert(bridgeSrc.includes('file_system_manager') && bridgeSrc.includes('javascript_runtime') && bridgeSrc.includes('code_signing_integrity_checker') && bridgeSrc.includes('archive-integrity-validator'), 'Full Tool Suite: bridges invoke Arix Tools (file_system_manager, javascript_runtime, code_signing_integrity_checker) and Arix Dev (application-packaging-engine, archive-integrity-validator)');
+  const domMismatchAudit = bridgeMod.runDeepDeterministicAudit(new Map([
+    ['index.html', '<!DOCTYPE html><html><body><div id="todo-list"></div><script src="app.js"></script></body></html>'],
+    ['app.js', 'const el = document.getElementById("missing-id");']
+  ]));
+  assert(domMismatchAudit.findings.some(f => f.code === 'DOM_ID_MISMATCH'), 'Cross-File Wiring Audit: detects DOM ID mismatches between JS and HTML for Integrator');
+  assert(appHtml11.includes("case 'writer_started'") && appHtml11.includes("case 'integration_completed'") && appHtml11.includes("case 'arix_tools_step'"), 'app.html: renders live multi-writer, integrator, and Arix Tools activity steps');
+
+  // 21. Adaptive Minimum-Best-Quality Multi-Writer & Frontend-to-Backend api/ Wiring Audit
+  const apiWiredOk = bridgeMod.runDeepDeterministicAudit(new Map([
+    ['index.html', '<!DOCTYPE html><html><body><div id="list"></div><script src="src/client.js"></script></body></html>'],
+    ['src/client.js', 'fetch("/api/tasks").then(r => r.json());'],
+    ['api/tasks.js', 'export default function handler(req, res) { res.status(200).json({ tasks: [] }); }']
+  ]));
+  assert(apiWiredOk.ok && apiWiredOk.findings.length === 0, 'API Wiring Audit: passes when frontend fetch("/api/tasks") matches api/tasks.js');
+
+  const apiWiredBroken = bridgeMod.runDeepDeterministicAudit(new Map([
+    ['index.html', '<!DOCTYPE html><html><body><script src="src/client.js"></script></body></html>'],
+    ['src/client.js', 'fetch("/api/orders").then(r => r.json());'],
+    ['api/tasks.js', 'export default function handler(req, res) { res.status(200).json({ tasks: [] }); }']
+  ]));
+  assert(!apiWiredBroken.ok && apiWiredBroken.findings.some(f => f.code === 'MISSING_API_ROUTE'), 'API Wiring Audit: catches missing backend api/ route for Integrator');
+
+  assert(abSrc.includes('Principle of Minimum Best Quality') && abSrc.includes("return 'api';") && abSrc.includes('wantsSingleFile') && abSrc.includes('wantsPureBackend'), 'Adaptive Coder: dynamically adapts file layout (single-file, frontend, fullstack api/, pure backend, Python) to user demand');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

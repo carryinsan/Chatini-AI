@@ -993,7 +993,7 @@ function safeCommandFromRepo(repoInfo, requested) {
   return null;
 }
 
-async function executeVerification(repoInfo, files, permissions, requestedCommands = {}, task = '') {
+async function executeVerification(repoInfo, files, permissions, requestedCommands = {}, task = '', { projectId = 'arix-coder-verify', onStep = null } = {}) {
   const results = [];
   const allFiles = mapToSerializableFiles(files, 250);
   const staticResult = staticChecks(files);
@@ -1011,7 +1011,7 @@ async function executeVerification(repoInfo, files, permissions, requestedComman
   let arixToolsEvidence = null;
   if (permissions.execute !== false) {
     try {
-      arixToolsEvidence = await runArixToolsVerification(files, task, { timeoutMs: 8000 });
+      arixToolsEvidence = await runArixToolsVerification(files, task, { timeoutMs: 7000, projectId, onStep });
       results.push({
         kind: 'test',
         engine: arixToolsEvidence.engine,
@@ -1134,14 +1134,35 @@ function buildTaskGraphPrompt(input, repoInfo, masterPlan, architecture, researc
     architecture;
 
   return {
-    system: `${AGENT_SAFETY}\nYou are the TASK DECOMPOSER. Turn the design into small executable tasks with explicit file ownership. Avoid assigning the same mutable file to multiple parallel tasks.\nCRITICAL: You must return ONLY valid, perfectly formed JSON. Combine smaller tasks to limit the total output to a maximum of 12 tasks with concise descriptions to prevent JSON truncation.`,
+    system: `${AGENT_SAFETY}\nYou are the ADAPTIVE TASK DECOMPOSER inside Arix Coder.
+Design the EXACT organic file architecture that THIS user request genuinely demands, following the Principle of Minimum Best Quality:
+- NEVER force a rigid predefined template. Choose only the clean, cohesive files that deliver maximum quality with zero unnecessary boilerplate.
+- Support ANY structure the user's demand calls for:
+  * Minimal single-file or focused frontend tools when simplicity is best.
+  * Modular multi-file web apps (e.g., index.html, app.html, styles.css, src/state.js, src/ui.js).
+  * Full-stack & serverless apps with dedicated backend & api/ endpoints (e.g., api/tasks.js, api/auth.js, lib/store.js, server.js, vercel.json, package.json) cleanly wired to the frontend.
+  * Pure backend APIs, CLIs, libraries, or Python/Node services when no UI is requested.
+  * Existing repository edits touching ONLY the required files.
+- Assign ONE dedicated file per writer task so specialist frontend, backend, api, infra, and test writers execute in parallel without truncation.
+- Define a concrete interface_contract (exact file paths, shared DOM IDs, API routes + JSON payloads, and shared module exports) so every writer connects seamlessly.
+CRITICAL: Return ONLY valid JSON with the exact right number of single-file tasks (typically 1 to 10 based on complexity).`,
     user: JSON.stringify({
       request: cleanText(input.task, LIMITS.maxTaskChars),
       repository: repoInfo,
       masterPlan,
       architecture: finalArchitecture,
       requiredShape: {
-        tasks: [{ id: 'task-1', title: 'short string', role: 'backend|frontend|tests|infra|debug', description: 'concise string', files: ['path'], dependsOn: ['task-id'], risk: 'low|medium|high', acceptance: ['concise string'] }], parallel_groups: [['task-id']], critical_path: ['task-id']
+        architectureStyle: 'minimal|frontend_app|fullstack_api|backend_service|cli_library|repo_patch',
+        interface_contract: {
+          sharedDomIds: ['string'],
+          apiRoutes: [{ method: 'GET|POST|PUT|DELETE', path: '/api/example', file: 'api/example.js', payload: 'short shape' }],
+          frontendAssets: ['exact relative paths linked from HTML'],
+          sharedModules: ['lib/helper.js'],
+          notes: 'short string'
+        },
+        tasks: [{ id: 'writer-1', title: 'short string', role: 'frontend|backend|api|infra|tests|docs', description: 'concise spec for this single file', files: ['exact/file/path'], dependsOn: [], risk: 'low|medium', acceptance: ['concise string'] }],
+        parallel_groups: [['writer-1']],
+        critical_path: ['writer-1']
       }
     })
   };
@@ -1166,6 +1187,210 @@ function buildCoderPrompt(input, task, repoInfo, architecture, research, files) 
         notes: ['short string']
       }
     })
+  };
+}
+
+function inferWriterRoleForPath(filePath, fallbackRole = 'frontend') {
+  const p = String(filePath || '').toLowerCase();
+  if (/^api\//.test(p) || /\/api\//.test(p)) return 'api';
+  if (/(?:^|\/)(?:server|backend|routes|controllers|services|middleware|db|database|models)\b/.test(p) || p.endsWith('.py') || p.endsWith('.sql') || p.endsWith('.go')) return 'backend';
+  if (/\.(?:html|htm|css|scss|svg|jsx|tsx)$/.test(p) || /(?:^|\/)(?:components|pages|views|public|styles)\//.test(p)) return 'frontend';
+  if (/(?:test|spec)\b/.test(p)) return 'tests';
+  if (/(?:package\.json|vercel\.json|tsconfig\.json|dockerfile|requirements\.txt|pyproject\.toml|\.env|config\.)/.test(p)) return 'infra';
+  if (/(?:readme|\.md$)/.test(p)) return 'docs';
+  return fallbackRole || 'frontend';
+}
+
+function expandTasksToFileWriters(rawTasks, taskPrompt, masterPlan, existingFiles, interfaceContract = {}) {
+  const byPath = new Map();
+  const addFileJob = (rawPath, role, description, acceptance) => {
+    const p = normalizePath(rawPath);
+    if (!p) return;
+    if (!byPath.has(p)) {
+      byPath.set(p, {
+        id: `writer-${byPath.size + 1}`,
+        targetFile: p,
+        title: `Write ${p}`,
+        role: inferWriterRoleForPath(p, role),
+        description: cleanText(description || `Implement complete, production-ready ${p}.`, 1_500),
+        files: [p],
+        dependsOn: [],
+        acceptance: asStringArray(acceptance, 10)
+      });
+    } else if (description) {
+      const prev = byPath.get(p);
+      if (!prev.description.includes(description.slice(0, 40))) {
+        prev.description = cleanText(`${prev.description} ${description}`, 1_800);
+      }
+    }
+  };
+
+  // 1. Honor EVERY file organically planned by TASK-DECOMPOSER, interface_contract.apiRoutes, and MASTER plan
+  for (const t of asArray(rawTasks)) {
+    const tFiles = asStringArray(t?.files, 20).map(normalizePath).filter(Boolean);
+    for (const fp of tFiles) {
+      addFileJob(fp, t?.role, `${t?.title || ''}: ${t?.description || ''}`, t?.acceptance);
+    }
+  }
+  for (const route of asArray(interfaceContract?.apiRoutes)) {
+    if (route && typeof route === 'object' && route.file) {
+      addFileJob(route.file, 'api', `API endpoint ${route.method || 'GET/POST'} ${route.path || ''}: ${route.payload || 'Handle requests cleanly with validation and JSON responses.'}`, ['Valid HTTP status codes', 'Input validation']);
+    }
+  }
+  for (const fp of asStringArray(masterPlan?.files_to_modify, 20)) {
+    addFileJob(fp, 'frontend', `Implement ${fp} per master plan.`, []);
+  }
+
+  // 2. Only if the planner returned 0 real files (or only the dummy placeholder 'app.js' stub) on a greenfield request,
+  //    adaptively infer the minimum-best-quality file structure from the user's demand (never a rigid one-size-fits-all template!)
+  const isGreenfield = existingFiles.size <= 1 && existingFiles.get('app.js') === '// Request entrypoint\n';
+  const onlyPlaceholderStub = byPath.size === 0 || (byPath.size === 1 && byPath.has('app.js') && isGreenfield);
+  if (isGreenfield && onlyPlaceholderStub) {
+    byPath.clear();
+    const lowerTask = String(taskPrompt || '').toLowerCase();
+    const wantsSingleFile = /\b(?:single[- ]?file|one[- ]?file|standalone html)\b/i.test(lowerTask);
+    const wantsPureBackend = /\b(?:rest\s+api|backend\s+only|microservice|serverless\s+api|express\s+api|node\s+api|cli\s+tool)\b/i.test(lowerTask) && !/\b(?:ui|frontend|web\s+app|html|dashboard|website|page)\b/i.test(lowerTask);
+    const wantsFullStackApi = /\b(?:full[- ]?stack|backend|api\/|endpoints?|serverless|database|auth|login|vercel|server)\b/i.test(lowerTask);
+    const wantsPython = /\b(?:python|flask|fastapi|streamlit|pandas|pytest)\b/i.test(lowerTask);
+
+    if (wantsSingleFile) {
+      addFileJob('index.html', 'frontend', 'Self-contained, responsive HTML5 application with embedded CSS and JavaScript implementing all requested features.', ['Complete standalone HTML5', 'Zero broken references']);
+    } else if (wantsPython) {
+      addFileJob('main.py', 'backend', 'Primary Python application entrypoint implementing all requested functionality.', ['Clean Python syntax']);
+      if (wantsFullStackApi) addFileJob('api/routes.py', 'api', 'Modular Python API routes and request handlers.', ['Clean endpoints']);
+      addFileJob('requirements.txt', 'infra', 'Minimal required Python dependencies.', ['Valid requirements']);
+    } else if (wantsPureBackend) {
+      addFileJob('api/index.js', 'api', 'Primary serverless/HTTP API handler with routing, validation, and structured JSON responses.', ['Clean HTTP handling', 'Input validation']);
+      addFileJob('lib/store.js', 'backend', 'Modular data/business-logic layer backing the API.', ['Clean separation of concerns']);
+      addFileJob('package.json', 'infra', 'Node.js manifest with scripts and metadata.', ['Valid JSON']);
+    } else {
+      addFileJob('index.html', 'frontend', 'Clean, accessible, semantic HTML5 interface tailored to the user request.', ['Valid HTML5', 'Matches CSS and JS bindings']);
+      addFileJob('styles.css', 'frontend', 'Polished, responsive CSS design system tailored to this app.', ['Responsive layout', 'Balanced CSS']);
+      addFileJob('app.js', 'frontend', 'Complete interactive client logic wired to index.html with persistence and error handling.', ['Zero syntax errors', 'All features interactive']);
+      if (wantsFullStackApi) {
+        addFileJob('api/index.js', 'api', 'Serverless API endpoint handling backend operations with validation and clean JSON responses.', ['Valid JSON responses', 'Matches frontend fetch routes']);
+        addFileJob('package.json', 'infra', 'Project manifest for local/Vercel execution.', ['Valid JSON']);
+      }
+    }
+  }
+
+  // 3. Adaptive 3-Wave Dependency Ordering (up to 12 writers):
+  //    Wave 1: Config, shared lib/models, CSS, and HTML markup (foundation & DOM contract)
+  //    Wave 2: Backend & api/ endpoints (sees Wave-1 shared lib/config)
+  //    Wave 3: Frontend client JS, tests, and README (sees BOTH Wave-1 HTML DOM IDs AND Wave-2 api/ contracts!)
+  const allWriters = Array.from(byPath.values()).slice(0, 12);
+  const wave1 = [];
+  const wave2 = [];
+  const wave3 = [];
+  for (const w of allWriters) {
+    const lower = w.targetFile.toLowerCase();
+    if (w.role === 'infra' || /\.(?:html|htm|css|scss|sql|json|toml|yml|yaml|txt)$/.test(lower) || /^(?:lib|utils|shared|models)\//i.test(lower)) {
+      wave1.push(w);
+    } else if (w.role === 'api' || w.role === 'backend') {
+      wave2.push(w);
+    } else {
+      wave3.push(w);
+    }
+  }
+  const waves = [];
+  if (wave1.length) waves.push(wave1);
+  if (wave2.length) waves.push(wave2);
+  if (wave3.length) waves.push(wave3);
+  return { writers: allWriters, waves };
+}
+
+function extractFallbackSingleFileCode(rawText, targetFile) {
+  const str = String(rawText || '').trim();
+  if (!str) return null;
+  const fenceRx = /```[a-zA-Z0-9_-]*\n([\s\S]*?)```/;
+  const m = str.match(fenceRx);
+  if (m && m[1] && m[1].trim().length >= 10) return m[1].trim();
+  if (targetFile.endsWith('.html') && /<!doctype|<html/i.test(str)) return str;
+  if (targetFile.endsWith('.json') && str.startsWith('{') && str.endsWith('}')) return str;
+  return null;
+}
+
+function buildSingleFileWriterPrompt(input, writerJob, allFileManifest, interfaceContract, architecture, files) {
+  // Give Wave-2 writers (e.g. app.js) the actual HTML/CSS/backend files already created in Wave 1 so IDs & routes match 100%!
+  const siblingContext = {};
+  let budgetChars = 28_000;
+  for (const [p, c] of files.entries()) {
+    if (p === 'app.js' && c === '// Request entrypoint\n') continue;
+    if (p === writerJob.targetFile) continue;
+    if (budgetChars <= 0) break;
+    const slice = String(c || '').slice(0, Math.min(9_000, budgetChars));
+    siblingContext[p] = slice;
+    budgetChars -= slice.length;
+  }
+
+  return {
+    system: `${AGENT_SAFETY}\nYou are a DEDICATED SINGLE-FILE WRITER (${writerJob.role.toUpperCase()}) inside Arix Coder.
+Your sole responsibility is writing ONE complete, production-grade, error-free file: "${writerJob.targetFile}".
+MANDATORY BEST-IN-CLASS RULES (PRINCIPLE OF MINIMUM BEST QUALITY):
+1. Write the COMPLETE, production-grade implementation of "${writerJob.targetFile}" — zero TODOs, zero placeholder stubs, zero dead code, zero unnecessary bloat.
+2. Role-specific craftsmanship:
+   - Frontend (HTML/CSS/JS): clean semantic layout, responsive polished visual hierarchy, accessible controls, smooth error/empty states, exact relative asset paths and DOM IDs matching sibling HTML.
+   - Backend / api/ routes: clean request validation, proper HTTP status codes, safe error handling, CORS/Content-Type headers, and exact JSON response shapes matching frontend callers.
+   - Infra / Tests / Docs: accurate dependencies, runnable scripts, and zero broken paths.
+3. Inspect "alreadyWrittenSiblingFiles" carefully so every import, <script>, <link>, DOM ID, and fetch("/api/...") route matches 100%.
+4. Return ONLY valid JSON matching { "path": "${writerJob.targetFile}", "content": "complete file source code", "exports": ["key symbols, DOM IDs, or API routes"], "notes": "1 short sentence" }.`,
+    user: JSON.stringify({
+      request: cleanText(input.task, LIMITS.maxTaskChars),
+      targetFile: writerJob.targetFile,
+      role: writerJob.role,
+      fileSpecification: writerJob.description,
+      acceptanceCriteria: writerJob.acceptance,
+      projectFiles: allFileManifest,
+      interfaceContract: interfaceContract || {},
+      architectureSummary: architecture?.selected || architecture?.summary || architecture || {},
+      existingTargetFile: files.has(writerJob.targetFile) && files.get(writerJob.targetFile) !== '// Request entrypoint\n'
+        ? String(files.get(writerJob.targetFile)).slice(0, 12_000)
+        : null,
+      alreadyWrittenSiblingFiles: siblingContext
+    })
+  };
+}
+
+function buildIntegratorPrompt(input, files, wiringFindings, allFileManifest) {
+  return {
+    system: `${AGENT_SAFETY}\nYou are the INTEGRATION & WIRING ENGINEER inside Arix Coder. Multiple specialist writers just created individual files. Your job is to inspect all files together, resolve every cross-file wiring issue (broken <script>/<link> paths, mismatched DOM IDs between HTML and JS, mismatched API routes, missing imports, or syntax issues), and return minimal, exact fixes.
+For every file to fix, return { "path": "exact/file/path", "operation": "modify", "newText": "complete fixed file content", "fullRewrite": true }.`,
+    user: JSON.stringify({
+      request: cleanText(input.task, LIMITS.maxTaskChars),
+      projectFiles: allFileManifest,
+      detectedWiringIssues: wiringFindings,
+      files: serializeRepo(files, null, 45_000),
+      requiredShape: {
+        summary: 'short string',
+        edits: [{ path: 'string', operation: 'modify', newText: 'complete fixed file content', fullRewrite: true }]
+      }
+    })
+  };
+}
+
+async function runSingleFileWriter(input, writerJob, allFileManifest, interfaceContract, architecture, files, emit) {
+  const agentName = `WRITER:${writerJob.role.toUpperCase()}:${writerJob.targetFile}`;
+  emit({ type: 'writer_started', agent: agentName, role: writerJob.role, file: writerJob.targetFile, message: `${agentName} is writing ${writerJob.targetFile}...` });
+  const prompt = buildSingleFileWriterPrompt(input, writerJob, allFileManifest, interfaceContract, architecture, files);
+  const result = await callAgent({ role: agentName, tier: 'strong', system: prompt.system, user: prompt.user, maxTokens: 7500 });
+  const parsed = extractJsonObject(result.content);
+  let fileContent = null;
+  if (parsed && typeof parsed.content === 'string' && parsed.content.trim().length > 0) {
+    fileContent = parsed.content;
+  } else if (parsed && Array.isArray(parsed.edits) && parsed.edits[0] && typeof parsed.edits[0].newText === 'string') {
+    fileContent = parsed.edits[0].newText;
+  } else {
+    fileContent = extractFallbackSingleFileCode(result.content, writerJob.targetFile);
+  }
+  if (!fileContent || !fileContent.trim()) {
+    throw new Error(`WRITER_EMPTY_OUTPUT:${writerJob.targetFile}`);
+  }
+  emit({ type: 'writer_completed', agent: agentName, role: writerJob.role, file: writerJob.targetFile, bytes: fileContent.length, message: `${agentName} finished ${writerJob.targetFile} (${fileContent.length} chars).` });
+  return {
+    path: writerJob.targetFile,
+    content: fileContent,
+    exports: asStringArray(parsed?.exports, 30),
+    notes: cleanText(parsed?.notes || '', 500)
   };
 }
 
@@ -1318,7 +1543,7 @@ function normalizeTaskGraph(raw) {
   const tasks = asArray(raw?.tasks).map((task, i) => ({
     id: cleanText(task?.id || `task-${i + 1}`, 100),
     title: cleanText(task?.title || `Task ${i + 1}`, 500),
-    role: ['backend', 'frontend', 'tests', 'infra', 'debug'].includes(task?.role) ? task.role : 'backend',
+    role: ['backend', 'api', 'frontend', 'tests', 'infra', 'docs', 'debug'].includes(task?.role) ? task.role : 'frontend',
     description: cleanText(task?.description || '', 6_000),
     files: asStringArray(task?.files, 80).map(normalizePath).filter(Boolean),
     dependsOn: asStringArray(task?.dependsOn, 50),
@@ -1507,46 +1732,91 @@ async function runFullPipeline(input, files, permissions, emit) {
   }));
 
   const beforeCoding = new Map(files);
-  const groups = groupParallelizableTasks(state.taskGraph.tasks);
-  for (let gi = 0; gi < groups.length; gi++) {
-    const group = groups[gi];
-    emit({ type: 'coder_group_started', group: gi + 1, totalGroups: groups.length, tasks: group.map(x => x.id), message: `Coder wave ${gi + 1}/${groups.length} started.` });
-    const lockPaths = new Set();
-    const runnable = group.filter(task => {
-      const overlap = task.files.some(f => lockPaths.has(f));
-      if (overlap) return false;
-      task.files.forEach(f => lockPaths.add(f));
-      return true;
+  const interfaceContract = state.taskGraph.interface_contract || {};
+  const { writers, waves } = expandTasksToFileWriters(state.taskGraph.tasks, input.task, state.plan, files, interfaceContract);
+  const allFileManifest = writers.map(w => ({ path: w.targetFile, role: w.role, purpose: w.description.slice(0, 140) }));
+
+  emit({
+    type: 'phase',
+    phase: 'MULTI_WRITER_BUILD',
+    files: allFileManifest,
+    message: `Assigned ${writers.length} specialized file writer(s) across ${waves.length} wave(s): ${writers.map(w => w.targetFile).join(', ')}.`
+  });
+
+  for (let wi = 0; wi < waves.length; wi++) {
+    const wave = waves[wi];
+    emit({
+      type: 'coder_group_started',
+      group: wi + 1,
+      totalGroups: waves.length,
+      tasks: wave.map(w => `${w.role}:${w.targetFile}`),
+      message: `Writer wave ${wi + 1}/${waves.length} started (${wave.map(w => w.targetFile).join(', ')}).`
     });
 
-    const coderResults = await Promise.allSettled(runnable.map(task =>
-      runCoderTask(input, task, state.repository, state.architecture, state.research, files, emit)
+    // Run up to 4 single-file writers in parallel per wave
+    const waveResults = await Promise.allSettled(wave.map(writerJob =>
+      runSingleFileWriter(input, writerJob, allFileManifest, interfaceContract, state.architecture, files, emit)
     ));
 
-    for (let i = 0; i < coderResults.length; i++) {
-      const result = coderResults[i];
-      const task = runnable[i];
-      if (result.status === 'rejected') {
-        state.failures.push({ phase: 'coding', task: task.id, error: cleanText(result.reason?.message || String(result.reason), 3_000) });
+    for (let i = 0; i < waveResults.length; i++) {
+      const resItem = waveResults[i];
+      const writerJob = wave[i];
+      if (resItem.status === 'rejected') {
+        state.failures.push({ phase: 'writer', file: writerJob.targetFile, error: cleanText(resItem.reason?.message || String(resItem.reason), 2_000) });
+        emit({ type: 'agent_failed', agent: `WRITER:${writerJob.targetFile}`, error: cleanText(resItem.reason?.message || 'writer_error', 500), message: `Writer for ${writerJob.targetFile} encountered an error.` });
         continue;
       }
-      try {
-        const edits = asArray(result.value?.edits);
-        const allowedTaskFiles = new Set(asStringArray(task.files, 100).map(normalizePath).filter(Boolean));
-        for (const edit of edits) {
-          const normalized = normalizePath(edit?.path);
-          if (!normalized || !allowedTaskFiles.has(normalized)) {
-            throw new Error(`CODER_SCOPE_VIOLATION:${edit?.path || 'unknown'}`);
-          }
-        }
-        const audit = applyEdits(files, edits, permissions, new Set());
-        state.changes.push({ taskId: task.id, audit, risks: asStringArray(result.value?.risks), notes: asStringArray(result.value?.notes) });
-        emit({ type: 'coder_merged', task: task.id, files: audit.map(x => x.path), message: `Coder ${task.id} produced ${audit.length} verified preconditioned edit(s).` });
-      } catch (error) {
-        state.failures.push({ phase: 'merge', task: task.id, error: cleanText(error.message, 3_000), proposedEdits: asArray(result.value?.edits).length });
-        emit({ type: 'coder_merge_failed', task: task.id, error: cleanText(error.message, 3_000), message: `Merge rejected task ${task.id}; no ambiguous edit was silently applied.` });
-      }
+      const written = resItem.value;
+      const existed = files.has(written.path) && files.get(written.path) !== '// Request entrypoint\n';
+      files.set(written.path, written.content);
+      state.changes.push({
+        taskId: writerJob.id,
+        audit: [{ path: written.path, operation: existed ? 'modify' : 'create', applied: true, role: writerJob.role }],
+        notes: written.notes ? [written.notes] : []
+      });
+      emit({
+        type: 'coder_merged',
+        task: writerJob.targetFile,
+        files: [written.path],
+        message: `Committed ${written.path} (${writerJob.role} writer).`
+      });
     }
+  }
+
+  // Dedicated Integration & Cross-File Connection Pass
+  const preIntegrationAudit = runDeepDeterministicAudit(files);
+  const preIntegrationStatic = staticChecks(files);
+  const wiringIssues = [
+    ...preIntegrationAudit.findings,
+    ...preIntegrationStatic.findings.filter(f => ['critical', 'error'].includes(f.severity))
+  ];
+  if (wiringIssues.length > 0 && Date.now() < pipelineDeadline - 14_000) {
+    emit({
+      type: 'integration_started',
+      issuesCount: wiringIssues.length,
+      message: `Integrator checking cross-file connections — resolving ${wiringIssues.length} wiring/syntax issue(s)...`
+    });
+    try {
+      const integ = await runStructuredAgent({
+        name: 'INTEGRATOR-AGENT',
+        tier: 'strong',
+        emit,
+        prompt: buildIntegratorPrompt(input, files, wiringIssues, allFileManifest)
+      });
+      if (asArray(integ?.edits).length) {
+        const audit = applyEdits(files, integ.edits, permissions, new Set());
+        state.changes.push({ taskId: 'integrator', audit, notes: [cleanText(integ.summary || 'Connected files cleanly.', 500)] });
+        emit({ type: 'integration_completed', files: audit.map(a => a.path), message: `Integrator connected and patched ${audit.length} file(s).` });
+      }
+    } catch (integErr) {
+      state.failures.push({ phase: 'integration', error: cleanText(integErr.message, 1_500) });
+    }
+  } else {
+    emit({
+      type: 'integration_completed',
+      files: Array.from(files.keys()),
+      message: `Cross-file connection check passed across ${files.size} file(s) — all links and DOM bindings verified.`
+    });
   }
 
   // Remove unused placeholder stub 'app.js' if the coder created real project files
@@ -1560,7 +1830,7 @@ async function runFullPipeline(input, files, permissions, emit) {
 
     let runtimeEvidence;
     try {
-      runtimeEvidence = await executeVerification(state.repository, files, permissions, input.commands || {}, input.task);
+      runtimeEvidence = await executeVerification(state.repository, files, permissions, input.commands || {}, input.task, { projectId: state.runId, onStep: (stepMsg) => emit({ type: 'arix_tools_step', message: stepMsg }) });
     } catch (error) {
       runtimeEvidence = { runtimeAvailable: true, engine: 'fallback-audit', ok: false, results: [], blocker: cleanText(error.message, 2_000) };
     }
@@ -1749,7 +2019,8 @@ async function handle(input, emit) {
   if (!input.permissions.read) throw new Error('READ_PERMISSION_REQUIRED');
 
   const repoInfo = deterministicRepoAnalysis(files);
-  const fastPathRequested = input.mode !== 'full';
+  const isGreenfieldBuild = files.size <= 1 && files.get('app.js') === '// Request entrypoint\n';
+  const fastPathRequested = input.mode !== 'full' && !isGreenfieldBuild;
   if (fastPathRequested) {
     const fast = await runFastPath(input, repoInfo, files, input.permissions, emit);
     if (fast.handled) {

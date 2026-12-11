@@ -958,18 +958,8 @@ function normalizeSlideV5(raw, index, total, prevLayout, prevPrevLayout, topic) 
     }
   }
   if (layout === 'plotted_quadrant' && !plottedQuadrant) {
-    plottedQuadrant = {
-      xAxisLabel: 'Execution Velocity →',
-      yAxisLabel: 'Economic Impact →',
-      quadrantLabels: ['High Potential', 'Leaders', 'Foundational', 'Scalers'],
-      points: [
-        { label: 'Leader A', x: 82, y: 84, highlight: true },
-        { label: 'Challenger B', x: 66, y: 68, highlight: false },
-        { label: 'Incumbent C', x: 74, y: 42, highlight: false },
-        { label: 'Niche D', x: 34, y: 72, highlight: false },
-        { label: 'Baseline E', x: 28, y: 30, highlight: false }
-      ]
-    };
+    // Never inject generic dummy "Leader A" placeholders; downgrade cleanly to bullets
+    layout = 'bullet_points';
   }
 
   let waterfall = null;
@@ -985,17 +975,41 @@ function normalizeSlideV5(raw, index, total, prevLayout, prevPrevLayout, topic) 
     };
   }
   if (layout === 'waterfall_bridge' && !waterfall) {
-    waterfall = {
-      unit: 'M',
-      source: 'Illustrative Model',
-      steps: [
-        { label: 'Baseline', value: 100, isTotal: true },
-        { label: 'Volume Gain', value: 38, isTotal: false },
-        { label: 'Pricing Mix', value: 22, isTotal: false },
-        { label: 'Cost Drag', value: -18, isTotal: false },
-        { label: 'Net Outcome', value: 142, isTotal: true }
-      ]
-    };
+    // Never inject generic dummy "Volume Gain" placeholders; downgrade cleanly to bullets
+    layout = 'bullet_points';
+  }
+
+  // Zero-Blank-Slide Guarantee: ensure every non-cover/divider/quote slide has substantive body content
+  const isHeroOrDivider = ['title_slide', 'section_divider', 'full_image_quote'].includes(layout);
+  const hasStructuredVisual = Boolean(
+    (layout === 'kpi_spotlight' && metrics.length) ||
+    (layout === 'bento_grid' && columns.length) ||
+    ((layout === 'timeline_roadmap' || layout === 'process_chevron_flow') && timeline.length) ||
+    (layout === 'comparison_matrix' && table && Array.isArray(table.rows) && table.rows.length) ||
+    (layout === 'data_chart' && chart && Array.isArray(chart.labels) && chart.labels.length) ||
+    (layout === 'stat_hero_split' && heroStat && heroStat.value) ||
+    (layout === 'pros_cons_duel' && prosCons && ((prosCons.leftItems || []).length || (prosCons.rightItems || []).length)) ||
+    (layout === 'case_study_spotlight' && caseStudy && (caseStudy.challenge || caseStudy.strategy || caseStudy.result)) ||
+    (layout === 'swot_quadrant' && quadrants.length) ||
+    (layout === 'funnel_pyramid' && funnel.length) ||
+    (layout === 'architectural_layers' && layers.length) ||
+    (layout === 'flywheel_hub' && flywheel && Array.isArray(flywheel.nodes) && flywheel.nodes.length) ||
+    (layout === 'plotted_quadrant' && plottedQuadrant && Array.isArray(plottedQuadrant.points) && plottedQuadrant.points.length) ||
+    (layout === 'waterfall_bridge' && waterfall && Array.isArray(waterfall.steps) && waterfall.steps.length) ||
+    (layout === 'photo_collage_trio' && photoCaptions.length)
+  );
+  if (!isHeroOrDivider && !hasStructuredVisual && bullets.length === 0) {
+    const intentHint = cleanString(raw?.intent || subtitle || '', 120);
+    const topicClean = cleanString(topic || title || 'this domain', 60);
+    const synthesized = [
+      intentHint || `Core structural drivers shaping ${title} within ${topicClean}.`,
+      `Capital allocation, operating leverage, and execution discipline required to sustain measurable advantage.`,
+      `Key risk controls and governance checkpoints needed to protect long-term compounding outcomes.`
+    ].map(s => strictCharLimit(s, 130)).filter(Boolean);
+    bullets.push(...synthesized);
+    if (!['split_image_text', 'split_text_image', 'closing_cta'].includes(layout)) {
+      layout = 'bullet_points';
+    }
   }
 
   const normalizedSlide = {
@@ -1542,8 +1556,7 @@ STRICT RULES:
 
         sendLog(`Writing your ${requestedCount} slides...`);
 
-        const batchPromises = batches.map(async (batch, bIdx) => {
-          const batchPrompt = `You are authoring slides ${batch[0].slideNumber}–${batch[batch.length - 1].slideNumber} of a bespoke ${requestedCount}-slide 16:9 presentation titled "${deckTitle}".
+        const buildBatchPrompt = (batch) => `You are authoring slides ${batch[0].slideNumber}–${batch[batch.length - 1].slideNumber} of a bespoke ${requestedCount}-slide 16:9 presentation titled "${deckTitle}".
 TOPIC: "${topic}"
 ${context ? `SOURCE CONTEXT:\n${context.slice(0, 5500)}\n` : ''}
 SLIDES TO AUTHOR:
@@ -1568,25 +1581,86 @@ Include the EXACT structured visual fields for each layout:
 - funnel_pyramid: "funnel": [{ "stage", "metric", "detail" }] (4 tiers from broad top to focused peak).
 - architectural_layers: "layers": [{ "tier", "title", "components": [3-4 chips], "detail" }] (3-4 stacked layers).
 - flywheel_hub: "flywheel": { "core": "Central Engine", "nodes": [{ "label", "detail" }] (4-5 orbiting steps) }.
-- plotted_quadrant: "plottedQuadrant": { "xAxisLabel", "yAxisLabel", "quadrantLabels": [4 labels], "points": [{ "label", "x": 10-90, "y": 10-90, "highlight": true|false }] (4-7 plotted entities) }.
-- waterfall_bridge: "waterfall": { "unit": "M|%|B", "source": "Source or Illustrative Model", "steps": [{ "label", "value": number, "isTotal": true|false }] (4-6 steps) }.
+- plotted_quadrant: "plottedQuadrant": { "xAxisLabel", "yAxisLabel", "quadrantLabels": [4 labels], "points": [{ "label", "x": 10-90, "y": 10-90, "highlight": true|false }] (4-7 real named entities) }.
+- waterfall_bridge: "waterfall": { "unit": "M|%|B", "source": "Source or Illustrative Model", "steps": [{ "label", "value": number, "isTotal": true|false }] (4-6 concrete steps) }.
 - For data_chart: also include "source" (exact source or "Illustrative Model") and "insightCallout" (1-line explanation of the leading bar/trend). Replace any generic filler buzzwords with concrete companies, mechanisms, or specific operational metrics.
 - full_image_quote: "quote" and "quoteAuthor".
 Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather than raw ASCII hacks.`;
 
-          try {
-            const res = await callLLMJson(batchPrompt, null, `Batch-${bIdx + 1}`, {
-              keyOffset: bIdx,
-              preferGroq: bIdx % 2 === 1 && getGroqKeys().length > 0 && getGeminiKeys().length <= 2
-            });
-            return Array.isArray(res?.slides) ? res.slides : [];
-          } catch {
-            return [];
+        const authorBatchWithRetry = async (batch, bIdx, labelPrefix = 'Batch') => {
+          const prompt = buildBatchPrompt(batch);
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const res = await callLLMJson(prompt, null, `${labelPrefix}-${bIdx + 1}-A${attempt + 1}`, {
+                keyOffset: bIdx + attempt * 2,
+                preferGroq: ((bIdx + attempt) % 2 === 1) && getGroqKeys().length > 0 && (attempt > 0 || getGeminiKeys().length <= 2)
+              });
+              if (Array.isArray(res?.slides) && res.slides.length > 0) {
+                return res.slides;
+              }
+            } catch {}
+            if (attempt < 2) await new Promise(r => setTimeout(r, 350 * (attempt + 1)));
+          }
+          return [];
+        };
+
+        // Concurrency-limited batch execution (max 2 concurrent) to prevent rate-limit drops on 20-30+ slide decks
+        const batchResults = new Array(batches.length).fill(null).map(() => []);
+        const MAX_CONCURRENCY = 2;
+        let nextBatchIdx = 0;
+        const workers = Array.from({ length: Math.min(MAX_CONCURRENCY, batches.length) }, async () => {
+          while (nextBatchIdx < batches.length) {
+            const idx = nextBatchIdx++;
+            batchResults[idx] = await authorBatchWithRetry(batches[idx], idx, 'Batch');
           }
         });
-
-        const batchResults = await Promise.all(batchPromises);
+        await Promise.all(workers);
         const flatRaw = batchResults.flat();
+
+        // Targeted Missing-Slide Recovery Pass: detect any slide that dropped or lacks required content
+        const isSlidePopulated = (rawS, outlineS) => {
+          if (!rawS) return false;
+          const lay = rawS.layout || outlineS?.layout || 'bullet_points';
+          if (['title_slide', 'section_divider'].includes(lay)) return Boolean(rawS.title);
+          if (lay === 'full_image_quote') return Boolean(rawS.quote || rawS.title);
+          if (lay === 'data_chart') return Boolean(rawS.chart && Array.isArray(rawS.chart.labels) && rawS.chart.labels.length >= 2);
+          if (lay === 'comparison_matrix') return Boolean(rawS.table && Array.isArray(rawS.table.rows) && rawS.table.rows.length >= 2);
+          if (lay === 'kpi_spotlight') return Boolean(Array.isArray(rawS.metrics) && rawS.metrics.length >= 2);
+          if (lay === 'bento_grid') return Boolean(Array.isArray(rawS.columns) && rawS.columns.length >= 2);
+          if (lay === 'timeline_roadmap' || lay === 'process_chevron_flow') return Boolean(Array.isArray(rawS.timeline) && rawS.timeline.length >= 2);
+          if (lay === 'case_study_spotlight') return Boolean(rawS.caseStudy && (rawS.caseStudy.challenge || rawS.caseStudy.strategy));
+          if (lay === 'pros_cons_duel') return Boolean(rawS.prosCons && Array.isArray(rawS.prosCons.leftItems) && rawS.prosCons.leftItems.length);
+          if (lay === 'plotted_quadrant') return Boolean(rawS.plottedQuadrant && Array.isArray(rawS.plottedQuadrant.points) && rawS.plottedQuadrant.points.length >= 2);
+          if (lay === 'waterfall_bridge') return Boolean(rawS.waterfall && Array.isArray(rawS.waterfall.steps) && rawS.waterfall.steps.length >= 3);
+          if (lay === 'flywheel_hub') return Boolean(rawS.flywheel && Array.isArray(rawS.flywheel.nodes) && rawS.flywheel.nodes.length >= 3);
+          if (lay === 'funnel_pyramid') return Boolean(Array.isArray(rawS.funnel) && rawS.funnel.length >= 2);
+          if (lay === 'architectural_layers') return Boolean(Array.isArray(rawS.layers) && rawS.layers.length >= 2);
+          if (lay === 'swot_quadrant') return Boolean(Array.isArray(rawS.quadrants) && rawS.quadrants.length >= 2);
+          if (lay === 'stat_hero_split') return Boolean(rawS.heroStat && rawS.heroStat.value);
+          return Array.isArray(rawS.bullets) && rawS.bullets.length >= 2;
+        };
+
+        const missingOutline = [];
+        for (let i = 0; i < requestedCount; i++) {
+          const expectedNum = i + 1;
+          const found = flatRaw.find(s => Number(s?.slideNumber) === expectedNum);
+          if (!isSlidePopulated(found, outline[i]) && outline[i]) {
+            missingOutline.push(outline[i]);
+          }
+        }
+        if (missingOutline.length > 0) {
+          sendLog(`Completing ${missingOutline.length} remaining slide${missingOutline.length > 1 ? 's' : ''}...`);
+          for (let m = 0; m < missingOutline.length; m += 4) {
+            const chunk = missingOutline.slice(m, m + 4);
+            const recovered = await authorBatchWithRetry(chunk, m + 10, 'Recovery');
+            for (const rs of recovered) {
+              if (!rs || !rs.slideNumber) continue;
+              const existingIdx = flatRaw.findIndex(x => Number(x?.slideNumber) === Number(rs.slideNumber));
+              if (existingIdx >= 0) flatRaw[existingIdx] = rs;
+              else flatRaw.push(rs);
+            }
+          }
+        }
 
         // Merge, normalize & auto-repair with 2-step anti-monotony rhythm control
         let slides = [];

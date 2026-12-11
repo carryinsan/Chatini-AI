@@ -7709,6 +7709,11 @@ async function handleSend() {
                                 case 'agent_completed': addLog(`[${data.agent}] logic computed.`, 'success'); break;
                                 case 'agent_failed': addLog(`[${data.agent}] failed: ${data.error}`, 'error'); break;
                                 case 'coder_group_started': updatePhases('Building'); addLog(msg, 'action'); break;
+                                case 'writer_started': updatePhases('Building'); addLog(msg, 'action'); break;
+                                case 'writer_completed': addLog(msg, 'success'); break;
+                                case 'integration_started': updatePhases('Verifying'); addLog(msg, 'action'); break;
+                                case 'integration_completed': addLog(msg, 'success'); break;
+                                case 'arix_tools_step': updatePhases('Testing & Safety'); addLog(msg, 'success'); break;
                                 case 'coder_merged': addLog(`Task ${data.task} merged successfully.`, 'success'); break;
                                 case 'test_report': updatePhases('Testing & Safety'); addLog(`Test suite verdict: ${data.recommendation}`, data.recommendation === 'pass' ? 'success' : 'warn'); break;
                                 case 'security_report': updatePhases('Testing & Safety'); addLog(`Security audit: ${data.blocked ? 'Vulnerabilities detected' : 'Clear'}`, data.blocked ? 'error' : 'success'); break;

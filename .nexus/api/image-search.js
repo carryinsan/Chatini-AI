@@ -223,6 +223,13 @@ function scoreCandidate(item, orientation = 'landscape', query = '') {
     score -= 28;
   }
 
+  // Penalize software UI screenshots (e.g., Blender 3D viewport, desktop GUI, browser windows) unless explicitly requested
+  const urlLower = String(item.url || '').toLowerCase();
+  const combinedMeta = `${titleLower} ${urlLower}`;
+  if (/\b(screenshot|blender|gui|user[ _-]?interface|desktop|toolbar|menu[ _-]?bar|viewport|window[ _-]?capture|webpage|ide[ _-]?screen|ubuntu|gnome|kde|macos[ _-]?window)\b/i.test(combinedMeta) && !/\b(screenshot|ui|interface|software|app|dashboard|screen|blender|desktop)\b/i.test(query)) {
+    score -= 48;
+  }
+
   item.relevanceHits = hits;
   return Math.round(score);
 }
