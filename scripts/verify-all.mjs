@@ -890,6 +890,80 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   assert(abSrc.includes('changedArchive') && abSrc.includes('preferredArchive'), 'Dual ZIP Delivery: app-builder.js packages both Full Project ZIP and Changed-Files-Only ZIP with user preference detection');
   assert(appHtml11.includes('__ARIX_CODER_ENVELOPE_RE') && appHtml11.includes('renderSavedCoderWorkspace') && appHtml11.includes('getLatestCoderProjectInChat') && appHtml11.includes('downloadArixChangedProject'), 'Zero-SQL Coder Persistence & Same-Chat Follow-Up: app.html hydrates saved Coder workspaces, retrieves prior chat project files, and supports Changed-Files-Only ZIP');
   assert(appHtml11.includes('sanitizeArtifactAttr') && appHtml11.includes('extra.pptPayload') && appHtml11.includes('extra.coderBundle'), 'Zero-SQL PPT & Coder Cloud Sync: app.html preserves pptPayload and coderBundle in localStorage and Supabase extra JSONB without SQL changes');
+
+  // 24. V14 Frontier Coder Upgrade: Multi-Tier/Cross-Family Routing, 3-Gear Router, Symbol Map, Unified Diff, ReAct Inspector, Stateful Checkpoints, Arix Shield Secret Scan & Split-Screen IDE
+  const engineMod = await import('../lib/arix-coder-engine.js');
+  assert(!abSrc.includes('gsk_1bkEcW') && !abSrc.includes('gsk_jiW39q'), 'Credential Hardening: zero hardcoded Groq API keys remain in .nexus/api/app-builder.js');
+  assert(
+    engineMod.CODER_MODEL_TIERS.fast.groq !== engineMod.CODER_MODEL_TIERS.strong.groq &&
+    engineMod.CODER_MODEL_TIERS.reasoning.groq.includes('deepseek') &&
+    engineMod.CODER_MODEL_TIERS.strong.mistral === 'mistral-large-latest',
+    'Multi-Tier Model Routing: distinct fast, code, strong, and reasoning models configured across Groq, Gemini, and Mistral'
+  );
+  const archA = engineMod.pickModelForRole('ARCHITECT-A');
+  const archB = engineMod.pickModelForRole('ARCHITECT-B');
+  assert(archA.preferred !== archB.preferred, 'Cross-Family Disagreement: ARCHITECT-A and ARCHITECT-B route to distinct model families');
+
+  const learnedPick = engineMod.pickModelForRole('FILE-WRITER', {
+    taskCategory: 'react_dashboard',
+    outcomeStats: { react_dashboard: { mistral: { accepted: 6, rolledBack: 0 }, gemini: { accepted: 1, rolledBack: 3 } } }
+  });
+  assert(learnedPick.preferred === 'mistral', '5-Signal Outcome Learning: dynamically promotes highest-performing provider for task category');
+
+  const g1 = engineMod.classifyComplexityGear({ task: 'make card darker', files: [{ path: 'index.html', content: '<div>hi</div>' }], visualEdit: { selector: '#card-1' } });
+  const g2 = engineMod.classifyComplexityGear({ task: 'add a search filter modal', files: [{ path: 'index.html', content: '<div>hi</div>' }], isFollowUp: true });
+  const g3 = engineMod.classifyComplexityGear({ task: 'build a complete enterprise ERP SaaS platform from scratch', files: [], isGreenfield: true });
+  assert(g1.gear === 'instant_patch' && g2.gear === 'focused_feature' && g3.gear === 'full_team', '3-Gear Complexity Router: accurately classifies Instant Patch, Focused Feature, and Full Engineering Team');
+
+  const symMap = engineMod.buildSymbolRepositoryMap(new Map([
+    ['src/Card.jsx', 'import React from "react"; export function MetricCard({ title, value }) { return <div>{title}</div>; }'],
+    ['api/metrics.js', 'export default function handler(req, res) {}'],
+    ['schema.sql', 'CREATE TABLE metrics (id INT PRIMARY KEY);'],
+    ['index.html', '<html><body><div id="root"></div></body></html>']
+  ]));
+  assert(
+    symMap.files['src/Card.jsx'].exports.includes('MetricCard') &&
+    symMap.files['src/Card.jsx'].componentProps.some(p => p.includes('title')) &&
+    symMap.apiEndpoints.some(e => e.endpoint.includes('/api/metrics')) &&
+    symMap.dbSchemas.some(s => s.table === 'metrics') &&
+    symMap.domIds.includes('root'),
+    'Symbol-Indexed Repository Map: extracts exports, component props, API endpoints, DB schemas, and DOM IDs'
+  );
+
+  const diffApplied = engineMod.applyUnifiedDiff('line1\nconst x = 1;\nline3\n', '@@ -1,3 +1,3 @@\n line1\n-const x = 1;\n+const x = 42;\n line3\n');
+  assert(diffApplied.ok && diffApplied.content.includes('const x = 42;') && diffApplied.hunksApplied === 1, 'Precision Unified Diff Patcher: applies line-anchored unified diff hunks cleanly');
+
+  const toolRead = engineMod.executeRepoToolCall({ tool: 'search_symbols', query: 'MetricCard' }, new Map([['src/Card.jsx', 'export function MetricCard() {}']]));
+  assert(toolRead.ok && toolRead.matches.length === 1, 'ReAct Repository Inspector: searches symbols across repository on demand');
+
+  await engineMod.saveCoderJobCheckpoint('test_job_v14', { phase: 'VERIFY_AND_PACKAGE', step: 2 });
+  const loadedCp = await engineMod.loadCoderJobCheckpoint('test_job_v14');
+  await engineMod.deleteCoderJobCheckpoint('test_job_v14');
+  assert(loadedCp && loadedCp.phase === 'VERIFY_AND_PACKAGE', 'Stateful Checkpoint Store: saves, loads, and cleans up multi-request build checkpoints');
+
+  const leakMap = new Map([['config.js', 'const k = "gsk_1234567890abcdefghijklmnop";']]);
+  const scanRes = engineMod.scanGeneratedFilesForSecrets(leakMap);
+  assert(!scanRes.ok && scanRes.redactedCount === 1 && !leakMap.get('config.js').includes('gsk_123456'), 'Arix Shield Secret Scanner: detects and redacts leaked credentials before packaging');
+
+  const ideUiSrc = fs.readFileSync('lib/arix-coder-workspace-ui.js', 'utf8');
+  assert(
+    ideUiSrc.includes('openIDE') &&
+    ideUiSrc.includes('buildInstrumentedPreviewHtml') &&
+    ideUiSrc.includes('renderPlanApprovalCard') &&
+    ideUiSrc.includes('saveCoderCheckpoint') &&
+    ideUiSrc.includes('getActiveProjectMemory') &&
+    ideUiSrc.includes('recordCoderOutcome'),
+    'Split-Screen IDE & V7 Bridge: lib/arix-coder-workspace-ui.js provides IDE, live telemetry, visual inspect, plan approval, checkpoints, and V7 memory/outcome learning'
+  );
+  assert(
+    appHtml11.includes('lib/arix-coder-workspace-ui.js') &&
+    appHtml11.includes('__ARIX_PPT_ENVELOPE_RE') &&
+    appHtml11.includes('checkpoint_handoff') &&
+    appHtml11.includes('runArixCoderVisualEdit') &&
+    appHtml11.includes('runArixCoderRuntimeHeal'),
+    'app.html Integration: wires Split-Screen IDE, Visual Click-to-Edit, Runtime Auto-Heal, Checkpoint Resume, and Zero-SQL PPT/Coder Envelopes'
+  );
+  assert((vercelCfg.rewrites || []).some(r => r.source === '/lib/arix-coder-engine.js' && r.destination === '/api/_blocked'), 'Security: vercel.json blocks public HTTP download of /lib/arix-coder-engine.js');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

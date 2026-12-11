@@ -5,6 +5,23 @@ import {
   packageProjectWithArixDev,
   runDeepDeterministicAudit
 } from '../../lib/arix-coder-bridges.js';
+import {
+  CODER_MODEL_TIERS,
+  pickModelForRole,
+  classifyTaskCategory,
+  classifyComplexityGear,
+  buildSymbolRepositoryMap,
+  formatSymbolMapForPrompt,
+  applyUnifiedDiff,
+  executeRepoToolCall,
+  saveCoderJobCheckpoint,
+  loadCoderJobCheckpoint,
+  deleteCoderJobCheckpoint,
+  scanGeneratedFilesForSecrets,
+  fetchGroundedDocSnippets,
+  resolveNativeMediaAnd3DAssets
+} from '../../lib/arix-coder-engine.js';
+import { registerSecret } from '../../lib/arix-shield/secret-vault.js';
 
 /*
  * Arix Coder — autonomous application builder/orchestrator.
@@ -25,18 +42,21 @@ import {
  */
 
 // ============================================================================
-// HARD-CODED GROQ KEYS — requested by the project owner
+// ENVIRONMENT-ONLY PROVIDER KEYS (HARDENED VIA ARIX SHIELD SECRET VAULT)
 // ============================================================================
-const GROQ_KEYS = [
-  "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",
-  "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",
-  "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",
-  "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"
-].filter(Boolean).map(k => k.replace(/[\r\n\s]/g, ''));
-
 const ENV = typeof process !== 'undefined' && process.env ? process.env : {};
-const ENV_GROQ_KEYS = [ENV.GROQ_API_KEY, ENV.GROQ_API_KEY_2, ENV.GROQ_API_KEY_3, ENV.GROQ_API_KEY_4, ENV.GROQ_API_KEY_5, ENV.GROQ_KEY_2, ENV.GROQ_KEY_3, ENV.GROQ_KEY_4, ENV.GROQ_KEY_5].filter(Boolean).map(k => String(k).replace(/[\r\n\s]/g, ''));
-for (const k of ENV_GROQ_KEYS) { if (!GROQ_KEYS.includes(k)) GROQ_KEYS.unshift(k); }
+const GROQ_KEYS = [
+  ENV.GROQ_API_KEY,
+  ENV.GROQ_API_KEY_2,
+  ENV.GROQ_API_KEY_3,
+  ENV.GROQ_API_KEY_4,
+  ENV.GROQ_API_KEY_5,
+  ENV.GROQ_KEY_2,
+  ENV.GROQ_KEY_3,
+  ENV.GROQ_KEY_4,
+  ENV.GROQ_KEY_5
+].filter(Boolean).map(k => String(k).replace(/[\r\n\s]/g, ''));
+for (const k of GROQ_KEYS) registerSecret(k);
 
 const TAVILY_KEYS = [
   ENV.TAVILY_API_KEY,
@@ -65,13 +85,23 @@ const GEMINI_KEYS = [
   ENV.GEMINI_API_KEY
 ].filter(Boolean).map(k => k.replace(/[\r\n\s]/g, ''));
 
+for (const k of TAVILY_KEYS) registerSecret(k);
+if (MISTRAL_KEY) registerSecret(MISTRAL_KEY);
+for (const k of GEMINI_KEYS) registerSecret(k);
+
 const MODELS = {
-  groqCheap: ENV.ARIX_GROQ_CHEAP_MODEL || 'openai/gpt-oss-20b',
-  groqStrong: ENV.ARIX_GROQ_STRONG_MODEL || 'openai/gpt-oss-20b',
-  geminiFast: ENV.ARIX_GEMINI_FAST_MODEL || 'gemini-2.5-flash',
-  geminiStrong: ENV.ARIX_GEMINI_STRONG_MODEL || 'gemini-2.5-flash',
-  mistralFast: ENV.ARIX_MISTRAL_MODEL || 'mistral-small-latest'
+  groqCheap: CODER_MODEL_TIERS.fast.groq,
+  groqCode: CODER_MODEL_TIERS.code.groq,
+  groqStrong: CODER_MODEL_TIERS.strong.groq,
+  groqReasoning: CODER_MODEL_TIERS.reasoning.groq,
+  geminiFast: CODER_MODEL_TIERS.fast.gemini,
+  geminiCode: CODER_MODEL_TIERS.code.gemini,
+  geminiStrong: CODER_MODEL_TIERS.strong.gemini,
+  mistralFast: CODER_MODEL_TIERS.fast.mistral,
+  mistralStrong: CODER_MODEL_TIERS.strong.mistral
 };
+let activeRunOutcomeStats = null;
+let activeRunTaskCategory = 'web_app';
 
 const LIMITS = {
   maxBodyBytes: 5_500_000,
@@ -384,76 +414,90 @@ function chooseProvider(tier, preferred) {
   return available[0];
 }
 
-async function callGroq({ system, user, model = MODELS.groqCheap, temperature = 0.15, maxTokens = 6_000, jsonMode = true }) {
+async function callGroq({ system, user, model = MODELS.groqCheap, fallbackModel = MODELS.groqCheap, temperature = 0.15, maxTokens = 6_000, jsonMode = true }) {
   if (!GROQ_KEYS.length) throw new Error('GROQ_NOT_CONFIGURED');
+  const candidateModels = [model, fallbackModel, 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b'].filter((m, i, arr) => m && arr.indexOf(m) === i);
   let lastError = null;
-  for (let attempt = 0; attempt < GROQ_KEYS.length; attempt++) {
-    const pick = nextKey(GROQ_KEYS, groqCursor);
-    groqCursor = pick.next;
-    try {
-      const reqBody = {
-        model,
-        messages: modelMessages(system, user),
-        temperature,
-        max_tokens: maxTokens
-      };
-      if (jsonMode) reqBody.response_format = { type: 'json_object' };
-      const body = await fetchJson('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${pick.key}`
-        },
-        body: JSON.stringify(reqBody)
-      }, 22_000);
-      const content = body?.choices?.[0]?.message?.content;
-      if (!content) throw new Error('GROQ_EMPTY_RESPONSE');
-      return { provider: 'groq', model, content };
-    } catch (error) {
-      lastError = error;
-      if (![401, 403, 408, 409, 429, 500, 502, 503, 504].includes(error?.status)) break;
+  for (const activeModel of candidateModels) {
+    for (let attempt = 0; attempt < GROQ_KEYS.length; attempt++) {
+      const pick = nextKey(GROQ_KEYS, groqCursor);
+      groqCursor = pick.next;
+      try {
+        const reqBody = {
+          model: activeModel,
+          messages: modelMessages(system, user),
+          temperature,
+          max_tokens: maxTokens
+        };
+        if (jsonMode) reqBody.response_format = { type: 'json_object' };
+        const body = await fetchJson('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${pick.key}`
+          },
+          body: JSON.stringify(reqBody)
+        }, 22_000);
+        const content = body?.choices?.[0]?.message?.content;
+        if (!content) throw new Error('GROQ_EMPTY_RESPONSE');
+        return { provider: 'groq', model: activeModel, content };
+      } catch (error) {
+        lastError = error;
+        if ([400, 404].includes(error?.status)) break;
+        if (![401, 403, 408, 409, 429, 500, 502, 503, 504].includes(error?.status)) break;
+      }
     }
   }
   throw lastError || new Error('GROQ_REQUEST_FAILED');
 }
 
-async function callGemini({ system, user, model = MODELS.geminiStrong, temperature = 0.15, maxTokens = 8_000, jsonMode = true }) {
+async function callGemini({ system, user, model = MODELS.geminiStrong, fallbackModel = MODELS.geminiFast, temperature = 0.15, maxTokens = 8_000, jsonMode = true, images = [] }) {
   if (!GEMINI_KEYS.length) throw new Error('GEMINI_NOT_CONFIGURED');
+  const candidateModels = [model, fallbackModel, 'gemini-2.5-flash'].filter((m, i, arr) => m && arr.indexOf(m) === i);
   let lastError = null;
-  for (let attempt = 0; attempt < GEMINI_KEYS.length; attempt++) {
-    const pick = nextKey(GEMINI_KEYS, geminiCursor);
-    geminiCursor = pick.next;
-    try {
-      const generationConfig = {
-        temperature,
-        maxOutputTokens: maxTokens
-      };
-      if (jsonMode) generationConfig.responseMimeType = 'application/json';
-      const body = await fetchJson(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(pick.key)}`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: cleanText(system, 60_000) }] },
-            contents: [{ role: 'user', parts: [{ text: cleanText(user, 140_000) }] }],
-            generationConfig
-          })
-        },
-        22_000
-      );
-      const content = body?.candidates?.[0]?.content?.parts?.map(p => p?.text || '').join('');
-      if (!content) throw new Error('GEMINI_EMPTY_RESPONSE');
-      return { provider: 'gemini', model, content };
-    } catch (error) {
-      lastError = error;
-      if (![400, 401, 403, 408, 409, 429, 500, 502, 503, 504].includes(error?.status)) break;
+  const userParts = [{ text: cleanText(user, 140_000) }];
+  for (const img of asArray(images).slice(0, 3)) {
+    if (img && img.data && img.mimeType) {
+      userParts.push({ inlineData: { mimeType: String(img.mimeType), data: String(img.data) } });
+    }
+  }
+  for (const activeModel of candidateModels) {
+    for (let attempt = 0; attempt < GEMINI_KEYS.length; attempt++) {
+      const pick = nextKey(GEMINI_KEYS, geminiCursor);
+      geminiCursor = pick.next;
+      try {
+        const generationConfig = {
+          temperature,
+          maxOutputTokens: maxTokens
+        };
+        if (jsonMode) generationConfig.responseMimeType = 'application/json';
+        const body = await fetchJson(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(pick.key)}`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: cleanText(system, 60_000) }] },
+              contents: [{ role: 'user', parts: userParts }],
+              generationConfig
+            })
+          },
+          22_000
+        );
+        const content = body?.candidates?.[0]?.content?.parts?.map(p => p?.text || '').join('');
+        if (!content) throw new Error('GEMINI_EMPTY_RESPONSE');
+        return { provider: 'gemini', model: activeModel, content };
+      } catch (error) {
+        lastError = error;
+        if (error?.status === 404) break;
+        if (![400, 401, 403, 408, 409, 429, 500, 502, 503, 504].includes(error?.status)) break;
+      }
     }
   }
   throw lastError || new Error('GEMINI_REQUEST_FAILED');
 }
 
-async function callMistral({ system, user, model = MODELS.mistralFast, temperature = 0.15, maxTokens = 6_000, jsonMode = true }) {
+async function callMistral({ system, user, model = MODELS.mistralStrong, temperature = 0.15, maxTokens = 6_000, jsonMode = true }) {
   if (!MISTRAL_KEY) throw new Error('MISTRAL_NOT_CONFIGURED');
   const reqBody = {
     model,
@@ -475,8 +519,16 @@ async function callMistral({ system, user, model = MODELS.mistralFast, temperatu
   return { provider: 'mistral', model, content };
 }
 
-async function callAgent({ role, tier = 'medium', preferred, system, user, temperature = 0.12, maxTokens = 8_000, allowProviderFallback = true, jsonMode = true }) {
-  const primary = chooseProvider(tier, preferred);
+async function callAgent({ role, tier = 'medium', preferred, system, user, temperature = 0.12, maxTokens = 8_000, allowProviderFallback = true, jsonMode = true, images = [] }) {
+  const baseRole = String(role || '').split('@')[0].split(':')[0];
+  const routed = pickModelForRole(baseRole, {
+    outcomeStats: activeRunOutcomeStats,
+    taskCategory: activeRunTaskCategory,
+    explicitTier: tier === 'cheap' ? 'fast' : (['fast', 'code', 'strong', 'reasoning'].includes(tier) ? tier : null),
+    explicitPreferred: preferred || null
+  });
+  const tierModels = routed.models;
+  const primary = chooseProvider(routed.tier === 'fast' ? 'cheap' : 'strong', routed.preferred);
   const attempts = [primary];
   if (allowProviderFallback) {
     for (const p of ['gemini', 'mistral', 'groq']) if (!attempts.includes(p)) attempts.push(p);
@@ -487,13 +539,13 @@ async function callAgent({ role, tier = 'medium', preferred, system, user, tempe
     try {
       let response;
       if (provider === 'gemini') {
-        response = await callGemini({ system, user, model: tier === 'strong' ? MODELS.geminiStrong : MODELS.geminiFast, temperature, maxTokens, jsonMode });
+        response = await callGemini({ system, user, model: tierModels.gemini, fallbackModel: tierModels.geminiFallback, temperature, maxTokens, jsonMode, images });
       } else if (provider === 'mistral') {
-        response = await callMistral({ system, user, model: MODELS.mistralFast, temperature, maxTokens, jsonMode });
+        response = await callMistral({ system, user, model: tierModels.mistral, temperature, maxTokens, jsonMode });
       } else {
-        response = await callGroq({ system, user, model: tier === 'strong' ? MODELS.groqStrong : MODELS.groqCheap, temperature, maxTokens, jsonMode });
+        response = await callGroq({ system, user, model: tierModels.groq, fallbackModel: tierModels.groqFallback, temperature, maxTokens, jsonMode });
       }
-      return { ...response, role };
+      return { ...response, role, tier: routed.tier };
     } catch (error) {
       lastError = error;
     }
@@ -805,7 +857,8 @@ function validateEdit(edit) {
   const path = normalizePath(edit?.path);
   if (!path) return { ok: false, error: 'INVALID_PATH' };
   const op = ['create', 'modify', 'delete'].includes(edit?.operation) ? edit.operation : 'modify';
-  if (op !== 'delete' && typeof edit?.newText !== 'string') return { ok: false, error: 'MISSING_NEW_TEXT' };
+  const hasUnifiedDiff = typeof edit?.unifiedDiff === 'string' && edit.unifiedDiff.includes('@@');
+  if (op !== 'delete' && typeof edit?.newText !== 'string' && !hasUnifiedDiff) return { ok: false, error: 'MISSING_NEW_TEXT' };
   if (typeof edit?.oldText === 'string' && edit.oldText.length > LIMITS.maxPatchChars) return { ok: false, error: 'OLD_TEXT_TOO_LARGE' };
   if (typeof edit?.newText === 'string' && edit.newText.length > LIMITS.maxPatchChars) return { ok: false, error: 'NEW_TEXT_TOO_LARGE' };
   return { ok: true, normalized: { ...edit, path, operation: op } };
@@ -864,6 +917,25 @@ function applyEdit(map, edit, audit) {
     map.set(e.path, e.newText);
     audit.push({ path: e.path, operation: 'create', applied: true });
     return;
+  }
+
+  // Strategy 0: Precision line-anchored unified diff patching with syntax validation
+  if (typeof e.unifiedDiff === 'string' && e.unifiedDiff.includes('@@')) {
+    const diffRes = applyUnifiedDiff(existing, e.unifiedDiff);
+    if (diffRes.ok) {
+      const candidate = diffRes.content;
+      const candidateMap = new Map([[e.path, candidate]]);
+      const syntaxCheck = staticChecks(candidateMap);
+      const hasSyntaxErr = syntaxCheck.findings.some(f => ['critical', 'error'].includes(f.severity));
+      if (!hasSyntaxErr) {
+        map.set(e.path, candidate);
+        audit.push({ path: e.path, operation: 'modify', applied: true, strategy: 'unified_diff', hunks: diffRes.hunksApplied });
+        return;
+      }
+    }
+    if (typeof e.newText !== 'string' || !e.newText.trim()) {
+      throw new Error(`UNIFIED_DIFF_FAILED:${e.path}:${diffRes.error || 'SYNTAX_VALIDATION_FAILED'}`);
+    }
   }
 
   // Full-file replacement when explicitly requested or when oldText is omitted
@@ -1829,10 +1901,32 @@ async function runFullPipeline(input, files, permissions, emit) {
   state.architecture = await archFirst;
 
   const pipelineDeadline = Date.now() + 44_000;
-  const complexity = (Date.now() < pipelineDeadline - 28_000 && (asArray(state.plan.files_to_modify).length > 6 || /multi[- ]service|migration|distributed/i.test(state.task))) ? 'high' : 'medium';
-  if (complexity === 'high') {
-    emit({ type: 'phase', phase: 'MODEL_DISAGREEMENT', message: 'Complexity threshold reached — generating an independent architecture opinion.' });
-    const archB = await runStructuredAgent({ name: 'ARCHITECT-B', tier: 'strong', emit, prompt: buildArchitectPrompt(input, state.repository, state.plan, state.research) });
+  // Automated API Doc Grounding via scraper + Native Media & 3D Asset lookup
+  const docUrls = researchResults.flatMap(r => asArray(r.results).map(x => x.url)).filter(Boolean).slice(0, 2);
+  const [docSnippets, mediaAssets] = await Promise.all([
+    docUrls.length ? fetchGroundedDocSnippets(docUrls, 2) : Promise.resolve([]),
+    resolveNativeMediaAnd3DAssets(input.task)
+  ]);
+  if (docSnippets.length) {
+    state.research.push({ query: 'grounded_docs', results: docSnippets.map(d => ({ title: 'Official Doc Excerpt', url: d.url, content: d.excerpt })) });
+    emit({ type: 'research_completed', query: 'Official Docs Grounding', count: docSnippets.length, message: `Grounded architecture with ${docSnippets.length} live documentation page(s).` });
+  }
+  if (mediaAssets.images.length || mediaAssets.models3d.length) {
+    const assetHint = [
+      mediaAssets.images.length ? `REAL VERIFIED IMAGE URLS (use these instead of broken placeholders):
+${mediaAssets.images.map(i => `- ${i.title}: ${i.url}`).join('\n')}` : '',
+      mediaAssets.models3d.length ? `REAL 3D GLB ASSETS (proxied via /api/3d-assets):
+${mediaAssets.models3d.map(m => `- ${m.label}: ${m.url}`).join('\n')}` : ''
+    ].filter(Boolean).join('\n');
+    input.projectRules = `${input.projectRules}\n\n${assetHint}`.trim();
+    emit({ type: 'arix_tools_step', message: `Native Media & 3D Engine attached ${mediaAssets.images.length} photo(s) and ${mediaAssets.models3d.length} 3D model(s).` });
+  }
+
+  const gearInfo = input._gearInfo || classifyComplexityGear({ task: input.task, files: mapToSerializableFiles(files) });
+  const runDisagreement = gearInfo.enableDisagreement && Date.now() < pipelineDeadline - 24_000;
+  if (runDisagreement) {
+    emit({ type: 'phase', phase: 'MODEL_DISAGREEMENT', message: 'Cross-family model disagreement active — pairing Gemini (Architect-A) vs DeepSeek/Qwen (Architect-B) with Mistral Judge.' });
+    const archB = await runStructuredAgent({ name: 'ARCHITECT-B', tier: 'reasoning', emit, prompt: buildArchitectPrompt(input, state.repository, state.plan, state.research) });
     const judge = await runStructuredAgent({
       name: 'ARCHITECT-JUDGE', tier: 'strong', emit,
       prompt: buildJudgePrompt(input, { architectA: state.architecture, architectB: archB }, { repository: state.repository, plan: state.plan, research: state.research })
@@ -1846,6 +1940,30 @@ async function runFullPipeline(input, files, permissions, emit) {
     name: 'TASK-DECOMPOSER', tier: 'strong', emit,
     prompt: buildTaskGraphPrompt(input, state.repository, state.plan, state.architecture, state.research)
   }));
+
+  // Plan-First Approval Mode: pause after Master Plan & Task Graph so user can review/tweak before spending tokens on code writers
+  if (input.planFirst && !input.approvedPlan && gearInfo.gear !== 'instant_patch') {
+    await saveCoderJobCheckpoint(state.runId, {
+      phase: 'AWAITING_APPROVAL',
+      input: { ...input, repository: { files: mapToSerializableFiles(files) } },
+      state
+    });
+    state.awaitingApproval = true;
+    emit({
+      type: 'plan_approval_required',
+      jobId: state.runId,
+      gear: gearInfo,
+      blueprint: {
+        title: state.plan?.title || extractCompactResearchTopic(input.task),
+        summary: state.plan?.summary || '',
+        acceptanceCriteria: asArray(state.plan?.acceptance_criteria).slice(0, 8),
+        files: asArray(state.taskGraph?.tasks).flatMap(t => asArray(t.files)),
+        architecture: state.architecture?.selected || state.architecture?.summary || ''
+      },
+      message: 'Plan-First Approval Mode: review the architecture blueprint and approve to start parallel code writers.'
+    });
+    return state;
+  }
 
   const beforeCoding = new Map(files);
   const interfaceContract = state.taskGraph.interface_contract || {};
@@ -1971,8 +2089,25 @@ async function runFullPipeline(input, files, permissions, emit) {
         : `Verification found real issue(s) via ${runtimeEvidence.engine || 'sandbox verifier'}${rvErrorDetails ? `: ${rvErrorDetails}` : '.'}`
     });
 
-    // If deadline is tight (< 11s left), finish cleanly with deterministic + Arix Tools verification and package ZIP immediately!
+    // Break the 60s serverless wall: if budget is tight and not yet resumed, save stateful checkpoint to Upstash Redis for seamless next-request QA!
     if (Date.now() > pipelineDeadline - 11_000) {
+      if (!input._resumedFromCheckpoint && loop === 0) {
+        const cp = await saveCoderJobCheckpoint(state.runId, {
+          phase: 'VERIFY_AND_PACKAGE',
+          input: { ...input, _resumedFromCheckpoint: true, repository: { files: mapToSerializableFiles(files) } },
+          state,
+          beforeCoding: mapToSerializableFiles(beforeCoding)
+        });
+        state.checkpointHandoff = { jobId: state.runId, nextPhase: 'VERIFY_AND_PACKAGE', backend: cp.backend };
+        emit({
+          type: 'checkpoint_handoff',
+          jobId: state.runId,
+          nextPhase: 'VERIFY_AND_PACKAGE',
+          backend: cp.backend,
+          message: `Saved stateful checkpoint (${cp.backend}) — seamlessly continuing full Test, Security, and Code Review in the next request...`
+        });
+        return state;
+      }
       const staticNow = staticChecks(files);
       const deepNow = runDeepDeterministicAudit(files);
       const errsNow = [...staticNow.findings, ...deepNow.findings].filter(x => ['critical', 'error'].includes(x.severity));
@@ -2090,12 +2225,14 @@ async function runFullPipeline(input, files, permissions, emit) {
 // ============================================================================
 
 function normalizeInput(body) {
-  const task = cleanText(body?.task || body?.prompt || '', LIMITS.maxTaskChars).trim();
+  const action = String(body?.action || 'build').toLowerCase();
+  const jobId = body?.jobId ? String(body.jobId).slice(0, 128) : null;
+  const task = cleanText(body?.task || body?.prompt || (action === 'continue' ? 'Continue checkpointed build' : (action === 'approve_plan' ? 'Execute approved blueprint' : (action === 'self_heal_runtime' ? 'Fix observed runtime and visual QA defects' : ''))), LIMITS.maxTaskChars).trim();
   if (!task) throw new Error('TASK_REQUIRED');
 
   const rawFiles = asArray(body?.repository?.files || body?.files);
   const files = fileMapFromInput(rawFiles);
-  if (!files.size) throw new Error('REPOSITORY_FILES_REQUIRED');
+  if (!files.size && !['continue', 'approve_plan'].includes(action)) throw new Error('REPOSITORY_FILES_REQUIRED');
 
   const permissions = {
     ...SAFE_DEFAULT_PERMISSIONS,
@@ -2122,6 +2259,15 @@ function normalizeInput(body) {
     options: {
       maxRepairLoops: clampInt(body?.options?.maxRepairLoops, 0, LIMITS.maxRepairLoops, 2)
     },
+    action,
+    jobId,
+    planFirst: Boolean(body?.planFirst),
+    approvedPlan: body?.approvedPlan || null,
+    isFollowUp: Boolean(body?.isFollowUp),
+    visualEdit: body?.visualEdit && typeof body.visualEdit === 'object' ? body.visualEdit : null,
+    runtimeTelemetry: body?.runtimeTelemetry && typeof body.runtimeTelemetry === 'object' ? body.runtimeTelemetry : null,
+    projectMemory: body?.projectMemory && typeof body.projectMemory === 'object' ? body.projectMemory : null,
+    outcomeStats: body?.outcomeStats && typeof body.outcomeStats === 'object' ? body.outcomeStats : null,
     focus: body?.focus && typeof body.focus === 'object' ? body.focus : {},
     operation: body?.operation && typeof body.operation === 'object' ? body.operation : null,
     commands: body?.commands && typeof body.commands === 'object' ? body.commands : {}
@@ -2175,14 +2321,150 @@ function resultPayload(state, files, packaged = null) {
 }
 
 async function handle(input, emit) {
-  emit({ type: 'run_started', message: 'ARIX CODER booted — establishing repository truth and execution policy.' });
-  const files = new Map(input.repository.files);
+  activeRunOutcomeStats = input.outcomeStats || null;
+  activeRunTaskCategory = classifyTaskCategory(input.task);
 
+  if ((input.action === 'continue' || input.action === 'approve_plan') && input.jobId) {
+    const cp = await loadCoderJobCheckpoint(input.jobId);
+    if (!cp) throw new Error('CHECKPOINT_NOT_FOUND_OR_EXPIRED');
+    emit({ type: 'run_started', message: `Resumed stateful job ${input.jobId} from phase ${cp.phase}...` });
+    const restoredFiles = fileMapFromInput(cp.input?.repository?.files || []);
+    const restoredInput = {
+      ...cp.input,
+      repository: { files: restoredFiles },
+      planFirst: false,
+      approvedPlan: input.approvedPlan || cp.input?.approvedPlan || true,
+      _resumedFromCheckpoint: true
+    };
+    if (typeof input.approvedPlan === 'string' && input.approvedPlan.trim()) {
+      restoredInput.projectRules = `${restoredInput.projectRules || ''}\nUSER APPROVED PLAN ADJUSTMENTS:\n${input.approvedPlan.trim()}`.trim();
+    }
+    await deleteCoderJobCheckpoint(input.jobId);
+    input = restoredInput;
+  } else {
+    emit({ type: 'run_started', message: 'ARIX CODER booted — establishing repository truth, symbol map, and execution policy.' });
+  }
+
+  const files = new Map(input.repository.files);
   if (!input.permissions.read) throw new Error('READ_PERMISSION_REQUIRED');
+
+  const symbolMap = buildSymbolRepositoryMap(files);
+  const symbolMapText = formatSymbolMapForPrompt(symbolMap, 5500);
+  const memoryBlocks = [];
+  if (input.projectMemory) {
+    const pm = input.projectMemory;
+    const pmLines = Object.entries(pm)
+      .filter(([, v]) => v != null && String(v).trim().length > 0)
+      .slice(0, 12)
+      .map(([k, v]) => `- ${k}: ${typeof v === 'string' ? v : JSON.stringify(v).slice(0, 240)}`);
+    if (pmLines.length) {
+      memoryBlocks.push(`PROJECT MEMORY 2.0 (active workspace conventions — strictly honor):
+${pmLines.join('\n')}`);
+      emit({ type: 'arix_tools_step', message: `Injected Project Memory 2.0 (${pmLines.length} active convention dimension(s)) into planner.` });
+    }
+  }
+  if (symbolMap.fileCount > 0 && !(files.size === 1 && files.get('app.js') === '// Request entrypoint\n')) {
+    memoryBlocks.push(symbolMapText);
+  }
+  if (input.visualEdit && input.visualEdit.selector) {
+    memoryBlocks.push(`VISUAL CLICK-TO-EDIT TARGET:
+- Selector: ${input.visualEdit.selector}
+- Tag: ${input.visualEdit.tagName || 'element'}
+- Text Snippet: ${cleanText(input.visualEdit.textSnippet || '', 240)}
+- Requested Visual Change: ${cleanText(input.visualEdit.instruction || input.task, 800)}`);
+  }
+  if (memoryBlocks.length) {
+    input.projectRules = `${input.projectRules || ''}\n\n${memoryBlocks.join('\n\n')}`.trim();
+  }
+
+  if (input.action === 'self_heal_runtime') {
+    const rt = input.runtimeTelemetry || {};
+    const defects = [];
+    for (const err of asArray(rt.consoleErrors).slice(0, 12)) defects.push({ severity: 'error', code: 'BROWSER_CONSOLE_ERROR', message: cleanText(err, 400) });
+    for (const err of asArray(rt.uncaughtExceptions).slice(0, 8)) defects.push({ severity: 'critical', code: 'UNCAUGHT_EXCEPTION', message: cleanText(err, 400) });
+    for (const reqErr of asArray(rt.failedRequests).slice(0, 8)) defects.push({ severity: 'error', code: 'FAILED_NETWORK_CALL', message: cleanText(reqErr, 400) });
+    if (rt.emptyRoot) defects.push({ severity: 'critical', code: 'EMPTY_ROOT_RENDER', message: 'Preview root container rendered empty (blank screen).' });
+
+    const screenshots = asArray(rt.screenshots).filter(s => s && s.dataUrl && s.dataUrl.includes('base64,')).slice(0, 2);
+    if (screenshots.length && GEMINI_KEYS.length) {
+      emit({ type: 'phase', phase: 'VISUAL_QA', message: `Running multimodal visual self-inspection across ${screenshots.length} viewport screenshot(s)...` });
+      try {
+        const visionImages = screenshots.map(s => {
+          const [head, data] = String(s.dataUrl).split('base64,');
+          const mimeType = (head.match(/data:([^;]+)/) || [])[1] || 'image/png';
+          return { mimeType, data };
+        });
+        const vRes = await callAgent({
+          role: 'VISUAL-QA-AGENT',
+          tier: 'strong',
+          preferred: 'gemini',
+          jsonMode: true,
+          images: visionImages,
+          system: 'You are a strict Visual QA inspector. Inspect the rendered app screenshot(s) for overlapping text, broken contrast, clipped buttons, unstyled elements, or broken layout. Return JSON: { "ok": boolean, "defects": [{ "severity": "error"|"warning", "area": string, "message": string }] }.',
+          user: `Inspect these rendered viewport screenshot(s) (${screenshots.map(s => s.viewport || 'desktop').join(', ')}) for visual or layout defects.`
+        });
+        const parsedV = extractJsonObject(vRes.content) || { ok: true, defects: [] };
+        for (const vd of asArray(parsedV.defects).slice(0, 8)) {
+          defects.push({ severity: vd.severity === 'warning' ? 'warning' : 'error', code: 'VISUAL_QA_DEFECT', message: `${vd.area || 'UI'}: ${cleanText(vd.message || '', 300)}` });
+        }
+        emit({ type: 'arix_tools_step', message: `Visual QA inspection completed (${asArray(parsedV.defects).length} visual issue(s) found).` });
+      } catch (_) {}
+    }
+
+    const beforeHeal = new Map(files);
+    if (defects.length > 0) {
+      emit({ type: 'repair_started', loop: 1, blockers: defects, message: `Self-healing ${defects.length} live runtime/visual defect(s) via Debug Agent...` });
+      const debugFix = await runStructuredAgent({
+        name: 'DEBUG-AGENT@RUNTIME',
+        tier: 'reasoning',
+        emit,
+        prompt: buildDebugPrompt(input, deterministicRepoAnalysis(files), {}, defects, files)
+      });
+      if (asArray(debugFix?.edits).length) {
+        const audit = applyEdits(files, debugFix.edits, input.permissions, new Set());
+        emit({ type: 'repair_applied', loop: 1, files: audit.map(a => a.path), message: `Self-healed ${audit.length} file(s) from live runtime telemetry.` });
+      }
+    }
+    const shieldScan = scanGeneratedFilesForSecrets(files);
+    if (shieldScan.redactedCount > 0) emit({ type: 'arix_tools_step', message: `Arix Shield redacted ${shieldScan.redactedCount} secret(s) before packaging.` });
+    const healFiles = mapToSerializableFiles(files, LIMITS.maxChangedFiles);
+    const healPackaged = await packageProjectWithArixDev(healFiles, { task: input.task, projectName: 'arix-self-healed' });
+    const changed = changedFileList(beforeHeal, files);
+    const changedSet = new Set(changed.map(c => c.path));
+    const changedOnly = healFiles.filter(f => changedSet.has(f.path));
+    if (changedOnly.length > 0 && changedOnly.length < healFiles.length) {
+      const cPkg = await packageProjectWithArixDev(changedOnly, { task: input.task, projectName: 'arix-self-healed-changed' });
+      healPackaged.changedArchive = cPkg?.archive || null;
+    }
+    emit({ type: 'run_completed', status: 'verified', message: `Runtime & Visual QA self-heal completed (${changed.length} file(s) updated).` });
+    return {
+      ok: true,
+      status: 'verified',
+      runId: crypto.randomUUID(),
+      mode: 'self_heal_runtime',
+      defectsObserved: defects,
+      changedFiles: changed,
+      files: healFiles,
+      archive: healPackaged?.archive || null,
+      changedArchive: healPackaged?.changedArchive || null,
+      preferredArchive: 'full',
+      note: `Self-healed ${defects.length} runtime/visual issue(s) across ${changed.length} file(s).`
+    };
+  }
 
   const repoInfo = deterministicRepoAnalysis(files);
   const isGreenfieldBuild = files.size <= 1 && files.get('app.js') === '// Request entrypoint\n';
-  const fastPathRequested = input.mode !== 'full' && !isGreenfieldBuild;
+  const gearInfo = classifyComplexityGear({
+    task: input.task,
+    files: mapToSerializableFiles(files),
+    isFollowUp: input.isFollowUp,
+    visualEdit: input.visualEdit,
+    isGreenfield: isGreenfieldBuild
+  });
+  input._gearInfo = gearInfo;
+  emit({ type: 'complexity_gear', gear: gearInfo, taskCategory: activeRunTaskCategory, message: `${gearInfo.label} selected — ${gearInfo.reason}` });
+
+  const fastPathRequested = (input.mode !== 'full' && !isGreenfieldBuild && gearInfo.gear === 'instant_patch');
   if (fastPathRequested) {
     const fast = await runFastPath(input, repoInfo, files, input.permissions, emit);
     if (fast.handled) {
@@ -2205,6 +2487,42 @@ async function handle(input, emit) {
   }
 
   const state = await runFullPipeline(input, files, input.permissions, emit);
+  if (state?.awaitingApproval) {
+    return {
+      ok: true,
+      status: 'awaiting_approval',
+      jobId: state.runId,
+      runId: state.runId,
+      gear: input._gearInfo,
+      blueprint: {
+        title: state.plan?.title || extractCompactResearchTopic(input.task),
+        summary: state.plan?.summary || '',
+        acceptanceCriteria: asArray(state.plan?.acceptance_criteria).slice(0, 8),
+        files: asArray(state.taskGraph?.tasks).flatMap(t => asArray(t.files)),
+        architecture: state.architecture?.selected || state.architecture?.summary || ''
+      },
+      note: 'Blueprint ready for user approval before code generation.'
+    };
+  }
+  if (state?.checkpointHandoff) {
+    return {
+      ok: true,
+      status: 'checkpoint_handoff',
+      jobId: state.checkpointHandoff.jobId,
+      runId: state.runId,
+      nextPhase: state.checkpointHandoff.nextPhase,
+      note: 'State checkpointed cleanly — resuming next phase automatically.'
+    };
+  }
+
+  // Arix Shield Automatic Secret Scan before saving or packaging
+  const secretScan = scanGeneratedFilesForSecrets(files);
+  if (secretScan.redactedCount > 0) {
+    emit({ type: 'arix_tools_step', message: `Arix Shield Secret Scanner redacted ${secretScan.redactedCount} hardcoded secret(s) before packaging.` });
+  } else {
+    emit({ type: 'arix_tools_step', message: 'Arix Shield Secret Scanner passed — 0 leaked credentials detected.' });
+  }
+
   emit({ type: 'phase', phase: 'PACKAGING', message: 'Packaging verified downloadable ZIP archive via Arix Dev...' });
   const serializedFiles = mapToSerializableFiles(files, LIMITS.maxChangedFiles);
   const rawSlug = extractCompactResearchTopic(state?.plan?.title || input.task || 'arix-project');

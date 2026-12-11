@@ -99,6 +99,10 @@
       "destination": "/api/_blocked"
     },
     {
+      "source": "/lib/arix-coder-engine.js",
+      "destination": "/api/_blocked"
+    },
+    {
       "source": "/lib/arix-shield/(.*)",
       "destination": "/api/_blocked"
     },

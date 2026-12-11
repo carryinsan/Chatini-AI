@@ -1054,6 +1054,7 @@ main > header {
     <script type="module" src="./lib/arix-v5-engine.js"></script>
     <script type="module" src="./lib/arix-ppt-studio.js"></script>
     <script type="module" src="./lib/arix-oracle-ui.js"></script>
+    <script src="./lib/arix-coder-workspace-ui.js"></script>
 </head>
 <body class="bg-gray-50 text-gray-800 font-sans h-[100dvh] w-full flex flex-col overflow-hidden selection:bg-theme-200 relative">
 
@@ -6895,6 +6896,38 @@ ${'<' + '/script>'}
 // ====== FAILSAFE RESEARCH, CODER & PPT PERSISTENCE & HYDRATION HELPERS (ZERO SQL CHANGES) ======
 const __ARIX_ORACLE_ENVELOPE_RE = /\n*<!--ARIX_ORACLE_DOSSIER_V1:([A-Za-z0-9+/=]+)-->\s*$/;
 const __ARIX_CODER_ENVELOPE_RE = /\n*<!--ARIX_CODER_BUNDLE_V1:([A-Za-z0-9+/=]+)-->\s*$/;
+const __ARIX_PPT_ENVELOPE_RE = /\n*<!--ARIX_PPT_DECK_V1:([A-Za-z0-9+/=]+)-->\s*$/;
+
+function encodePptEnvelope(artifactContent, pptPayload) {
+    const clean = String(artifactContent || '').trim();
+    if (!pptPayload || typeof pptPayload !== 'object') return clean;
+    try {
+        const json = JSON.stringify(pptPayload);
+        const bytes = new TextEncoder().encode(json);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const b64 = btoa(bin);
+        if (b64.length > 320000) return clean;
+        return `${clean}\n\n<!--ARIX_PPT_DECK_V1:${b64}-->`;
+    } catch (_) {
+        return clean;
+    }
+}
+
+function decodePptEnvelope(value) {
+    const str = String(value ?? '');
+    const m = str.match(__ARIX_PPT_ENVELOPE_RE);
+    if (!m || !m[1]) return null;
+    try {
+        const bin = atob(m[1]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const parsed = JSON.parse(new TextDecoder().decode(bytes));
+        return (parsed && typeof parsed === 'object') ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
 window.__arixPendingOracleHydrations = window.__arixPendingOracleHydrations || [];
 
 function sanitizeArtifactAttr(value) {
@@ -6905,6 +6938,7 @@ function stripOracleEnvelopeLocal(value) {
     return String(value ?? '')
         .replace(__ARIX_ORACLE_ENVELOPE_RE, '')
         .replace(__ARIX_CODER_ENVELOPE_RE, '')
+        .replace(__ARIX_PPT_ENVELOPE_RE, '')
         .trimEnd();
 }
 
@@ -7096,6 +7130,9 @@ function renderCoderResultInnerHtml(msgId, bundle) {
             <button onclick="downloadArixChangedProject('${msgId}')" class="${changedBtnCls}">
                 <i class="ph-bold ph-file-zip text-lg"></i> Changed Files Only (${changedSet.size})${changedSizeKb}
             </button>` : ''}`}
+            <button onclick="window.ArixCoderWorkspace && window.ArixCoderWorkspace.openIDE('${msgId}')" class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 px-5 rounded-xl transition-all shadow-sm flex items-center gap-2">
+                <i class="ph-bold ph-layout text-lg"></i> Open Split-Screen IDE
+            </button>
             ${hasHtmlEntry ? `
             <button onclick="previewArixBuiltApp('${msgId}')" class="bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 font-bold py-3 px-5 rounded-xl transition-all flex items-center gap-2">
                 <i class="ph-bold ph-browser text-lg"></i> Live Preview
@@ -7351,11 +7388,16 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
             return { container: coderHost, id: msgId };
         }
 
-        // Failsafe Presentation (PPT) Hydration if artifact tag was ever stripped or title had quotes
-        const savedPptPayload = rawMsgObj?.pptPayload || rawMsgObj?.extra?.pptPayload || null;
-        if (savedPptPayload && typeof savedPptPayload === 'object' && (!content || !/<artifact[^>]*type="presentation"/i.test(String(content)))) {
-            const safeTitle = sanitizeArtifactAttr(savedPptPayload.metadata?.title || 'Presentation Deck');
-            content = `<artifact title="${safeTitle}" type="presentation">\n${JSON.stringify(savedPptPayload)}\n</artifact>`;
+        // Failsafe Presentation (PPT) Hydration across localStorage, Supabase extra JSONB, and embedded envelope
+        const savedPptPayload = rawMsgObj?.pptPayload || rawMsgObj?.extra?.pptPayload || decodePptEnvelope(content);
+        if (savedPptPayload && typeof savedPptPayload === 'object') {
+            const strippedPpt = stripOracleEnvelopeLocal(content);
+            if (!strippedPpt || !/<artifact[^>]*type="presentation"/i.test(strippedPpt)) {
+                const safeTitle = sanitizeArtifactAttr(savedPptPayload.metadata?.title || 'Presentation Deck');
+                content = `<artifact title="${safeTitle}" type="presentation">\n${JSON.stringify(savedPptPayload)}\n</artifact>`;
+            } else {
+                content = strippedPpt;
+            }
         }
     }
     
@@ -7609,6 +7651,24 @@ function appendResearchTerminal(initText = 'Initializing Agent...', type = 'rese
                 }
                 if (typeof openCanvas === 'function') openCanvas('Live App Preview', html, 'html');
                 else showToast('Canvas preview is ready.');
+            };
+
+            window.runArixCoderVisualEdit = function(msgId, visualEdit) {
+                window.__arixPendingVisualEdit = visualEdit;
+                if (!isAppMode && typeof toggleAppMode === 'function') toggleAppMode();
+                if (els && els.input) {
+                    els.input.value = `[Visual Edit on ${visualEdit.selector}] ${visualEdit.instruction}`;
+                    if (typeof handleSend === 'function') handleSend();
+                }
+            };
+
+            window.runArixCoderRuntimeHeal = function(msgId, telemetry) {
+                window.__arixPendingRuntimeHeal = { msgId, telemetry };
+                if (!isAppMode && typeof toggleAppMode === 'function') toggleAppMode();
+                if (els && els.input) {
+                    els.input.value = 'Auto-heal live browser runtime errors and visual QA defects';
+                    if (typeof handleSend === 'function') handleSend();
+                }
             };
         }
 
@@ -7897,8 +7957,9 @@ async function handleSend() {
                 const rawJson = JSON.stringify(compiledPayload);
                 const safePresTitle = sanitizeArtifactAttr(compiledPayload?.metadata?.title || 'Presentation Deck');
                 const artifactContent = `<artifact title="${safePresTitle}" type="presentation">\n${rawJson}\n</artifact>`;
+                const persistedPptContent = encodePptEnvelope(artifactContent, compiledPayload);
                 assistantMsgObj.container.innerHTML = parseRichText(artifactContent, false, assistantMsgObj.id);
-                messages.push({ role: 'assistant', content: artifactContent, id: assistantMsgObj.id, modelId: activeModelId, pptPayload: compiledPayload });
+                messages.push({ role: 'assistant', content: persistedPptContent, id: assistantMsgObj.id, modelId: activeModelId, pptPayload: compiledPayload });
                 saveCurrentChat();
                 if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
                     window.ArixStorage.syncCurrentChat(currentChatId).catch(() => {});
@@ -8053,47 +8114,43 @@ async function handleSend() {
             }
         } catch (e) { addLog('Warning: Failed to decode attached files.', 'warn'); }
 
+        const pendingVisualEdit = window.__arixPendingVisualEdit || null;
+        window.__arixPendingVisualEdit = null;
+        const pendingRuntimeHeal = window.__arixPendingRuntimeHeal || null;
+        window.__arixPendingRuntimeHeal = null;
+
         let persistedCoderBundle = null;
-        try {
+        let isFatal = false, finalResult = null;
+
+        const streamCoderRequest = async (reqBody) => {
             const res = await fetch('/api/app-builder', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    task: text,
-                    files: payloadFiles,
-                    isFollowUp: isFollowUpEdit,
-                    stream: true,
-                    permissions: { read: true, write: true, execute: true, network: 'limited' },
-                    options: { maxRepairLoops: 2 }
-                })
+                body: JSON.stringify(reqBody)
             });
-
             if (!res.ok) throw new Error(`HTTP Error ${res.status}`);
-            
             const reader = res.body.getReader();
             const decoder = new TextDecoder();
-            let buffer = "", isFatal = false, finalResult = null;
-
+            let buffer = '', stepResult = null;
             while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
                 buffer += decoder.decode(value, { stream: true });
                 const lines = buffer.split('\n\n');
                 buffer = lines.pop();
-
                 for (const block of lines) {
                     if (block.startsWith('data: ')) {
                         try {
                             const data = JSON.parse(block.slice(6));
                             const type = data.type, msg = data.message || '';
-
-                            switch(type) {
+                            switch (type) {
                                 case 'run_started': updatePhases('Checking Project'); addLog(msg, 'info'); break;
+                                case 'complexity_gear': addLog(msg, 'action'); break;
                                 case 'phase':
                                     if (data.phase === 'FAST_PATH') { updatePhases('Verifying'); addLog(msg, 'action'); }
-                                    else if (['MASTER_PLAN', 'RESEARCH_AND_ARCHITECTURE'].includes(data.phase)) { updatePhases('Planning'); addLog(msg, 'info'); }
+                                    else if (['MASTER_PLAN', 'RESEARCH_AND_ARCHITECTURE', 'MODEL_DISAGREEMENT'].includes(data.phase)) { updatePhases('Planning'); addLog(msg, 'info'); }
                                     else if (data.phase === 'TASK_GRAPH') { addLog(msg, 'action'); }
-                                    else if (data.phase === 'VERIFY') { updatePhases('Verifying'); addLog(msg, 'info'); }
+                                    else if (data.phase === 'VERIFY' || data.phase === 'VISUAL_QA') { updatePhases('Verifying'); addLog(msg, 'info'); }
                                     else if (data.phase === 'REPAIR_VERIFY') { updatePhases('Reviewing & Fixing'); addLog(msg, 'warn'); }
                                     break;
                                 case 'agent_started': addLog(msg, 'action'); break;
@@ -8105,6 +8162,8 @@ async function handleSend() {
                                 case 'integration_started': updatePhases('Verifying'); addLog(msg, 'action'); break;
                                 case 'integration_completed': addLog(msg, 'success'); break;
                                 case 'arix_tools_step': updatePhases('Testing & Safety'); addLog(msg, 'success'); break;
+                                case 'checkpoint_handoff': addLog(msg, 'action'); break;
+                                case 'plan_approval_required': updatePhases('Planning'); addLog(msg, 'action'); break;
                                 case 'coder_merged': addLog(`Task ${data.task} merged successfully.`, 'success'); break;
                                 case 'test_report': updatePhases('Testing & Safety'); addLog(`Test suite verdict: ${data.recommendation}`, data.recommendation === 'pass' ? 'success' : 'warn'); break;
                                 case 'security_report': updatePhases('Testing & Safety'); addLog(`Security audit: ${data.blocked ? 'Vulnerabilities detected' : 'Clear'}`, data.blocked ? 'error' : 'success'); break;
@@ -8115,13 +8174,77 @@ async function handleSend() {
                                 case 'packaging_completed': updatePhases('Verifying'); addLog(msg, 'success'); break;
                                 case 'verified': case 'run_completed': updatePhases('Completed'); addLog(msg, (data.type === 'verified' || data.status === 'verified') ? 'success' : 'warn'); break;
                                 case 'fatal_error': isFatal = true; updatePhases('Completed'); addLog(data.error || msg, 'error'); break;
-                                case 'result': finalResult = data.result; break;
+                                case 'result': stepResult = data.result; break;
                                 default: if (msg) addLog(msg, 'info');
                             }
                         } catch (e) {}
                     }
                 }
                 els.canvas.scrollTop = els.canvas.scrollHeight;
+            }
+            return stepResult;
+        };
+
+        try {
+            const initialReq = {
+                action: pendingRuntimeHeal ? 'self_heal_runtime' : 'build',
+                task: text,
+                files: payloadFiles,
+                isFollowUp: isFollowUpEdit,
+                planFirst: Boolean(window.__arixCoderPlanFirst),
+                visualEdit: pendingVisualEdit || undefined,
+                runtimeTelemetry: pendingRuntimeHeal ? pendingRuntimeHeal.telemetry : undefined,
+                projectMemory: window.ArixCoderWorkspace?.getActiveProjectMemory?.() || undefined,
+                outcomeStats: window.ArixCoderWorkspace?.getCoderOutcomeStats?.() || undefined,
+                stream: true,
+                permissions: { read: true, write: true, execute: true, network: 'limited' },
+                options: { maxRepairLoops: 2 }
+            };
+
+            finalResult = await streamCoderRequest(initialReq);
+
+            // Auto-resume stateful checkpoints seamlessly to break the 60s serverless timeout
+            let handoffCount = 0;
+            while (finalResult && finalResult.status === 'checkpoint_handoff' && finalResult.jobId && handoffCount < 4) {
+                handoffCount++;
+                finalResult = await streamCoderRequest({
+                    action: 'continue',
+                    jobId: finalResult.jobId,
+                    stream: true,
+                    permissions: { read: true, write: true, execute: true, network: 'limited' }
+                });
+            }
+
+            // Plan-First Approval Mode interactive checkpoint
+            if (finalResult && finalResult.status === 'awaiting_approval' && finalResult.jobId && window.ArixCoderWorkspace) {
+                resultEl.classList.remove('hidden');
+                resultEl.classList.add('flex');
+                const approvedNotes = await new Promise((resolve) => {
+                    window.ArixCoderWorkspace.renderPlanApprovalCard(resultEl, {
+                        jobId: finalResult.jobId,
+                        gear: finalResult.gear,
+                        blueprint: finalResult.blueprint,
+                        onApprove: (notes) => resolve({ approved: true, notes }),
+                        onCancel: () => resolve({ approved: false, notes: '' })
+                    });
+                });
+                if (approvedNotes.approved) {
+                    resultEl.innerHTML = '<div class="text-xs text-gray-500 font-medium">Blueprint approved — executing parallel code writers...</div>';
+                    finalResult = await streamCoderRequest({
+                        action: 'approve_plan',
+                        jobId: finalResult.jobId,
+                        approvedPlan: approvedNotes.notes || true,
+                        stream: true,
+                        permissions: { read: true, write: true, execute: true, network: 'limited' }
+                    });
+                    while (finalResult && finalResult.status === 'checkpoint_handoff' && finalResult.jobId && handoffCount < 4) {
+                        handoffCount++;
+                        finalResult = await streamCoderRequest({ action: 'continue', jobId: finalResult.jobId, stream: true });
+                    }
+                } else {
+                    addLog('Plan cancelled by user before code generation.', 'warn');
+                    finalResult = null;
+                }
             }
             
             spinnerEl.innerHTML = `<i class="ph-bold ${isFatal ? 'ph-warning-circle text-red-500' : 'ph-check-circle text-emerald-500'} text-2xl"></i>`;
@@ -8157,6 +8280,18 @@ async function handleSend() {
                     localStorage.setItem(`arix_coder_bundle_${assistantMsgObj.id}`, JSON.stringify(bundleCache));
                 } catch (_) {}
 
+                if (window.ArixCoderWorkspace) {
+                    window.ArixCoderWorkspace.saveCoderCheckpoint(currentChatId, {
+                        msgId: assistantMsgObj.id,
+                        label: text.slice(0, 80),
+                        files: finalResult.files,
+                        changedPaths: changedPathsList,
+                        gear: finalResult.gear?.gear || (isFollowUpEdit ? 'focused_feature' : 'full_team')
+                    });
+                    if (finalResult.ok) {
+                        window.ArixCoderWorkspace.recordCoderOutcome({ accepted: true, msgId: assistantMsgObj.id, note: 'build_verified' });
+                    }
+                }
                 resultEl.classList.remove('hidden');
                 resultEl.classList.add('flex');
                 resultEl.innerHTML = renderCoderResultInnerHtml(assistantMsgObj.id, persistedCoderBundle);
