@@ -144,54 +144,82 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS)
   }
 }
 
+function extractQueryTokens(query) {
+  return cleanQuery(query)
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(t => t.length > 2 && !STOP_WORDS.has(t));
+}
+
+function computeRelevanceHits(item, tokens) {
+  if (!tokens.length) return { hits: 1, ratio: 1 };
+  let urlSlug = '';
+  try {
+    urlSlug = decodeURIComponent(new URL(item.url).pathname).toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+  } catch {}
+  const haystack = `${String(item.title || '').toLowerCase()} ${urlSlug}`;
+  let hits = 0;
+  for (const t of tokens) {
+    const stem = t.length >= 5 ? t.slice(0, t.length - 1) : t;
+    if (haystack.includes(t) || (stem.length >= 4 && haystack.includes(stem))) {
+      hits++;
+    }
+  }
+  return { hits, ratio: hits / tokens.length };
+}
+
 function scoreCandidate(item, orientation = 'landscape', query = '') {
-  let score = 50;
+  let score = 40;
   const w = Number(item.width) || 0;
   const h = Number(item.height) || 0;
   const ratio = w > 0 && h > 0 ? w / h : 1.5;
 
-  if (w >= 1600) score += 24;
-  else if (w >= 1200) score += 18;
-  else if (w >= 850) score += 12;
+  if (w >= 1600) score += 18;
+  else if (w >= 1200) score += 14;
+  else if (w >= 850) score += 10;
   else if (w >= 600) score += 4;
   else if (w > 0 && w < 500) score -= 35;
 
   if (orientation === 'landscape') {
-    if (ratio >= 1.35 && ratio <= 2.1) score += 22;
-    else if (ratio >= 1.1 && ratio < 1.35) score += 10;
-    else if (ratio > 2.4) score -= 8;
-    else if (ratio < 0.95) score -= 20;
+    if (ratio >= 1.3 && ratio <= 2.15) score += 18;
+    else if (ratio >= 1.08 && ratio < 1.3) score += 8;
+    else if (ratio > 2.4) score -= 10;
+    else if (ratio < 0.95) score -= 22;
   } else if (orientation === 'portrait') {
-    if (ratio >= 0.55 && ratio <= 0.92) score += 22;
+    if (ratio >= 0.55 && ratio <= 0.92) score += 18;
     else if (ratio > 1.25) score -= 16;
   } else if (orientation === 'square') {
-    if (ratio >= 0.85 && ratio <= 1.2) score += 20;
+    if (ratio >= 0.85 && ratio <= 1.2) score += 16;
   }
 
-  // Keyless source quality bonuses
-  if (item.source === 'NASA Image Library') score += 15;
-  else if (item.source === 'Wikipedia') score += 14;
+  // Source quality bonuses
+  if (item.source === 'Wikipedia') score += 16;
+  else if (item.source === 'NASA Image Library') score += 14;
   else if (item.source === 'Wikimedia Commons') score += 12;
-  else if (item.source === 'Openverse') score += 12;
-  else if (item.source === 'Art Institute of Chicago' || item.source === 'Metropolitan Museum') score += 11;
-  else if (item.source === 'Library of Congress') score += 10;
+  else if (item.source === 'Openverse') score += 11;
+  else if (item.source === 'Art Institute of Chicago' || item.source === 'Metropolitan Museum') score += 9;
+  else if (item.source === 'Library of Congress') score += 8;
 
-  // Query token overlap with title/alt
-  const tokens = cleanQuery(query).toLowerCase().split(/\s+/).filter(t => t.length > 2 && !STOP_WORDS.has(t));
+  // Strict semantic relevance scoring (primary ranking signal)
+  const tokens = extractQueryTokens(query);
+  const { hits, ratio: matchRatio } = computeRelevanceHits(item, tokens);
   const titleLower = String(item.title || '').toLowerCase();
-  if (tokens.length && titleLower) {
-    let hits = 0;
-    for (const t of tokens) {
-      if (titleLower.includes(t)) hits++;
+
+  if (tokens.length > 0) {
+    if (hits === 0) {
+      // Unrelated image — heavy penalty so it is filtered out
+      score -= 80;
+    } else {
+      score += Math.round(matchRatio * 48) + Math.min(18, hits * 6);
     }
-    score += Math.min(22, hits * 6);
   }
 
-  // Slight penalty for scanned book pages or map-only files unless requested
-  if (/\b(page|scan|pdf|djvu|flag of|coat of arms)\b/i.test(titleLower) && !/\b(map|flag|document|manuscript)\b/i.test(query)) {
-    score -= 18;
+  // Penalize noisy non-photographic files unless explicitly requested
+  if (/\b(page|scan|pdf|djvu|flag of|coat of arms|emblem|seal of|signature|map of|locator map|blank map|diagram)\b/i.test(titleLower) && !/\b(map|flag|document|manuscript|diagram|emblem)\b/i.test(query)) {
+    score -= 28;
   }
 
+  item.relevanceHits = hits;
   return Math.round(score);
 }
 
@@ -502,8 +530,12 @@ export async function searchLiveImages({
     }
   }
 
-  combined.sort((a, b) => b.score - a.score);
-  return combined.slice(0, desired);
+  const queryTokens = extractQueryTokens(cleaned);
+  const relevantOnly = queryTokens.length > 0
+    ? combined.filter(c => (c.relevanceHits || 0) >= 1 && c.score >= 48)
+    : combined;
+  relevantOnly.sort((a, b) => b.score - a.score);
+  return relevantOnly.slice(0, desired);
 }
 
 function arrayBufferToBase64(buffer) {

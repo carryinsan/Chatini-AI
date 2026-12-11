@@ -166,12 +166,25 @@ function adjustHexBrightness(hex, delta) {
   return `#${parts.join('').toUpperCase()}`;
 }
 
-export function validateAndContrastGuardPalette(rawDesign, fallbackTheme) {
-  const fb = fallbackTheme || THEME_PALETTES[0];
+export function userRequestedDarkTheme(topic = '', context = '', themeId = '') {
+  const darkPresetIds = new Set(['obsidian-aurora', 'deep-cobalt', 'executive-gold', 'forest-ink']);
+  if (themeId && darkPresetIds.has(String(themeId).toLowerCase())) return true;
+  const text = `${topic} ${context}`.toLowerCase();
+  return /\b(dark\s*(mode|theme|background|style|deck|ppt|presentation|aesthetic)|black\s*background|midnight\s*theme|noir\s*theme|obsidian\s*theme)\b/i.test(text);
+}
+
+export function validateAndContrastGuardPalette(rawDesign, fallbackTheme, options = {}) {
+  const preferLight = options.preferLight !== false;
+  const fb = fallbackTheme || (preferLight ? THEME_PALETTES[1] : THEME_PALETTES[0]);
   if (!rawDesign || typeof rawDesign !== 'object') return { ...fb };
 
-  const bg = normalizeHex(rawDesign.bg, fb.bg);
-  const bgLum = hexLuminance(bg);
+  let bg = normalizeHex(rawDesign.bg, fb.bg);
+  let bgLum = hexLuminance(bg);
+  // Default to crisp light editorial theme unless user explicitly asked for dark mode
+  if (preferLight && bgLum <= 0.42) {
+    bg = fb.mode === 'light' ? fb.bg : '#FAF9F6';
+    bgLum = hexLuminance(bg);
+  }
   const mode = bgLum > 0.42 ? 'light' : 'dark';
 
   let surface = normalizeHex(rawDesign.surface, mode === 'light' ? '#FFFFFF' : adjustHexBrightness(bg, 14));
@@ -268,16 +281,18 @@ export function detectSlideCount(input) {
   return DEFAULT_SLIDE_COUNT;
 }
 
-function chooseFallbackTheme(topic, requestedThemeId = '') {
+function chooseFallbackTheme(topic, requestedThemeId = '', preferLight = true) {
   if (requestedThemeId && requestedThemeId !== 'auto' && requestedThemeId !== 'custom') {
     const exact = THEME_PALETTES.find(t => t.id === requestedThemeId || t.name.toLowerCase() === String(requestedThemeId).toLowerCase());
     if (exact) return exact;
   }
   const t = String(topic || '').toLowerCase();
-  if (/\b(academic|research|history|law|literature|education|school|policy|report)\b/.test(t)) return THEME_PALETTES[1];
+  if (preferLight) {
+    if (/\b(culture|art|food|travel|design|brand|story|humanities|luxury|wealth|lifestyle)\b/.test(t)) return THEME_PALETTES[5];
+    return THEME_PALETTES[1];
+  }
   if (/\b(climate|sustainability|biology|nature|environment|health|agriculture|green)\b/.test(t)) return THEME_PALETTES[4];
   if (/\b(finance|luxury|investor|revenue|strategy|board|executive|wealth|business)\b/.test(t)) return THEME_PALETTES[3];
-  if (/\b(culture|art|food|travel|design|brand|story|humanities)\b/.test(t)) return THEME_PALETTES[5];
   if (/\b(cloud|cyber|enterprise|data|saas|architecture|engineering)\b/.test(t)) return THEME_PALETTES[2];
   return THEME_PALETTES[0];
 }
@@ -787,7 +802,7 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
   const targets = slides.filter(s => s.needsImage);
   if (!targets.length) return slides;
 
-  sendLog(`Searching live open-web photography across 7 keyless archives for ${targets.length} visual slides...`);
+  sendLog('Finding matching visuals for your slides...');
 
   const concurrency = 5;
   let cursor = 0;
@@ -815,17 +830,21 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
           candidates = candidates.concat(broader);
         }
 
-        if (candidates.length < (isMulti ? 3 : 1)) {
-          const topicFallback = await searchLiveImages({
-            query: cleanString(topic, 60),
-            orientation: 'landscape',
-            count: wantCount,
-            excludeUrls: Array.from(usedUrls).concat(candidates.map(c => c.url))
-          });
-          candidates = candidates.concat(topicFallback);
-        }
-
-        if (candidates.length) {
+        // Only accept truly relevant images; if none match this slide, degrade cleanly to a structured layout instead of showing an unrelated photo
+        if (!candidates.length) {
+          slide.needsImage = false;
+          if (slide.layout === 'split_image_text' || slide.layout === 'split_text_image' || slide.layout === 'photo_collage_trio') {
+            slide.layout = (Array.isArray(slide.bullets) && slide.bullets.length >= 3) ? 'bento_grid' : 'bullet_points';
+            if (slide.layout === 'bento_grid' && (!Array.isArray(slide.columns) || !slide.columns.length)) {
+              slide.columns = slide.bullets.slice(0, 4).map((b, i) => ({
+                tag: `KEY POINT 0${i + 1}`,
+                heading: strictCharLimit(b.split(':')[0] || b, 38),
+                body: strictCharLimit(b.includes(':') ? b.split(':').slice(1).join(':') : b, 115),
+                points: []
+              }));
+            }
+          }
+        } else {
           const best = candidates.find(c => !usedUrls.has(c.url)) || candidates[0];
           usedUrls.add(best.url);
           slide.imageUrl = best.url;
@@ -1020,8 +1039,9 @@ Return strictly JSON:
 }`;
 
   const raw = await callLLMJson(prompt, null, 'DesignDirector', { temperature: 0.82, maxTokens: 800 });
-  const fallback = chooseFallbackTheme(topic);
-  const palette = validateAndContrastGuardPalette(raw, fallback);
+  const preferLight = !userRequestedDarkTheme(topic, requestedMood, '');
+  const fallback = chooseFallbackTheme(topic, '', preferLight);
+  const palette = validateAndContrastGuardPalette(raw, fallback, { preferLight });
 
   return new Response(JSON.stringify({ ok: true, palette }), {
     status: 200,
@@ -1071,7 +1091,8 @@ export default async function handler(req) {
 
   const requestedCount = detectSlideCount(body);
   const explicitThemeId = body?.themeId || body?.theme || '';
-  const fallbackTheme = chooseFallbackTheme(topic, explicitThemeId);
+  const preferLight = !userRequestedDarkTheme(topic, context, explicitThemeId);
+  const fallbackTheme = chooseFallbackTheme(topic, explicitThemeId, preferLight);
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -1087,7 +1108,7 @@ export default async function handler(req) {
       }, 8000);
 
       try {
-        sendLog(`Synthesizing bespoke custom visual DNA & ${requestedCount}-slide narrative arc...`);
+        sendLog(`Planning your ${requestedCount}-slide presentation...`);
 
         // Stage 1: Master Narrative Arc + Bespoke Live Custom Design System (NOT pre-defined sets!)
         const outlinePrompt = `You are a world-class Presentation Creative Director surpassing NotebookLM and Gamma.
@@ -1102,7 +1123,7 @@ Return strictly a JSON object:
   "audience": "Target audience",
   "customDesignSystem": {
     "name": "Bespoke 2-3 word art-direction name tailored specifically to this topic",
-    "mode": "dark or light (choose what feels most authentic and premium for this exact topic)",
+    "mode": "${preferLight ? 'light (clean, refined light editorial background like #FAF9F6, #F8FAFC, or #FCFAF5 with crisp #FFFFFF cards)' : 'dark (deep rich canvas)'}",
     "bg": "#RRGGBB (rich custom canvas background)",
     "surface": "#RRGGBB (distinct elevated card background)",
     "surfaceAlt": "#RRGGBB (subtle zebra/secondary tint)",
@@ -1133,7 +1154,7 @@ STRICT RULES:
 1. "outline" MUST contain EXACTLY ${requestedCount} slides numbered 1 to ${requestedCount}.
 2. Slide 1 MUST be "title_slide". Final slide (if ${requestedCount} >= 3) MUST be "closing_cta" or "full_image_quote".
 3. NEVER use the same layout on two consecutive slides. Craft a visually rich rhythm combining photography layouts (split_image_text, split_text_image, photo_collage_trio, stat_hero_split, case_study_spotlight, full_image_quote) with custom analytical visuals (data_chart, kpi_spotlight, process_chevron_flow, pros_cons_duel, swot_quadrant, funnel_pyramid, architectural_layers, comparison_matrix, timeline_roadmap, bento_grid).
-4. Every imageQuery must describe a real, tangible subject, place, object, historical event, or diagram findable on Wikipedia/Wikimedia/Openverse.`;
+4. Every imageQuery MUST be 2-4 concrete real-world nouns directly depicting what is written on THAT specific slide (e.g. 'New York Stock Exchange', 'silicon semiconductor wafer', 'solar farm panels'). NEVER use vague metaphors or abstract phrases.`;
 
         const outlineData = await callLLMJson(outlinePrompt, sendLog, 'CreativeDirector', { temperature: 0.6, maxTokens: 7000 });
         const deckTitle = strictCharLimit(outlineData?.title || topic, 90);
@@ -1143,9 +1164,9 @@ STRICT RULES:
         const useExplicitPreset = Boolean(explicitThemeId && explicitThemeId !== 'auto' && explicitThemeId !== 'custom' && THEME_PALETTES.some(t => t.id === explicitThemeId));
         const theme = useExplicitPreset
           ? fallbackTheme
-          : validateAndContrastGuardPalette(outlineData?.customDesignSystem, fallbackTheme);
+          : validateAndContrastGuardPalette(outlineData?.customDesignSystem, fallbackTheme, { preferLight });
 
-        sendLog(`Crafted bespoke atelier identity "${theme.name}" (${theme.mode} mode • ${theme.fontPairingName || theme.headingFont} • ${theme.texture || theme.motif} texture).`);
+        sendLog('Designing your custom visual style...');
 
         let outline = Array.isArray(outlineData?.outline) ? outlineData.outline : [];
         if (outline.length < requestedCount) {
@@ -1168,7 +1189,7 @@ STRICT RULES:
           batches.push(outline.slice(i, i + BATCH_SIZE));
         }
 
-        sendLog(`Authoring ${requestedCount} bespoke visual slides across ${batches.length} parallel studio batch${batches.length > 1 ? 'es' : ''}...`);
+        sendLog(`Writing your ${requestedCount} slides...`);
 
         const batchPromises = batches.map(async (batch, bIdx) => {
           const batchPrompt = `You are authoring slides ${batch[0].slideNumber}–${batch[batch.length - 1].slideNumber} of a bespoke ${requestedCount}-slide 16:9 presentation titled "${deckTitle}".
@@ -1235,7 +1256,7 @@ Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather tha
 
         const imagesFound = slides.reduce((acc, s) => acc + (s.secondaryImages?.length ? s.secondaryImages.length : (s.imageUrl ? 1 : 0)), 0);
         const uniqueArchetypes = new Set(slides.map(s => s.layout)).size;
-        sendLog(`Finalized ${slides.length} bespoke slides (${uniqueArchetypes} distinct layouts, ${imagesFound} keyless live photos).`);
+        sendLog('Finishing your presentation...');
 
         const payload = {
           metadata: {
