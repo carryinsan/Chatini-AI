@@ -1915,7 +1915,11 @@
         }));
       }
       if (enc.encode(JSON.stringify(clone)).byteLength > maxBytes && Array.isArray(clone.sources)) {
-        clone.sources = clone.sources.slice(0, 20);
+        clone.sources = clone.sources.slice(0, 150).map((s) => ({
+          url: s.url, domain: s.domain, title: String(s.title || '').slice(0, 140),
+          confidence: s.confidence, wave: s.wave, fullExtracted: Boolean(s.fullExtracted),
+          snippet: String(s.snippet || '').slice(0, 160)
+        }));
       }
       return clone;
     }
@@ -1993,7 +1997,7 @@
           extra: {
             mode: 'pilot',
             seq: Number.isFinite(Number(m.seq)) ? Number(m.seq) : idx,
-            sources: Array.isArray(m.sources) ? m.sources.slice(0, 48) : [],
+            sources: Array.isArray(m.sources) ? m.sources.slice(0, 150) : [],
             ...(m.pilotPayload ? { pilotPayload: compactPilotPayloadForStorage(m.pilotPayload, 160000) } : {})
           }
         }));
@@ -2791,7 +2795,7 @@
         let host = '';
         try { host = new URL(s.url).hostname.replace(/^www\./, ''); } catch {}
         const conf = Number(s.confidence || 0);
-        const confHtml = conf >= 50 ? `<span class="conf-badge">${conf}%</span>` : '';
+        const confHtml = conf >= 40 ? `<span class="conf-badge">${conf}%</span>` : '';
         return `<a class="source-pill" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.title || s.url)}${conf ? ` · Confidence ${conf}/100` : ''}">
           <strong style="color:var(--accent);">[${i + 1}]</strong>
           <span>${escapeHtml(s.title || host || s.url)}</span>
@@ -2829,7 +2833,7 @@
         if (!host) { try { host = new URL(s.url).hostname.replace(/^www\./, ''); } catch {} }
         const conf = Number(s.confidence || 0);
         const turnTag = s.wave ? `<span class="summary-meta-pill">Turn ${Number(s.wave)}</span>` : '';
-        const aiTag = s.aiVerified ? `<span class="summary-meta-pill" style="background:#ECFDF5;border-color:#A7F3D0;color:#047857;">AI Verified</span>` : '';
+        const aiTag = s.fullExtracted ? `<span class="summary-meta-pill" style="background:#ECFDF5;border-color:#A7F3D0;color:#047857;">Full Text</span>` : '';
         const confTag = conf ? `<span class="conf-badge">${conf}%</span>` : '';
         return `<a class="all-source-row" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">
           <div class="all-source-top">
@@ -3359,7 +3363,7 @@
         // PASS 2..N: ADAPTIVE STEP EXECUTION LOOP (BYPASSES 60s SERVERLESS LIMITS)
         let guardLoops = 0;
         let nextAction = planRes.nextAction;
-        while (nextAction === 'step' && !stopRequested && guardLoops < 26) {
+        while (nextAction === 'step' && !stopRequested && guardLoops < 38) {
           guardLoops++;
           const pendingStep = (state.steps || []).find((s) => s.status === 'pending');
           const stepPhase = pendingStep ? resolveStepPhase(pendingStep) : 'thinking';

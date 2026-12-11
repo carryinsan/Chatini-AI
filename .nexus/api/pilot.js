@@ -34,10 +34,9 @@ import {
 const ARIX_CRAWLER_HOST = (process.env.ARIX_CRAWLER_URL || 'https://arix-web-crawler-chi.vercel.app').replace(/\/+$/, '');
 const ARIX_DISCOVERY_URL = process.env.ARIX_SEARCH_FALLBACK_URL || 'https://web-crawler-pink.vercel.app/api/crawler';
 
-const MIN_QUERIES_PER_SEARCH_TURN = 30;
-const MAX_SEARCH_TURNS = 20;
-const PRIMARY_MIN_CONFIDENCE = 20;
-const SOURCE_CONFIDENCE_THRESHOLD = 52;
+const MIN_QUERIES_PER_SEARCH_TURN = 45;
+const MAX_SEARCH_TURNS = 30;
+const SOURCE_CONFIDENCE_THRESHOLD = 40;
 
 const GEMINI_MODEL = process.env.ARIX_PILOT_GEMINI_MODEL || process.env.ARIX_GEMINI_MODEL || 'gemini-2.5-flash';
 const GEMINI_KEYS = [
@@ -268,14 +267,18 @@ function buildFullWriterDossier(state, attCtx = { textContext: '', fileList: [] 
     sections.push(`=== ARIX TOOLS SANDBOX EXECUTION RESULTS ===\n${runLines.join('\n')}`);
   }
 
-  const acceptedSources = (Array.isArray(state.sources) ? state.sources : []).filter((s) => s.accepted !== false);
+  const acceptedSources = (Array.isArray(state.sources) ? state.sources : [])
+    .filter((s) => s && s.accepted !== false && (Number(s.confidence) || 0) >= SOURCE_CONFIDENCE_THRESHOLD)
+    .sort((a, b) => ((Number(b.confidence) || 0) - (Number(a.confidence) || 0)) || (Number(Boolean(b.fullExtracted)) - Number(Boolean(a.fullExtracted))));
   if (acceptedSources.length) {
-    const sourceBlocks = acceptedSources.map((s, i) => {
-      const body = clampText(s.excerpt || s.snippet || '', 2400);
-      const confTag = s.confidence ? ` | Confidence: ${s.confidence}/100` : '';
+    const writerSources = acceptedSources.slice(0, 40);
+    const sourceBlocks = writerSources.map((s, i) => {
+      const limit = i < 18 ? 2200 : 380;
+      const body = clampText(i < 18 ? (s.excerpt || s.snippet || '') : (s.snippet || s.excerpt || ''), limit);
+      const confTag = s.confidence ? ` | Confidence: ${s.confidence}%` : '';
       return `[${i + 1}] ${s.title || s.url}${confTag}\nURL: ${s.url}\n${body}`;
     });
-    sections.push(`=== ACCEPTED HIGH-CONFIDENCE SOURCES (${acceptedSources.length}) ===\n${sourceBlocks.join('\n\n')}`);
+    sections.push(`=== ACCEPTED SOURCES (${writerSources.length} of ${acceptedSources.length} total, >= ${SOURCE_CONFIDENCE_THRESHOLD}% confidence, ranked best-first) ===\n${sourceBlocks.join('\n\n')}`);
   }
 
   const artifactLines = [];
@@ -511,7 +514,7 @@ function queryAnchoredToTopic(query, signals) {
   return false;
 }
 
-async function generateDistinct30Queries(goal, seedQueries = [], waveIndex = 1, existingTitles = []) {
+async function generateDistinctQueries(goal, seedQueries = [], waveIndex = 1, existingTitles = []) {
   const signals = extractPromptSignals(goal);
   const dedup = new Map();
   const addQ = (q, requireAnchor = false) => {
@@ -525,7 +528,7 @@ async function generateDistinct30Queries(goal, seedQueries = [], waveIndex = 1, 
   for (const q of (Array.isArray(seedQueries) ? seedQueries : [])) addQ(q, false);
 
   if (dedup.size < MIN_QUERIES_PER_SEARCH_TURN) {
-    const needed = Math.max(MIN_QUERIES_PER_SEARCH_TURN + 6, 36);
+    const needed = Math.max(MIN_QUERIES_PER_SEARCH_TURN + 5, 50);
     const todayYear = new Date().getFullYear();
     const qRes = await runLLM({
       systemPrompt: `You are an elite precision search strategist. Generate ${needed} laser-focused, genuinely DISTINCT web search queries that strictly eliminate irrelevant results.
@@ -534,17 +537,17 @@ CRITICAL PRECISION RULES:
 1. First identify the exact core subject, entities, constraints, metrics, geography, or timeframe in the user's prompt.
 2. EVERY SINGLE QUERY MUST stay 100% anchored to the exact core subject/entities—never drift into generic, tangential, or broad background topics.
 3. Use exact entity names, technical terms, and quoted disambiguating phrases (e.g., "exact name") whenever a term could be ambiguous.
-4. Make every query target a distinct high-signal angle directly needed to answer the prompt: primary/official documentation, verified ${todayYear}/${todayYear - 1} data & statistics, authoritative studies/papers, exact specifications, direct comparisons, credible reviews/benchmarks, regulatory/official filings, pricing/economics, and known limitations.
+4. Make every query target a distinct high-signal angle directly needed to answer the prompt: primary/official documentation, verified ${todayYear}/${todayYear - 1} data & statistics, authoritative studies/papers, exact specifications, direct comparisons, credible reviews/benchmarks, regulatory/official filings, pricing/economics, market/adoption figures, and known limitations.
 5. Keep queries crisp (4-12 words each) and optimized for real search engines—no conversational sentences.
-6. Return ONLY valid JSON: {"coreSubject": "...", "queries": ["query 1", "query 2", ...]} with at least 32 distinct non-redundant queries.`,
+6. Return ONLY valid JSON: {"coreSubject": "...", "queries": ["query 1", "query 2", ...]} with at least ${MIN_QUERIES_PER_SEARCH_TURN} distinct non-redundant queries.`,
       userPrompt: `Original prompt: ${goal}
 Search turn #: ${waveIndex}
 Seed queries: ${Array.from(dedup.values()).join(' | ') || 'none'}
-${existingTitles.length ? `Already covered sources (target NEW sub-questions/missing facts ONLY): ${existingTitles.slice(-10).join('; ')}` : ''}`,
+${existingTitles.length ? `Already covered sources (target NEW sub-questions/missing facts ONLY): ${existingTitles.slice(-12).join('; ')}` : ''}`,
       jsonMode: true,
       temperature: 0.25,
-      maxTokens: 2000,
-      timeoutMs: 12000
+      maxTokens: 2600,
+      timeoutMs: 13000
     }).catch(() => null);
 
     const parsed = extractJsonObject(qRes?.text);
@@ -579,6 +582,16 @@ ${existingTitles.length ? `Already covered sources (target NEW sub-questions/mis
         `"${coreTopic}" methodology`,
         `"${coreTopic}" pros cons`,
         `"${coreTopic}" survey findings`,
+        `"${coreTopic}" market data ${year}`,
+        `"${coreTopic}" technical specs`,
+        `"${coreTopic}" real world results`,
+        `"${coreTopic}" independent testing`,
+        `"${coreTopic}" regulatory guidance`,
+        `"${coreTopic}" adoption trends ${year}`,
+        `"${coreTopic}" risks challenges`,
+        `"${coreTopic}" future outlook ${year + 1}`,
+        `"${coreTopic}" official whitepaper`,
+        `"${coreTopic}" peer reviewed study`,
         `${coreTopic} primary source ${year}`,
         `${coreTopic} verified numbers`,
         `${coreTopic} technical overview`,
@@ -588,7 +601,12 @@ ${existingTitles.length ? `Already covered sources (target NEW sub-questions/mis
         `${coreTopic} deep dive`,
         `${coreTopic} recent news ${year}`,
         `${coreTopic} breakdown`,
-        `${coreTopic} summary facts`
+        `${coreTopic} summary facts`,
+        `${coreTopic} architecture design`,
+        `${coreTopic} quantitative analysis`,
+        `${coreTopic} comparative data`,
+        `${coreTopic} verified review ${year}`,
+        `${coreTopic} authoritative guide`
       ];
       for (const f of facets) {
         if (dedup.size >= MIN_QUERIES_PER_SEARCH_TURN) break;
@@ -597,10 +615,10 @@ ${existingTitles.length ? `Already covered sources (target NEW sub-questions/mis
     }
   }
 
-  return Array.from(dedup.values()).slice(0, 36);
+  return Array.from(dedup.values()).slice(0, 50);
 }
 
-async function discoverUrlsViaArixCrawler(query, count = 6) {
+async function discoverUrlsViaArixCrawler(query, count = 8) {
   const cleanQ = String(query || '').trim();
   if (!cleanQ) return [];
   try {
@@ -639,11 +657,12 @@ async function runWithConcurrency(items, concurrency, fn) {
   return results;
 }
 
+// 100% DETERMINISTIC ALGORITHMIC SOURCE RANKER (ZERO AI TOKENS, STRICT RELEVANCE GATING)
 function scoreSourceConfidence(candidate, signals) {
   const host = getHostname(candidate.url);
   if (!host) return 0;
 
-  // Reject spam / low-trust / social noise domains immediately (< 20%)
+  // Immediate spam / low-trust / utility-page rejection
   if (LOW_CONFIDENCE_DOMAINS.has(host)) return 10;
   for (const bad of LOW_CONFIDENCE_DOMAINS) {
     if (host.endsWith(`.${bad}`)) return 10;
@@ -668,10 +687,10 @@ function scoreSourceConfidence(candidate, signals) {
   let relScore = 45;
   if (keywords.length) {
     let weightedHits = 0;
-    const denom = Math.min(keywords.length, 8) * 2.0;
+    const denom = Math.min(keywords.length, 8) * 2.1;
     for (const kw of keywords.slice(0, 14)) {
-      if (titleLow.includes(kw)) weightedHits += 2.2;
-      else if (urlLow.includes(kw)) weightedHits += 1.5;
+      if (titleLow.includes(kw)) weightedHits += 2.4;
+      else if (urlLow.includes(kw)) weightedHits += 1.6;
       else if (snippetLow.includes(kw)) weightedHits += 1.0;
     }
     let bigramBonus = 0;
@@ -685,29 +704,30 @@ function scoreSourceConfidence(candidate, signals) {
       for (const e of entities) {
         if (hay.includes(e)) entHits++;
       }
-      entityBonus = Math.round((entHits / Math.min(entities.length, 4)) * 18);
+      entityBonus = Math.round((entHits / Math.min(entities.length, 4)) * 20);
     }
-    relScore = Math.min(100, Math.round((weightedHits / Math.max(denom, 1)) * 75 + Math.min(24, bigramBonus) + Math.min(18, entityBonus)));
+    relScore = Math.min(100, Math.round((weightedHits / Math.max(denom, 1)) * 74 + Math.min(24, bigramBonus) + Math.min(20, entityBonus)));
   }
 
-  // Hard relevance gate: irrelevant pages CANNOT coast on domain authority!
-  if (relScore < 15) return Math.min(14, relScore);
+  // Hard relevance gates: irrelevant or barely tangential pages NEVER reach 40%!
+  if (relScore < 20) return Math.min(18, relScore);
+  if (relScore < 34) return Math.min(35, Math.round(relScore * 1.02));
 
-  // 2. Domain authority (scaled by relevance so off-topic high-DA pages stay low)
+  // 2. Domain authority (scaled by relevance so off-topic high-DA pages cannot coast)
   const isAuthSuffix = HIGH_AUTHORITY_SUFFIXES.some((sfx) => host.endsWith(sfx));
   const isAuthDomain = HIGH_AUTHORITY_DOMAINS.has(host) || Array.from(HIGH_AUTHORITY_DOMAINS).some((d) => host.endsWith(`.${d}`));
-  let rawAuth = 4;
+  let rawAuth = 5;
   if (isAuthSuffix) rawAuth = 22;
   else if (isAuthDomain) rawAuth = 18;
-  else if (host.endsWith('.org')) rawAuth = 10;
-  const authPts = Math.round(rawAuth * (0.25 + 0.75 * (relScore / 100)));
+  else if (host.endsWith('.org')) rawAuth = 11;
+  const authPts = Math.round(rawAuth * (0.3 + 0.7 * (relScore / 100)));
 
-  // 3. Cross-query consensus (scaled by relevance)
+  // 3. Cross-query consensus across 45+ distinct queries (scaled by relevance)
   const hits = Math.max(1, Number(candidate.hitCount || 1));
-  const rawConsensus = Math.min(22, (hits - 1) * 8 + 4);
-  const consensusPts = Math.round(rawConsensus * (0.3 + 0.7 * (relScore / 100)));
+  const rawConsensus = Math.min(22, (hits - 1) * 6 + 5);
+  const consensusPts = Math.round(rawConsensus * (0.35 + 0.65 * (relScore / 100)));
 
-  // 4. Relevance points (up to 48 pts — the dominant factor!)
+  // 4. Topical relevance dominant weight (up to 48 pts)
   const relPts = Math.round(relScore * 0.48);
 
   // 5. Content richness & freshness (up to 8 pts)
@@ -721,81 +741,58 @@ function scoreSourceConfidence(candidate, signals) {
   if (/\/(tag|tags|category|categories|archive|search)\b/i.test(candidate.url)) score -= 14;
   if (candidate.url.length > 220) score -= 6;
 
-  // Secondary cap for weak topical relevance
-  if (relScore < 30) score = Math.min(score, 34);
-
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 
-// ULTRA-LOW-TOKEN SECONDARY AI VERIFICATION: sends ONLY numbered URLs (no titles/snippets)
-// for every candidate >= 20% primary score, returning compact approved index numbers!
-async function verifyCandidateUrlsWithAI(goal, candidates = [], maxApproved = 12) {
-  if (!Array.isArray(candidates) || !candidates.length) {
-    return { approved: [], aiVerified: false };
-  }
-  const batch = candidates.slice(0, 45);
-  const urlLines = batch.map((c, i) => `${i + 1}|${c.url}`).join('\n');
-
-  const res = await runLLM({
-    systemPrompt: `You are a strict URL relevance & authority verifier. You receive ONLY a user prompt and a numbered list of URLs.
-Select ONLY the URLs whose domain and URL path/slug are genuinely relevant, authoritative, and directly useful for answering the user prompt.
-Reject off-topic, clickbait, generic homepages, forums/spam, or unrelated pages.
-Order the approved indices from BEST/MOST RELEVANT first (max ${maxApproved}).
-Return ONLY compact JSON: {"keep":[1,4,7]}`,
-    userPrompt: `Prompt: ${clampText(goal, 500)}\nURLs:\n${urlLines}`,
-    jsonMode: true,
-    temperature: 0.05,
-    maxTokens: 220,
-    timeoutMs: 9000
-  }).catch(() => null);
-
-  const parsed = extractJsonObject(res?.text);
-  const rawKeep = Array.isArray(parsed?.keep) ? parsed.keep : (Array.isArray(parsed) ? parsed : null);
-  if (!Array.isArray(rawKeep)) {
-    return { approved: null, aiVerified: false };
-  }
-
-  const seen = new Set();
-  const approved = [];
-  for (const idxVal of rawKeep) {
-    const idx = Number(idxVal) - 1;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= batch.length || seen.has(idx)) continue;
-    seen.add(idx);
-    approved.push({ ...batch[idx], aiRank: approved.length + 1, aiVerified: true });
-    if (approved.length >= maxApproved) break;
-  }
-  return { approved, aiVerified: true };
-}
-
-async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
+async function extractPagesViaArixCrawler(urls = [], maxPages = 10) {
   const targetUrls = (Array.isArray(urls) ? urls : []).filter((u) => /^https?:\/\//i.test(u)).slice(0, maxPages);
   if (!targetUrls.length) return [];
 
-  try {
-    const res = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ urls: targetUrls }),
-      signal: AbortSignal.timeout(12000)
-    });
-    if (res.ok) {
-      const data = await res.json().catch(() => null);
-      const pages = Array.isArray(data?.results) ? data.results
-        : (Array.isArray(data?.pages) ? data.pages : (Array.isArray(data) ? data : []));
-      if (pages.length) {
-        return pages
-          .map((p) => ({
-            url: String(p?.url || '').trim(),
-            title: String(p?.title || '').trim(),
-            text: clampText(p?.markdown || p?.text || p?.content || p?.body || '', 6500)
-          }))
-          .filter((p) => p.url && p.text.length > 80);
-      }
-    }
-  } catch {}
+  // Split into parallel chunks of 6 so larger extraction batches stay fast & reliable
+  const chunks = [];
+  for (let i = 0; i < targetUrls.length; i += 6) {
+    chunks.push(targetUrls.slice(i, i + 6));
+  }
 
+  const chunkResults = await Promise.allSettled(
+    chunks.map(async (chunk) => {
+      try {
+        const res = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urls: chunk }),
+          signal: AbortSignal.timeout(12000)
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const pages = Array.isArray(data?.results) ? data.results
+            : (Array.isArray(data?.pages) ? data.pages : (Array.isArray(data) ? data : []));
+          if (pages.length) {
+            return pages
+              .map((p) => ({
+                url: String(p?.url || '').trim(),
+                title: String(p?.title || '').trim(),
+                text: clampText(p?.markdown || p?.text || p?.content || p?.body || '', 6500)
+              }))
+              .filter((p) => p.url && p.text.length > 80);
+          }
+        }
+      } catch {}
+      return [];
+    })
+  );
+
+  const collected = [];
+  for (const r of chunkResults) {
+    if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+      collected.push(...r.value);
+    }
+  }
+  if (collected.length) return collected;
+
+  // Fallback GET extraction if batch POST returned nothing
   const settled = await Promise.allSettled(
-    targetUrls.slice(0, 4).map(async (u) => {
+    targetUrls.slice(0, 6).map(async (u) => {
       const res = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler?url=${encodeURIComponent(u)}`, {
         method: 'GET',
         signal: AbortSignal.timeout(7000)
@@ -817,12 +814,13 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
     .map((s) => s.value);
 }
 
-async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls = [], waveIndex = 1, existingTitles = [], maxPagesPerWave = 6 }) {
-  const queries = await generateDistinct30Queries(goal, seedQueries, waveIndex, existingTitles);
+async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls = [], waveIndex = 1, existingTitles = [], maxPagesPerWave = 10 }) {
+  const queries = await generateDistinctQueries(goal, seedQueries, waveIndex, existingTitles);
   const existingSet = new Set((existingUrls || []).map(normalizeUrlKey));
   const promptSignals = extractPromptSignals(goal);
 
-  const batches = await runWithConcurrency(queries, 10, (q) => discoverUrlsViaArixCrawler(q, 6));
+  // Run all 45-50 distinct queries concurrently in bounded batches of 15
+  const batches = await runWithConcurrency(queries, 15, (q) => discoverUrlsViaArixCrawler(q, 8));
 
   const candidateMap = new Map();
   let rawCandidates = 0;
@@ -850,88 +848,58 @@ async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls
     }
   }
 
-  // PRIMARY PASS: Relevance-gated confidence score; strictly remove anything below 20%
+  // 100% ALGORITHMIC SCORING & SORTING — STRICTLY KEEP >= 40% CONFIDENCE
   const scored = Array.from(candidateMap.values()).map((c) => ({
     ...c,
-    primaryConfidence: scoreSourceConfidence(c, promptSignals),
-    confidence: 0
+    confidence: scoreSourceConfidence(c, promptSignals)
   }));
-  for (const c of scored) c.confidence = c.primaryConfidence;
   scored.sort((a, b) => b.confidence - a.confidence || b.hitCount - a.hitCount);
 
   let rejectedCount = 0;
-  const aboveFloor = [];
-  const preDomainCounts = new Map();
+  const acceptedCandidates = [];
+  const domainCounts = new Map();
+
   for (const c of scored) {
-    if (c.confidence < PRIMARY_MIN_CONFIDENCE) {
+    if (c.confidence < SOURCE_CONFIDENCE_THRESHOLD) {
       rejectedCount++;
       continue;
     }
-    const dc = preDomainCounts.get(c.domain) || 0;
+    const dc = domainCounts.get(c.domain) || 0;
     if (dc >= 3) {
       rejectedCount++;
       continue;
     }
-    preDomainCounts.set(c.domain, dc + 1);
-    aboveFloor.push(c);
+    domainCounts.set(c.domain, dc + 1);
+    acceptedCandidates.push(c);
+    if (acceptedCandidates.length >= 25) break;
   }
 
-  // SECONDARY PASS (URL-ONLY, ULTRA-LOW TOKEN): AI approves best URLs regardless of primary score (for all >= 20%)
-  const secRes = await verifyCandidateUrlsWithAI(goal, aboveFloor, 12);
-  let approvedPool = [];
-  if (secRes.aiVerified && Array.isArray(secRes.approved)) {
-    approvedPool = secRes.approved;
-    rejectedCount += Math.max(0, aboveFloor.length - approvedPool.length);
-  } else {
-    for (const c of aboveFloor) {
-      if (c.confidence >= SOURCE_CONFIDENCE_THRESHOLD && approvedPool.length < 12) {
-        approvedPool.push({ ...c, aiVerified: false });
-      } else {
-        rejectedCount++;
-      }
-    }
-  }
-
-  // Deduplicate domain cap (max 2 per domain in final accepted set)
-  const finalCandidates = [];
-  const finalDomainCounts = new Map();
-  for (const c of approvedPool) {
-    const dc = finalDomainCounts.get(c.domain) || 0;
-    if (dc >= 2) {
-      rejectedCount++;
-      continue;
-    }
-    finalDomainCounts.set(c.domain, dc + 1);
-    finalCandidates.push(c);
-  }
-
-  // EXTRACTION ONLY ON FINAL AI-APPROVED URLs
-  const urlsToExtract = finalCandidates.slice(0, maxPagesPerWave).map((d) => d.url);
+  const urlsToExtract = acceptedCandidates.slice(0, maxPagesPerWave).map((d) => d.url);
   const crawled = await extractPagesViaArixCrawler(urlsToExtract, maxPagesPerWave);
   const crawledMap = new Map(crawled.map((c) => [normalizeUrlKey(c.url), c]));
 
   const verifiedSources = [];
-  for (const d of finalCandidates) {
+  for (const d of acceptedCandidates) {
     const hit = crawledMap.get(normalizeUrlKey(d.url));
     const isBoilerplateWall = hit?.text && /enable javascript|access denied|403 forbidden|captcha|subscribe to continue reading/i.test(hit.text.slice(0, 400)) && hit.text.length < 500;
     if (isBoilerplateWall && d.snippet.length < 80) {
       rejectedCount++;
       continue;
     }
-    const aiBoost = d.aiVerified ? Math.max(8, 22 - ((d.aiRank || 1) - 1) * 2) : 0;
-    const extractBoost = (hit?.text && !isBoilerplateWall) ? 6 : 0;
-    const finalConf = Math.min(99, Math.max(d.aiVerified ? 58 : d.confidence, Math.round(d.confidence * 0.72 + aiBoost + extractBoost)));
-
+    const finalConf = Math.min(100, d.confidence + (hit?.text && !isBoilerplateWall ? 5 : 0));
+    if (finalConf < SOURCE_CONFIDENCE_THRESHOLD) {
+      rejectedCount++;
+      continue;
+    }
     verifiedSources.push({
       url: d.url,
       domain: d.domain,
       title: hit?.title || d.title || d.url,
       snippet: clampText(d.snippet, 420),
-      excerpt: (hit?.text && !isBoilerplateWall) ? clampText(hit.text, 3800) : clampText(d.snippet, 900),
+      excerpt: (hit?.text && !isBoilerplateWall) ? clampText(hit.text, 3600) : clampText(d.snippet, 900),
       confidence: finalConf,
       hitCount: d.hitCount,
       wave: waveIndex,
-      aiVerified: Boolean(d.aiVerified),
       accepted: true,
       fullExtracted: Boolean(hit?.text && !isBoilerplateWall)
     });
@@ -945,7 +913,6 @@ async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls
     rawCandidates,
     uniqueScreened: scored.length,
     rejectedCount,
-    aiVerifiedBatch: secRes.aiVerified,
     extractedCount: crawled.length,
     sources: verifiedSources
   };
@@ -965,21 +932,27 @@ function buildCompactState(state) {
     safe.originalPrompt = String(safe.goal);
   }
   if (Array.isArray(safe.sources)) {
-    // Keep strictly accepted sources sorted by best confidence & extraction first (up to 60 sources)
+    // Keep strictly accepted >= 40% sources, deduplicated & sorted best-first (up to 150 sources)
+    const seenUrls = new Set();
     safe.sources = safe.sources
-      .filter((s) => s && s.accepted !== false)
+      .filter((s) => {
+        if (!s || s.accepted === false || (Number(s.confidence) || 0) < SOURCE_CONFIDENCE_THRESHOLD) return false;
+        const k = normalizeUrlKey(s.url);
+        if (!k || seenUrls.has(k)) return false;
+        seenUrls.add(k);
+        return true;
+      })
       .sort((a, b) => ((Number(b.confidence) || 0) - (Number(a.confidence) || 0)) || (Number(Boolean(b.fullExtracted)) - Number(Boolean(a.fullExtracted))))
-      .slice(0, 60)
-      .map((s) => ({
+      .slice(0, 150)
+      .map((s, idx) => ({
         url: s.url,
         domain: s.domain || getHostname(s.url),
         title: String(s.title || '').slice(0, 200),
         snippet: String(s.snippet || '').slice(0, 420),
-        excerpt: String(s.excerpt || '').slice(0, 2800),
-        confidence: Number(s.confidence || 75),
+        excerpt: idx < 24 ? String(s.excerpt || '').slice(0, 2600) : String(s.snippet || '').slice(0, 420),
+        confidence: Number(s.confidence || 70),
         hitCount: Number(s.hitCount || 1),
         wave: Number(s.wave || 1),
-        aiVerified: Boolean(s.aiVerified),
         accepted: true,
         fullExtracted: Boolean(s.fullExtracted)
       }));
@@ -1016,7 +989,7 @@ CRITICAL RULE — NO COMPULSORY TOOLS:
 - If the user's request can be answered completely and accurately through direct reasoning, writing, editing, explanation, brainstorming, translation, or inline code without external tools (and focusMode is "auto"), return "steps": [] so Pilot goes directly to the high-precision writer pass!
 
 Available OPTIONAL step types (pick ONLY what this task truly needs):
-- "search_crawl": Deep live web search (runs 30+ distinct queries per turn, confidence-filters sources, removes low-confidence results). Use ONLY when live/current/external web facts or verified citations are needed. Params: { "queries": ["angle 1", "angle 2", ...] }
+- "search_crawl": Deep live web search (runs 45+ distinct queries per turn, algorithmically ranks sources (>= 40% confidence), removes low-confidence results). Use ONLY when live/current/external web facts or verified citations are needed. Params: { "queries": ["angle 1", "angle 2", ...] }
 - "analyze": Deep multimodal/data/document analysis of attached images, PDFs, audio, video, CSVs, code, or cross-checking gathered research. Params: { "focus": "what to analyze" }
 - "compute": Deterministic math, statistics, SQL, DataFrame, spreadsheet, finance, unit/date conversion, simulation, geo, or graph computation via Arix Sites (https://arix-sites.vercel.app/). Params: { "calls": [{ "label": "short name", "tool": "<tool-id>", "input": { ... } }] }
   Valid Arix Sites tool IDs: ${sitesSummary}
@@ -1195,7 +1168,7 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
         const seedQueries = Array.isArray(step.params?.queries) ? step.params.queries : [];
         const existingUrls = (state.sources || []).map((s) => s.url);
         const existingTitles = (state.sources || []).map((s) => s.title).filter(Boolean);
-        const maxPages = state.depth === 'exhaustive' ? 7 : (state.depth === 'deep' ? 6 : 4);
+        const maxPages = state.depth === 'exhaustive' ? 12 : (state.depth === 'deep' ? 10 : 8);
 
         const wave = await runHighPrecisionSearchWave({
           goal: state.originalPrompt || state.goal,
@@ -1207,7 +1180,17 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
         });
 
         state.crawlWaves = currentWave;
-        state.sources = [...(state.sources || []), ...wave.sources];
+        const mergedMap = new Map();
+        for (const s of [...(state.sources || []), ...wave.sources]) {
+          const k = normalizeUrlKey(s.url);
+          if (!k) continue;
+          const prev = mergedMap.get(k);
+          if (!prev || (Number(s.confidence) || 0) > (Number(prev.confidence) || 0)) {
+            mergedMap.set(k, s);
+          }
+        }
+        state.sources = Array.from(mergedMap.values())
+          .sort((a, b) => ((Number(b.confidence) || 0) - (Number(a.confidence) || 0)) || (Number(Boolean(b.fullExtracted)) - Number(Boolean(a.fullExtracted))));
         state.searchStats = {
           totalQueriesRun: (state.searchStats?.totalQueriesRun || 0) + wave.queriesRun,
           totalCandidatesScreened: (state.searchStats?.totalCandidatesScreened || 0) + wave.uniqueScreened,
@@ -1223,12 +1206,12 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
         step.rejectedCount = wave.rejectedCount;
         step.note = `${wave.queriesRun} queries · +${wave.sources.length} accepted · Total: ${state.sources.length} source${state.sources.length === 1 ? '' : 's'} (${wave.rejectedCount} filtered)`;
 
-        // Adaptive follow-up search turn (up to MAX_SEARCH_TURNS = 20, stops as soon as gaps are closed)
+        // Adaptive follow-up search turn (up to MAX_SEARCH_TURNS = 30, stops as soon as gaps are closed)
         const maxWaves = state.depth === 'exhaustive'
           ? MAX_SEARCH_TURNS
-          : (state.depth === 'deep' ? 6 : 2);
+          : (state.depth === 'deep' ? 10 : 4);
         const hasMoreSearchSteps = state.steps.slice(nextIdx + 1).some((s) => s.type === 'search_crawl');
-        if (currentWave < maxWaves && !hasMoreSearchSteps && wave.sources.length > 0 && state.steps.length < 24) {
+        if (currentWave < maxWaves && !hasMoreSearchSteps && wave.sources.length > 0 && state.steps.length < 34) {
           const gapRes = await runLLM({
             systemPrompt: 'Return ONLY JSON: {"needsFollowUp": true|false, "queries": ["..."], "label": "4-5 word simple label"}. Set needsFollowUp=true ONLY if concrete, material facts required by the original prompt are still missing.',
             userPrompt: `Original prompt: ${state.originalPrompt || state.goal}
@@ -1796,16 +1779,15 @@ async function handleSynthesize({ state: rawState, attachments = [] }) {
   }
 
   const sources = (state.sources || [])
-    .filter((s) => s.accepted !== false)
+    .filter((s) => s.accepted !== false && (Number(s.confidence) || 0) >= SOURCE_CONFIDENCE_THRESHOLD)
     .sort((a, b) => ((Number(b.confidence) || 0) - (Number(a.confidence) || 0)) || (Number(Boolean(b.fullExtracted)) - Number(Boolean(a.fullExtracted))))
     .map((s, i) => ({
       index: i + 1,
       title: s.title || s.url,
       url: s.url,
       domain: s.domain || getHostname(s.url),
-      confidence: Number(s.confidence || 75),
+      confidence: Number(s.confidence || 70),
       wave: Number(s.wave || 1),
-      aiVerified: Boolean(s.aiVerified),
       fullExtracted: Boolean(s.fullExtracted),
       snippet: s.snippet || ''
     }));
@@ -1924,8 +1906,8 @@ export default async function handler(req) {
       name: 'Arix Pilot',
       capabilities: [
         'non-rigid-on-demand-tools',
-        'deep-search-30-queries-per-turn-max-20',
-        'strict-source-confidence-filtering',
+        'deep-search-45-queries-per-turn-max-30',
+        'algorithmic-source-ranking-40plus',
         'arix-sites-compute-23',
         'arix-tools-sandbox-runtime',
         'arix-dev-artifact-studio-25',
