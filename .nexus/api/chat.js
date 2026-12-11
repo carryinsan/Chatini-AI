@@ -1,6 +1,7 @@
 import { verifyAndLimit } from './auth.js';
 import { PrivacyEngine } from '../../lib/privacyEngine.js';
 import { processTask } from '../../features/tasks.js';
+import { runArixSitesTool } from '../../lib/arix-sites-bridge.js';
 export const config = { runtime: 'edge' };
 const SUPABASE_URL = "https://vvcpfdofihdmzshdglxr.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ";
@@ -513,7 +514,7 @@ async function prismRouteQuery({ query, modelId, complexity, contract, hasAttach
   let usedTriageLLM = false;
 
   // Run one cheap Groq triage call only when web routing is eligible and decision isn't already obvious.
-  const canSearch = isWebResearchModel && !hasResearchContext && !hasAttachments;
+  const canSearch = isWebResearchModel && !hasResearchContext;
   if (canSearch && (liveSignal || highRiskDomain || complexity >= 4 || /\b(who is|when did|where is|latest|price|release|specs?|review|vs\.?|compare|news|weather|stock|version|update|officially)\b/i.test(q))) {
     const maxQueries = modelId === 'oracle' ? 3 : 2;
     const triagePrompt = `You are PRISM's fast router. Classify the user request and decide if live web search is genuinely needed.
@@ -1451,8 +1452,28 @@ export default async function handler(req) {
         }
         telemetry.searchMs = Date.now() - searchStart;
 
+        /* ARIX_SITES_CHAT_COMPUTE */
+        try {
+          const qTrim = String(userQuery || '').trim();
+          const unitMatch = qTrim.match(/\bconvert\s+(-?\d+(?:\.\d+)?)\s*([a-zA-Z°]+)\s+(?:to|in)\s+([a-zA-Z°]+)\b/i);
+          if (unitMatch) {
+            const conv = await runArixSitesTool('unit-conversion-engine', {
+              value: Number(unitMatch[1]),
+              from: unitMatch[2].replace(/°/g, '').toLowerCase(),
+              to: unitMatch[3].replace(/°/g, '').toLowerCase()
+            }, { timeoutMs: 2500 });
+            if (conv?.ok && conv.result) {
+              massiveKnowledgeBase += `\n[VERIFIED COMPUTATION — Arix Sites Unit Engine]: ${JSON.stringify(conv.result)}\n`;
+            }
+          } else if (/^[\d\s+\-*/^().%]+$/.test(qTrim) && /[+\-*/^]/.test(qTrim) && qTrim.length <= 120) {
+            const calc = await runArixSitesTool('precision-calculator', { expression: qTrim }, { timeoutMs: 2500 });
+            if (calc?.ok && calc.result) {
+              massiveKnowledgeBase += `\n[VERIFIED COMPUTATION — Arix Sites Precision Calculator]: ${JSON.stringify(calc.result)}\n`;
+            }
+          }
+        } catch {}
         const geminiInlineParts = [];
-        const geminiSupportedMimes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic'];
+        const geminiSupportedMimes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/gif', 'audio/mp3', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/flac', 'video/mp4', 'video/webm'];
         for (const message of messages) {
           if (!Array.isArray(message?.attachments)) continue;
           for (const attachment of message.attachments) {

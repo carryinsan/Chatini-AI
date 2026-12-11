@@ -95,6 +95,14 @@
   },
   "rewrites": [
     {
+      "source": "/lib/arix-sites-engine/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/lib/arix-sites-bridge.js",
+      "destination": "/api/_blocked"
+    },
+    {
       "source": "/.nexus/(.*)",
       "destination": "/api/_blocked"
     },
@@ -145,6 +153,10 @@
     {
       "source": "/nexus",
       "destination": "/nexus.html"
+    },
+    {
+      "source": "/pilot",
+      "destination": "/pilot.html"
     }
   ]
 }

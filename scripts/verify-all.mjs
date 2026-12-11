@@ -1159,5 +1159,42 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   );
 }
 
+  // V16.5 PPT Visual Excellence, White-Default Harmony, Keyless 9-Source Image Search & Non-Removable ArixAI Watermark
+  {
+    const presMod165 = await import('../.nexus/api/presentation.js');
+    const pptxMod165 = await import('../.nexus/api/pptx-export.js');
+    const imgMod165 = await import('../.nexus/api/image-search.js');
+    const studioSrc165 = fs.readFileSync('lib/arix-ppt-studio.js', 'utf8');
+    const imgSrc165 = fs.readFileSync('.nexus/api/image-search.js', 'utf8');
+    const pptxSrc165 = fs.readFileSync('.nexus/api/pptx-export.js', 'utf8');
+
+    // 1. Default white background unless stated by user
+    const defPref = presMod165.detectUserBackgroundPreference('Future of Renewable Energy', '', '');
+    assert(defPref.mode === 'light' && defPref.bg === '#FFFFFF', 'V16.5: defaults to crisp pure white (#FFFFFF) background when user does not request dark/custom bg');
+    const darkPref = presMod165.detectUserBackgroundPreference('Cybersecurity Architecture with dark background', '', '');
+    assert(darkPref.mode === 'dark', 'V16.5: respects explicit dark background request');
+    const creamPref = presMod165.detectUserBackgroundPreference('Art History with cream background', '', '');
+    assert(creamPref.mode === 'light' && creamPref.bg === '#FCF9F2', 'V16.5: respects explicit custom light background tint');
+
+    // 2. Strict Surface-Background Harmony Guard (eliminates white bg + black box + white font!)
+    const dirtyDarkSurface = presMod165.validateAndContrastGuardPalette(
+      { bg: '#FFFFFF', surface: '#080D1A', surfaceAlt: '#111A2E', ink: '#F8FAFC', muted: '#CBD5E1', a: '#2563EB' },
+      null,
+      { preferLight: true }
+    );
+    assert(dirtyDarkSurface.bg === '#FFFFFF' && dirtyDarkSurface.surface === '#F8FAFC' && dirtyDarkSurface.ink === '#0F172A', 'V16.5: presentation.js strips dark/black boxes on white background and enforces dark slate ink');
+
+    const normExport = pptxMod165.normalizeExportPalette({ bg: '#FFFFFF', surface: '#0B1120', ink: '#FFFFFF' });
+    assert(normExport.bg === 'FFFFFF' && normExport.surf === 'F8FAFC' && normExport.surfInk === '0F172A', 'V16.5: pptx-export.js strips dark/black boxes on white background');
+
+    // 3. Non-removable Slide Master ArixAI watermark in OOXML & PptxGenJS
+    assert(pptxSrc165.includes('ArixAI_Locked_Watermark_Badge') && pptxSrc165.includes('noSelect="1"') && pptxSrc165.includes('showMasterSp="1"'), 'V16.5: pptx-export.js embeds locked non-removable ArixAI watermark in Slide Master');
+    assert(studioSrc165.includes("defineSlideMaster") && studioSrc165.includes("'ARIX_MASTER'") && studioSrc165.includes('ArixAI'), 'V16.5: arix-ppt-studio.js embeds Slide Master ArixAI watermark in PptxGenJS & live studio');
+
+    // 4. Upgraded 100% keyless 9-source image search (zero external API keys)
+    assert(imgSrc165.includes('searchWikipediaExactSummary') && imgSrc165.includes('searchINaturalist') && imgSrc165.includes('externalApiKeysRequired: false'), 'V16.5: image-search.js uses 9 keyless public providers with zero external API keys');
+    assert(typeof imgMod165.searchLiveImages === 'function', 'V16.5: image-search.js exports searchLiveImages');
+  }
+
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
 process.exit(failed ? 1 : 0);

@@ -56,6 +56,7 @@ const MODULES = {
   'study-deck': () => import('../.nexus/api/study-deck.js'),
   'study': () => import('../.nexus/api/study.js'),
   'subscription': () => import('../.nexus/api/subscription.js'),
+  'pilot': () => import('../.nexus/api/pilot.js'),
   'task': () => import('../.nexus/api/task.js'),
   'taskplanner': () => import('../.nexus/api/taskplanner.js'),
   'track': () => import('../.nexus/api/track.js'),

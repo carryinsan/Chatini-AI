@@ -101,11 +101,12 @@ const MULTI_IMAGE_LAYOUTS = new Set(['photo_collage_trio']);
 
 export const THEME_PALETTES = Object.freeze([
   { id: 'obsidian-aurora', name: 'Obsidian Aurora', mode: 'dark', bg: '#080D1A', surface: '#111A2E', surfaceAlt: '#17233D', ink: '#F8FAFC', muted: '#CBD5E1', a: '#38BDF8', b: '#A78BFA', c: '#34D399', headingFont: 'Segoe UI', bodyFont: 'Segoe UI', motif: 'aurora', radius: 12 },
-  { id: 'swiss-paper', name: 'Swiss Editorial', mode: 'light', bg: '#F7F6F2', surface: '#FFFFFF', surfaceAlt: '#EEF0F4', ink: '#0F172A', muted: '#334155', a: '#1D4ED8', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI', motif: 'editorial_rule', radius: 8 },
+  { id: 'swiss-paper', name: 'Swiss Editorial', mode: 'light', bg: '#FFFFFF', surface: '#F8FAFC', surfaceAlt: '#F1F5F9', ink: '#0F172A', muted: '#475569', a: '#1D4ED8', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI', motif: 'editorial_rule', radius: 10 },
   { id: 'deep-cobalt', name: 'Deep Cobalt', mode: 'dark', bg: '#061121', surface: '#0E1F3A', surfaceAlt: '#152B4D', ink: '#F8FAFC', muted: '#CBD5E1', a: '#60A5FA', b: '#2DD4BF', c: '#C084FC', headingFont: 'Segoe UI', bodyFont: 'Segoe UI', motif: 'grid', radius: 10 },
   { id: 'executive-gold', name: 'Executive Gold', mode: 'dark', bg: '#0F0C08', surface: '#1C1610', surfaceAlt: '#261E16', ink: '#FFFDF7', muted: '#DDD2BE', a: '#F59E0B', b: '#FBBF24', c: '#FB923C', headingFont: 'Georgia', bodyFont: 'Segoe UI', motif: 'editorial_rule', radius: 8 },
   { id: 'forest-ink', name: 'Forest Ink', mode: 'dark', bg: '#06130E', surface: '#0D221A', surfaceAlt: '#133025', ink: '#F0FDF4', muted: '#C7E2D6', a: '#34D399', b: '#22D3EE', c: '#A3E635', headingFont: 'Segoe UI', bodyFont: 'Segoe UI', motif: 'aurora', radius: 12 },
-  { id: 'editorial-warm', name: 'Editorial Warm', mode: 'light', bg: '#FCF9F2', surface: '#FFFFFF', surfaceAlt: '#F3ECE1', ink: '#1C1917', muted: '#44403C', a: '#C2410C', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI', motif: 'minimal', radius: 10 }
+  { id: 'editorial-warm', name: 'Editorial Warm', mode: 'light', bg: '#FCF9F2', surface: '#FFFFFF', surfaceAlt: '#F3ECE1', ink: '#1C1917', muted: '#44403C', a: '#C2410C', b: '#0F766E', c: '#B45309', headingFont: 'Georgia', bodyFont: 'Segoe UI', motif: 'minimal', radius: 10 },
+  { id: 'pure-white-studio', name: 'Pure White Studio', mode: 'light', bg: '#FFFFFF', surface: '#F8FAFC', surfaceAlt: '#F1F5F9', ink: '#0F172A', muted: '#475569', a: '#2563EB', b: '#7C3AED', c: '#059669', headingFont: 'Segoe UI', bodyFont: 'Segoe UI', motif: 'minimal', radius: 10 }
 ]);
 
 // ============================================================================
@@ -173,44 +174,126 @@ export function userRequestedDarkTheme(topic = '', context = '', themeId = '') {
   const darkPresetIds = new Set(['obsidian-aurora', 'deep-cobalt', 'executive-gold', 'forest-ink']);
   if (themeId && darkPresetIds.has(String(themeId).toLowerCase())) return true;
   const text = `${topic} ${context}`.toLowerCase();
-  return /\b(dark\s*(mode|theme|background|style|deck|ppt|presentation|aesthetic)|black\s*background|midnight\s*theme|noir\s*theme|obsidian\s*theme)\b/i.test(text);
+  return /\b(dark\s*(mode|theme|background|bg|style|deck|ppt|slides?|presentation|aesthetic)|black\s*(background|bg|theme|slides?)|midnight\s*(theme|background|mode)|noir\s*(theme|style|background)|obsidian\s*(theme|background)|night\s*(mode|theme)|navy\s*background|charcoal\s*background)\b/i.test(text);
+}
+
+export function detectUserBackgroundPreference(topic = '', context = '', themeId = '') {
+  if (userRequestedDarkTheme(topic, context, themeId)) {
+    const text = `${topic} ${context}`.toLowerCase();
+    if (/\bnavy\s*background\b/.test(text)) return { mode: 'dark', bg: '#061121', explicitCustomBg: true };
+    if (/\bcharcoal\s*background\b/.test(text)) return { mode: 'dark', bg: '#111318', explicitCustomBg: true };
+    if (/\bforest\s*background\b/.test(text)) return { mode: 'dark', bg: '#06130E', explicitCustomBg: true };
+    return { mode: 'dark', bg: null, explicitCustomBg: false };
+  }
+  const text = `${topic} ${context}`.toLowerCase();
+  if (/\b(cream|ivory|warm\s*paper|beige|parchment)\s*(background|bg|theme|slides?|canvas)?\b/.test(text) && /\b(background|bg|theme|canvas|paper|cream|ivory|beige)\b/.test(text)) {
+    return { mode: 'light', bg: '#FCF9F2', explicitCustomBg: true };
+  }
+  if (/\b(pastel\s*blue|soft\s*blue|light\s*blue|ice\s*blue)\s*(background|bg|theme|slides?)\b/.test(text)) {
+    return { mode: 'light', bg: '#F0F7FF', explicitCustomBg: true };
+  }
+  if (/\b(pastel\s*green|mint|sage|soft\s*green)\s*(background|bg|theme|slides?)\b/.test(text)) {
+    return { mode: 'light', bg: '#F0FDF4', explicitCustomBg: true };
+  }
+  if (/\b(soft\s*gray|light\s*gray|cool\s*gray|silver)\s*(background|bg|theme|slides?)\b/.test(text)) {
+    return { mode: 'light', bg: '#F4F6F9', explicitCustomBg: true };
+  }
+  if (/\b(blush|pastel\s*pink|rose|lavender)\s*(background|bg|theme|slides?)\b/.test(text)) {
+    return { mode: 'light', bg: '#FDF4FF', explicitCustomBg: true };
+  }
+  // Default: Pure crisp white (#FFFFFF) unless user explicitly requests another background
+  return { mode: 'light', bg: '#FFFFFF', explicitCustomBg: false };
+}
+
+function chooseTopicAccents(topic = '', isLight = true) {
+  const t = String(topic || '').toLowerCase();
+  if (!isLight) {
+    if (/\b(climate|sustainability|biology|nature|environment|health|agriculture|green|eco|energy)\b/.test(t)) return { a: '#34D399', b: '#22D3EE', c: '#A3E635' };
+    if (/\b(finance|luxury|investor|revenue|strategy|board|executive|wealth|business|gold)\b/.test(t)) return { a: '#F59E0B', b: '#FBBF24', c: '#38BDF8' };
+    if (/\b(design|creative|marketing|brand|media|art|fashion|music)\b/.test(t)) return { a: '#F472B6', b: '#A78BFA', c: '#38BDF8' };
+    return { a: '#38BDF8', b: '#A78BFA', c: '#34D399' };
+  }
+  if (/\b(climate|sustainability|biology|nature|environment|health|medicine|medical|biotech|agriculture|green|eco|wellness)\b/.test(t)) {
+    return { a: '#047857', b: '#0284C7', c: '#D97706' };
+  }
+  if (/\b(finance|investor|revenue|strategy|board|executive|wealth|business|consulting|startup|pitch|economics)\b/.test(t)) {
+    return { a: '#1E3A8A', b: '#0F766E', c: '#B45309' };
+  }
+  if (/\b(design|creative|marketing|brand|media|fashion|consumer|retail|product|launch)\b/.test(t)) {
+    return { a: '#E11D48', b: '#4F46E5', c: '#D97706' };
+  }
+  if (/\b(culture|art|food|travel|history|heritage|architecture|literature|museum|humanities)\b/.test(t)) {
+    return { a: '#C2410C', b: '#0F766E', c: '#A16207' };
+  }
+  if (/\b(ai|artificial intelligence|software|cloud|cyber|data|tech|engineering|quantum|robotics|semiconductor|space)\b/.test(t)) {
+    return { a: '#2563EB', b: '#7C3AED', c: '#059669' };
+  }
+  return { a: '#1D4ED8', b: '#0F766E', c: '#B45309' };
 }
 
 export function validateAndContrastGuardPalette(rawDesign, fallbackTheme, options = {}) {
   const preferLight = options.preferLight !== false;
-  const fb = fallbackTheme || (preferLight ? THEME_PALETTES[1] : THEME_PALETTES[0]);
+  const requestedCustomBg = options.requestedCustomBg || null;
+  const fb = fallbackTheme || (preferLight ? THEME_PALETTES[6] : THEME_PALETTES[0]);
   if (!rawDesign || typeof rawDesign !== 'object') return { ...fb };
 
   let bg = normalizeHex(rawDesign.bg, fb.bg);
   let bgLum = hexLuminance(bg);
-  // Default to crisp light editorial theme unless user explicitly asked for dark mode
-  if (preferLight && bgLum <= 0.42) {
-    bg = fb.mode === 'light' ? fb.bg : '#FAF9F6';
+
+  // Enforce crisp pure white (#FFFFFF) by default unless user explicitly requested dark mode or a custom tinted bg
+  if (preferLight) {
+    if (requestedCustomBg) {
+      bg = normalizeHex(requestedCustomBg, '#FFFFFF');
+    } else if (bgLum <= 0.94) {
+      bg = '#FFFFFF';
+    }
+    bgLum = hexLuminance(bg);
+  } else if (requestedCustomBg) {
+    bg = normalizeHex(requestedCustomBg, fb.bg);
     bgLum = hexLuminance(bg);
   }
-  const mode = bgLum > 0.42 ? 'light' : 'dark';
 
-  let surface = normalizeHex(rawDesign.surface, mode === 'light' ? '#FFFFFF' : adjustHexBrightness(bg, 14));
-  if (Math.abs(hexLuminance(surface) - bgLum) < 0.012) {
-    surface = mode === 'light' ? '#FFFFFF' : adjustHexBrightness(bg, 16);
+  const mode = bgLum > 0.45 ? 'light' : 'dark';
+
+  // STRICT SURFACE-BACKGROUND HARMONY GUARD:
+  // Mathematically prevents black/dark boxes on white slides AND white boxes on dark slides!
+  let surface = normalizeHex(rawDesign.surface, mode === 'light' ? (bg === '#FFFFFF' ? '#F8FAFC' : '#FFFFFF') : adjustHexBrightness(bg, 14));
+  const surfLum = hexLuminance(surface);
+  if (mode === 'light') {
+    if (surfLum < 0.85) {
+      surface = bg === '#FFFFFF' ? '#F8FAFC' : '#FFFFFF';
+    } else if (bg === '#FFFFFF' && surface === '#FFFFFF') {
+      surface = '#F8FAFC';
+    }
+  } else {
+    if (surfLum > 0.22 || Math.abs(surfLum - bgLum) < 0.008) {
+      surface = adjustHexBrightness(bg, 16);
+    }
   }
-  let surfaceAlt = normalizeHex(rawDesign.surfaceAlt, mode === 'light' ? adjustHexBrightness(bg, -12) : adjustHexBrightness(surface, 12));
+
+  let surfaceAlt = normalizeHex(rawDesign.surfaceAlt, mode === 'light' ? '#F1F5F9' : adjustHexBrightness(surface, 12));
+  const surfAltLum = hexLuminance(surfaceAlt);
+  if (mode === 'light' && surfAltLum < 0.78) {
+    surfaceAlt = '#F1F5F9';
+  } else if (mode === 'dark' && surfAltLum > 0.28) {
+    surfaceAlt = adjustHexBrightness(surface, 12);
+  }
 
   let ink = normalizeHex(rawDesign.ink, mode === 'light' ? '#0F172A' : '#F8FAFC');
-  if (contrastRatio(ink, bg) < 6.5 || contrastRatio(ink, surface) < 5.5) {
+  if (contrastRatio(ink, bg) < 7.0 || contrastRatio(ink, surface) < 6.0) {
     ink = mode === 'light' ? '#0F172A' : '#F8FAFC';
   }
-  let muted = normalizeHex(rawDesign.muted, mode === 'light' ? '#334155' : '#CBD5E1');
-  if (contrastRatio(muted, bg) < 4.5 || contrastRatio(muted, surface) < 4.2) {
-    muted = mode === 'light' ? '#334155' : '#CBD5E1';
+  let muted = normalizeHex(rawDesign.muted, mode === 'light' ? '#475569' : '#CBD5E1');
+  if (contrastRatio(muted, bg) < 4.6 || contrastRatio(muted, surface) < 4.4) {
+    muted = mode === 'light' ? '#475569' : '#CBD5E1';
   }
 
   let a = normalizeHex(rawDesign.a || rawDesign.accentPrimary, fb.a);
-  if (contrastRatio(a, bg) < 3.2) a = mode === 'light' ? '#1D4ED8' : '#38BDF8';
+  if (contrastRatio(a, bg) < 3.4 || contrastRatio(a, surface) < 3.2) a = fb.a || (mode === 'light' ? '#2563EB' : '#38BDF8');
   let b = normalizeHex(rawDesign.b || rawDesign.accentSecondary, fb.b);
-  if (contrastRatio(b, bg) < 3.0) b = mode === 'light' ? '#0F766E' : '#A78BFA';
+  if (contrastRatio(b, bg) < 3.2 || contrastRatio(b, surface) < 3.0) b = fb.b || (mode === 'light' ? '#0F766E' : '#A78BFA');
   let c = normalizeHex(rawDesign.c || rawDesign.accentTertiary, fb.c);
-  if (contrastRatio(c, bg) < 3.0) c = mode === 'light' ? '#B45309' : '#34D399';
+  if (contrastRatio(c, bg) < 3.1 || contrastRatio(c, surface) < 3.0) c = fb.c || (mode === 'light' ? '#B45309' : '#34D399');
 
   const headingFontRaw = cleanString(rawDesign.headingFont || fb.headingFont, 40);
   const requestedPairingId = cleanString(rawDesign.fontPairing || '', 40).toLowerCase();
@@ -284,20 +367,30 @@ export function detectSlideCount(input) {
   return DEFAULT_SLIDE_COUNT;
 }
 
-function chooseFallbackTheme(topic, requestedThemeId = '', preferLight = true) {
+function chooseFallbackTheme(topic, requestedThemeId = '', preferLight = true, customBg = null) {
   if (requestedThemeId && requestedThemeId !== 'auto' && requestedThemeId !== 'custom') {
     const exact = THEME_PALETTES.find(t => t.id === requestedThemeId || t.name.toLowerCase() === String(requestedThemeId).toLowerCase());
     if (exact) return exact;
   }
-  const t = String(topic || '').toLowerCase();
+  const accents = chooseTopicAccents(topic, preferLight);
   if (preferLight) {
-    if (/\b(culture|art|food|travel|design|brand|story|humanities|luxury|wealth|lifestyle)\b/.test(t)) return THEME_PALETTES[5];
-    return THEME_PALETTES[1];
+    const bg = customBg || '#FFFFFF';
+    const isWarm = bg === '#FCF9F2';
+    return {
+      ...THEME_PALETTES[6],
+      bg,
+      surface: bg === '#FFFFFF' ? '#F8FAFC' : '#FFFFFF',
+      surfaceAlt: isWarm ? '#F3ECE1' : '#F1F5F9',
+      a: accents.a,
+      b: accents.b,
+      c: accents.c
+    };
   }
+  const t = String(topic || '').toLowerCase();
   if (/\b(climate|sustainability|biology|nature|environment|health|agriculture|green)\b/.test(t)) return THEME_PALETTES[4];
   if (/\b(finance|luxury|investor|revenue|strategy|board|executive|wealth|business)\b/.test(t)) return THEME_PALETTES[3];
   if (/\b(cloud|cyber|enterprise|data|saas|architecture|engineering)\b/.test(t)) return THEME_PALETTES[2];
-  return THEME_PALETTES[0];
+  return { ...THEME_PALETTES[0], ...(customBg ? { bg: customBg } : {}), a: accents.a, b: accents.b, c: accents.c };
 }
 
 function repairTruncatedJson(raw) {
@@ -1398,10 +1491,11 @@ Return strictly JSON:
   "mood": "Short art-direction summary"
 }`;
 
+  const bgPref = detectUserBackgroundPreference(topic, requestedMood, '');
+  const preferLight = bgPref.mode === 'light';
   const raw = await callLLMJson(prompt, null, 'DesignDirector', { temperature: 0.82, maxTokens: 800 });
-  const preferLight = !userRequestedDarkTheme(topic, requestedMood, '');
-  const fallback = chooseFallbackTheme(topic, '', preferLight);
-  const palette = validateAndContrastGuardPalette(raw, fallback, { preferLight });
+  const fallback = chooseFallbackTheme(topic, '', preferLight, bgPref.explicitCustomBg ? bgPref.bg : null);
+  const palette = validateAndContrastGuardPalette(raw, fallback, { preferLight, requestedCustomBg: bgPref.explicitCustomBg ? bgPref.bg : null });
 
   return new Response(JSON.stringify({ ok: true, palette }), {
     status: 200,
@@ -1540,8 +1634,9 @@ export default async function handler(req) {
 
   const requestedCount = detectSlideCount(body);
   const explicitThemeId = body?.themeId || body?.theme || '';
-  const preferLight = !userRequestedDarkTheme(topic, context, explicitThemeId);
-  const fallbackTheme = chooseFallbackTheme(topic, explicitThemeId, preferLight);
+  const bgPref = detectUserBackgroundPreference(topic, context, explicitThemeId);
+  const preferLight = bgPref.mode === 'light';
+  const fallbackTheme = chooseFallbackTheme(topic, explicitThemeId, preferLight, bgPref.explicitCustomBg ? bgPref.bg : null);
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -1572,13 +1667,13 @@ Return strictly a JSON object:
   "audience": "Target audience",
   "customDesignSystem": {
     "name": "Bespoke 2-3 word art-direction name tailored specifically to this topic",
-    "mode": "${preferLight ? 'light (clean, refined light editorial background like #FAF9F6, #F8FAFC, or #FCFAF5 with crisp #FFFFFF cards)' : 'dark (deep rich canvas)'}",
-    "bg": "#RRGGBB (rich custom canvas background)",
-    "surface": "#RRGGBB (distinct elevated card background)",
-    "surfaceAlt": "#RRGGBB (subtle zebra/secondary tint)",
-    "ink": "#RRGGBB (WCAG AAA primary text)",
-    "muted": "#RRGGBB (WCAG AA secondary text)",
-    "a": "#RRGGBB (signature primary accent tailored to topic)",
+    "mode": "${preferLight ? 'light (MUST use crisp pure white #FFFFFF background unless user explicitly requested a tint, with soft light porcelain cards #F8FAFC and #F1F5F9 — NEVER dark or black boxes on a white background!)' : 'dark (deep rich canvas with harmonious dark elevated cards)'}",
+    "bg": "${preferLight ? (bgPref.explicitCustomBg ? bgPref.bg : '#FFFFFF') : '#080D1A'}",
+    "surface": "${preferLight ? '#F8FAFC (soft light card — NEVER dark/black)' : '#111A2E (elevated dark card)'}",
+    "surfaceAlt": "${preferLight ? '#F1F5F9 (subtle light tint)' : '#17233D'}",
+    "ink": "${preferLight ? '#0F172A (crisp dark slate text, WCAG AAA)' : '#F8FAFC (crisp light text)'}",
+    "muted": "${preferLight ? '#475569 (refined slate secondary text)' : '#CBD5E1'}",
+    "a": "#RRGGBB (vibrant, WCAG-safe signature primary accent tailored to topic)",
     "b": "#RRGGBB (complementary secondary accent)",
     "c": "#RRGGBB (tertiary highlight accent)",
     "fontPairing": "editorial-serif | modern-geometric | executive-minimal | swiss-precision | classic-academic | fintech-mono | warm-humanist | bold-keynote",
@@ -1613,7 +1708,7 @@ STRICT RULES:
         const useExplicitPreset = Boolean(explicitThemeId && explicitThemeId !== 'auto' && explicitThemeId !== 'custom' && THEME_PALETTES.some(t => t.id === explicitThemeId));
         const theme = useExplicitPreset
           ? fallbackTheme
-          : validateAndContrastGuardPalette(outlineData?.customDesignSystem, fallbackTheme, { preferLight });
+          : validateAndContrastGuardPalette(outlineData?.customDesignSystem, fallbackTheme, { preferLight, requestedCustomBg: bgPref.explicitCustomBg ? bgPref.bg : null });
 
         sendLog('Designing your custom visual style...');
 
@@ -1805,12 +1900,13 @@ Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather tha
             uniqueLayouts: uniqueArchetypes,
             aspectRatio: '16:9',
             imagePolicy: 'live_image_search_only_no_ai_generation',
-            imageSearchMode: 'keyless_7_source_federation',
+            imageSearchMode: 'keyless_9_source_federation',
             designMode: theme.isCustomBespoke ? 'live_custom_bespoke' : 'selected_theme',
             themeId: theme.id,
             themeName: theme.name,
             palette: theme,
-            watermark: 'ArixAI Presentation Studio',
+            watermark: 'ArixAI',
+            watermarkLocked: true,
             createdAt: new Date().toISOString()
           },
           slides
