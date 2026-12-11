@@ -3128,13 +3128,26 @@
       document.getElementById('steer-status-text').textContent = 'Wrapping up and saving completed work…';
     };
 
-    async function callPilotApi(payload) {
-      const res = await fetch('/api/pilot', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+    async function callPilotApi(payload, attempt = 0) {
+      let res;
+      try {
+        res = await fetch('/api/pilot', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } catch (networkErr) {
+        if (attempt < 1) {
+          await new Promise((r) => setTimeout(r, 900));
+          return callPilotApi(payload, attempt + 1);
+        }
+        throw new Error(networkErr?.message || 'Network error while contacting Arix Pilot.');
+      }
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 1) {
+        await new Promise((r) => setTimeout(r, 1000));
+        return callPilotApi(payload, attempt + 1);
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data || data.ok === false) {
         throw new Error(data?.error || `Request failed (${res.status})`);
@@ -3179,13 +3192,15 @@
           extId: PILOT_EXT_ID,
           date: baseMs,
           createdAt: userIso,
-          updatedAt: userIso,
+          updatedAt: assistantIso,
           pinned: false,
           extra: { isArixPilot: true, page: 'pilot.html', focusMode, depth },
           messages: []
         };
         allSessions.unshift(mission);
-        window.history.replaceState({}, '', `./pilot.html?id=${encodeURIComponent(activeMissionId)}`);
+        try {
+          window.history.replaceState({}, '', `./pilot.html?id=${encodeURIComponent(activeMissionId)}`);
+        } catch {}
       }
 
       mission.messages = sortMissionMessages(mission.messages || []);
@@ -3229,8 +3244,8 @@
         }
       };
       mission.messages.push(liveMsg);
-      mission.date = Date.now();
-      mission.updatedAt = nowIso;
+      mission.date = baseMs;
+      mission.updatedAt = assistantIso;
       writeLocalSessions(allSessions);
       renderSidebar();
       renderActiveMission();
@@ -3411,8 +3426,26 @@
       const requestedId = params.get('id');
       const requestedPrompt = params.get('prompt');
 
+      if (requestedId) {
+        const initialMatch = allSessions.find((s) => String(s.id) === String(requestedId));
+        if (initialMatch) {
+          activeMissionId = initialMatch.id;
+        }
+      }
       renderSidebar();
+      renderActiveMission();
+      if (requestedPrompt && !activeMissionId) {
+        const inp = document.getElementById('pilot-input');
+        if (inp && !inp.value) inp.value = requestedPrompt;
+      }
+
       await hydrateFromCloudIfNeeded();
+
+      // Never override a mission the user already started while cloud bootstrap was running
+      if (isRunning || (activeMissionId && (!requestedId || String(activeMissionId) !== String(requestedId)))) {
+        renderSidebar();
+        return;
+      }
 
       if (requestedId) {
         const match = allSessions.find((s) => String(s.id) === String(requestedId));
@@ -3426,11 +3459,7 @@
           return;
         }
       }
-
-      renderActiveMission();
-      if (requestedPrompt) {
-        document.getElementById('pilot-input').value = requestedPrompt;
-      }
+      renderSidebar();
     })();
   </script>
 </body>

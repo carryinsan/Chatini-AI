@@ -102,11 +102,14 @@ const ARIX_TOOLS_ALLOWED = new Set([
   'python_runtime',
   'sandbox_runtime',
   'compiler_engine',
+  'transpiler',
   'code_formatter',
   'code_linter',
+  'type_checker',
   'static_code_analyzer',
   'unit_test_runner',
-  'code_signing_integrity_checker'
+  'code_signing_integrity_checker',
+  'file_system_manager'
 ]);
 
 const LOW_CONFIDENCE_DOMAINS = new Set([
@@ -1121,12 +1124,18 @@ ${state.sources.slice(-12).map((s) => `- [${s.confidence}/100] ${s.title}: ${s.s
       let calls = Array.isArray(step.params?.calls) ? step.params.calls : [];
       if (!calls.length) {
         const catalogStr = getCompactArixSitesCatalog().map((t) => `${t.id}: ${t.actions.join(', ')}`).join('\n');
+        const sourceFacts = (state.sources || []).slice(0, 8)
+          .map((s) => `- ${s.title}: ${clampText(s.excerpt || s.snippet || '', 400)}`)
+          .join('\n');
+        const notesSummary = (state.analysisNotes || [])
+          .map((n) => `${n.label}: ${clampText(n.content, 1200)}`)
+          .join('\n');
         const gen = await runLLM({
-          systemPrompt: `Convert the user's quantitative or data request into valid Arix Sites tool calls. Return ONLY JSON: {"calls":[{"label":"...","tool":"<id>","input":{...}}]}.\nTools:\n${catalogStr}`,
-          userPrompt: `Original user prompt: ${state.originalPrompt || state.goal}\nData context:\n${clampText(state.attachmentTextDigest || '', 10000)}`,
+          systemPrompt: `Convert the user's quantitative or data request into valid Arix Sites (https://arix-sites.vercel.app/) tool calls. Return ONLY JSON: {"calls":[{"label":"...","tool":"<id>","input":{...}}]}.\nTools:\n${catalogStr}`,
+          userPrompt: `Original user prompt: ${state.originalPrompt || state.goal}${state.attachmentTextDigest ? `\nAttached data:\n${clampText(state.attachmentTextDigest, 8000)}` : ''}${sourceFacts ? `\nVerified web findings:\n${sourceFacts}` : ''}${notesSummary ? `\nAnalysis notes:\n${notesSummary}` : ''}`,
           jsonMode: true,
           temperature: 0.1,
-          maxTokens: 1600,
+          maxTokens: 1800,
           timeoutMs: 14000
         }).catch(() => null);
         const parsedCalls = extractJsonObject(gen?.text);
@@ -1256,7 +1265,48 @@ Return ONLY valid JSON matching this schema: ${schemaHints[toolId] || '{"title":
           ];
           step.note = `Generated ${filename}`;
         } else {
-          step.note = `Prepared specification (${devRes.error || 'fallback'})`;
+          // Resilient local fallback so the user always gets a working downloadable artifact
+          const baseSlug = slugify(step.params?.title || state.title, 'arix-artifact');
+          let fbFilename = `${baseSlug}.html`;
+          let fbMime = 'text/html';
+          let fbContent = '';
+          if (toolId === 'xlsx-generator' && Array.isArray(toolInput.sheets) && toolInput.sheets.length) {
+            fbFilename = `${baseSlug}.csv`;
+            fbMime = 'text/csv';
+            const rows = Array.isArray(toolInput.sheets[0]?.rows) ? toolInput.sheets[0].rows : [];
+            fbContent = rows.map((r) => (Array.isArray(r) ? r : [r]).map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+          } else if (toolId === 'html-generator' && toolInput.body) {
+            fbContent = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${String(toolInput.title || baseSlug)}</title><style>body{font-family:system-ui,sans-serif;max-width:860px;margin:40px auto;padding:0 24px;line-height:1.6;color:#111827}</style></head><body>${String(toolInput.body)}</body></html>`;
+          } else if (Array.isArray(toolInput.blocks) && toolInput.blocks.length) {
+            const bodyHtml = toolInput.blocks.map((b) => {
+              if (b.type === 'heading') return `<h${Math.min(4, Math.max(1, Number(b.level) || 2))}>${String(b.text || '')}</h${Math.min(4, Math.max(1, Number(b.level) || 2))}>`;
+              if (b.type === 'table' && Array.isArray(b.headers)) {
+                const th = b.headers.map((h) => `<th>${String(h)}</th>`).join('');
+                const trs = (Array.isArray(b.rows) ? b.rows : []).map((r) => `<tr>${(Array.isArray(r) ? r : []).map((c) => `<td>${String(c)}</td>`).join('')}</tr>`).join('');
+                return `<table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`;
+              }
+              return `<p>${String(b.text || '')}</p>`;
+            }).join('\n');
+            fbContent = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${String(toolInput.title || baseSlug)}</title><style>body{font-family:system-ui,sans-serif;max-width:860px;margin:40px auto;padding:0 24px;line-height:1.65;color:#111827}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #E5E7EB;padding:8px 10px;text-align:left}th{background:#F8FAFC}</style></head><body><h1>${String(toolInput.title || state.title)}</h1>${bodyHtml}</body></html>`;
+          } else {
+            fbFilename = `${baseSlug}.json`;
+            fbMime = 'application/json';
+            fbContent = JSON.stringify(toolInput, null, 2);
+          }
+          state.deliverables = [
+            ...(state.deliverables || []),
+            {
+              id: `dev_fb_${Date.now()}`,
+              kind: 'text_file',
+              toolId,
+              title: String(step.params?.title || fbFilename),
+              filename: fbFilename,
+              mimeType: fbMime,
+              content: clampText(fbContent, 120000),
+              summary: `Prepared locally (${toolId} fallback)`
+            }
+          ];
+          step.note = `Generated ${fbFilename}`;
         }
       } else {
         step.note = 'Prepared artifact structure';
