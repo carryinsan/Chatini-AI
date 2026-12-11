@@ -103,6 +103,10 @@
       "destination": "/api/_blocked"
     },
     {
+      "source": "/lib/arix-coder-bridges.js",
+      "destination": "/api/_blocked"
+    },
+    {
       "source": "/lib/privacyEngine.js",
       "destination": "/api/_blocked"
     },

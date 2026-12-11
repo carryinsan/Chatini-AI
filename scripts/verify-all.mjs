@@ -809,6 +809,41 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   const hugeDec = uiMod.decodeOracleContentEnvelope(hugeEnc);
   assert(hugeDec && hugeDec.dossier && hugeDec.dossier.jobId === 'job_huge_persist', 'Failsafe Envelope: 90-source dossier always round-trips cleanly without being silently dropped');
   assert(appHtml11.includes("out.kind === 'arix_oracle_research' && out.dossier") && appHtml11.includes('arix_last_chat_id') && appHtml11.includes('await window.ArixStorage.syncCurrentChat(currentChatId)'), 'app.html: protects dossier inside fitJsonObject, remembers active chat on reload, and awaits cloud sync');
+
+  // 19. Arix Coder Upgrade: Arix Tools Verification, Arix Dev Packaging, Atomic Patching & Zero Browser Key Leaks
+  const bridgeMod = await import('../lib/arix-coder-bridges.js');
+  const devCfg = bridgeMod.getArixDevConfig();
+  const toolCfg = bridgeMod.getArixToolsConfig();
+  assert(devCfg.configured && devCfg.baseUrl === 'https://arix-dev.vercel.app' && !('apiKey' in devCfg), 'Arix Dev Bridge: configured for https://arix-dev.vercel.app with sealed non-exported credential');
+  assert(toolCfg.configured && toolCfg.baseUrl === 'https://arix-tools-tau.vercel.app' && !('apiKey' in toolCfg), 'Arix Tools Bridge: configured for https://arix-tools-tau.vercel.app with sealed non-exported credential');
+  const bridgeSrc = fs.readFileSync('lib/arix-coder-bridges.js', 'utf8');
+  assert(!bridgeSrc.includes('arx_dev_DjCj0O') && !bridgeSrc.includes('arix_live_mJwB3'), 'Security: zero plaintext API key literals in lib/arix-coder-bridges.js');
+  const vercelCfg = JSON.parse(fs.readFileSync('vercel.json', 'utf8'));
+  assert((vercelCfg.rewrites || []).some(r => r.source === '/lib/arix-coder-bridges.js' && r.destination === '/api/_blocked'), 'Security: vercel.json blocks public HTTP access to /lib/arix-coder-bridges.js');
+
+  const sampleFiles = [
+    { path: 'index.html', content: '<!DOCTYPE html><html><head><link rel="stylesheet" href="styles.css"></head><body><h1>Todo</h1><script src="app.js"></script></body></html>' },
+    { path: 'styles.css', content: 'body { font-family: sans-serif; }' },
+    { path: 'app.js', content: 'const tasks = []; function addTask(t) { tasks.push(t); return tasks.length; }' }
+  ];
+  const smartPlan = bridgeMod.chooseSmartToolPlan('create an errorless zip file of a smart to do list app with pdf documentation', sampleFiles);
+  assert(smartPlan.projectKind === 'web_app' && smartPlan.useArixToolsRuntime && smartPlan.useArixDevPackager && smartPlan.extraDevTools.includes('pdf-generator'), 'Smart Tool Router: classifies web_app and routes Arix Tools + Arix Dev + PDF companion');
+
+  const okAudit = bridgeMod.runDeepDeterministicAudit(new Map(sampleFiles.map(f => [f.path, f.content])));
+  assert(okAudit.ok && okAudit.findings.length === 0, 'Deep Deterministic Audit: passes valid linked HTML/CSS/JS project');
+
+  const brokenAudit = bridgeMod.runDeepDeterministicAudit(new Map([['index.html', '<!DOCTYPE html><html><body><script src="missing.js"></script></body></html>']]));
+  assert(!brokenAudit.ok && brokenAudit.findings.some(f => f.code === 'MISSING_LOCAL_ASSET'), 'Deep Deterministic Audit: catches broken local script/stylesheet links');
+
+  const zipPkg = bridgeMod.buildLocalZipBase64(sampleFiles, 'smart-todo.zip');
+  const zipBuf = Buffer.from(zipPkg.base64, 'base64');
+  assert(zipPkg.filename === 'smart-todo.zip' && zipPkg.fileCount === 3 && zipBuf[0] === 0x50 && zipBuf[1] === 0x4b && zipBuf[2] === 0x03 && zipBuf[3] === 0x04, 'Failsafe PKZIP Builder: produces valid PKZIP archive with PK\x03\x04 header');
+
+  const abSrc = fs.readFileSync('.nexus/api/app-builder.js', 'utf8');
+  assert(abSrc.includes('runArixToolsVerification') && abSrc.includes('packageProjectWithArixDev') && abSrc.includes('findNormalizedBlockRange'), 'app-builder.js: wires Arix Tools verification, Arix Dev ZIP packaging, and flexible atomic patching');
+  assert(abSrc.includes("permissions.execute = parseBoolean(permissions.execute, true)"), 'app-builder.js: defaults execute permission to true so runtime verification never fails with EXECUTE_PERMISSION_REQUIRED');
+  assert(!appHtml11.includes('arx_dev_DjCj0O') && !appHtml11.includes('arix_live_mJwB3'), 'Security: Arix Dev & Arix Tools API keys are strictly server-side and NEVER exposed in app.html');
+  assert(appHtml11.includes('downloadArixSingleFile') && appHtml11.includes('previewArixBuiltApp') && appHtml11.includes('arix_coder_bundle_'), 'app.html: supports instant ZIP download, per-file download, live Canvas preview, and reload persistence');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

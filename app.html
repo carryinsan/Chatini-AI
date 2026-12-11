@@ -7120,6 +7120,123 @@ function appendResearchTerminal(initText = 'Initializing Agent...', type = 'rese
     return document.getElementById('research-logs');
 }
 
+        // Define global ZIP & per-file download helpers (works even after chat reload via localStorage cache)
+        if (!window.__arixCoderHelpersInstalled) {
+            window.__arixCoderHelpersInstalled = true;
+            const loadCoderBundle = (msgId) => {
+                let files = window[`coder_files_${msgId}`];
+                let archive = window[`coder_archive_${msgId}`];
+                let extraArtifacts = window[`coder_artifacts_${msgId}`];
+                if (!files) {
+                    try {
+                        const cached = JSON.parse(localStorage.getItem(`arix_coder_bundle_${msgId}`) || 'null');
+                        if (cached) {
+                            files = cached.files || [];
+                            archive = cached.archive || null;
+                            extraArtifacts = cached.extraArtifacts || [];
+                        }
+                    } catch (_) {}
+                }
+                return { files: files || [], archive: archive || null, extraArtifacts: extraArtifacts || [] };
+            };
+
+            const triggerBase64Download = (b64, filename, mimeType = 'application/octet-stream') => {
+                const bin = window.atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const blob = new Blob([bytes], { type: mimeType });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 10000);
+            };
+
+            window.downloadArixProject = async function(msgId) {
+                const { files, archive } = loadCoderBundle(msgId);
+                if (archive && archive.base64) {
+                    try {
+                        triggerBase64Download(archive.base64, archive.filename || `arix-project-${Date.now()}.zip`, archive.mimeType || 'application/zip');
+                        showToast('Download started!');
+                        return;
+                    } catch (_) {}
+                }
+                if (!files.length) return showToast('No build artifacts found.');
+                showToast('Packaging ZIP archive...');
+                if (!window.JSZip) {
+                    try {
+                        await new Promise((resolve, reject) => {
+                            const script = document.createElement('script');
+                            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+                            script.onload = resolve;
+                            script.onerror = reject;
+                            document.head.appendChild(script);
+                        });
+                    } catch (e) { return showToast('Failed to load compression library.'); }
+                }
+                try {
+                    const zip = new JSZip();
+                    files.forEach(f => { if (f.path && f.content != null) zip.file(f.path, f.content); });
+                    const blob = await zip.generateAsync({ type: 'blob' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `arix-project-${Date.now()}.zip`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 10000);
+                    showToast('Download started!');
+                } catch (e) { showToast('Failed to compile ZIP archive.'); }
+            };
+
+            window.downloadArixSingleFile = function(msgId, idx) {
+                const { files } = loadCoderBundle(msgId);
+                const file = files[idx];
+                if (!file) return showToast('File not found.');
+                const blob = new Blob([String(file.content ?? '')], { type: 'text/plain;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = String(file.path || 'file.txt').split('/').pop();
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 8000);
+            };
+
+            window.downloadArixExtraArtifact = function(msgId, idx) {
+                const { extraArtifacts } = loadCoderBundle(msgId);
+                const art = extraArtifacts[idx];
+                if (!art || !art.base64) return showToast('Artifact not found.');
+                triggerBase64Download(art.base64, art.filename || 'artifact.bin', art.mimeType || 'application/octet-stream');
+                showToast('Download started!');
+            };
+
+            window.previewArixBuiltApp = function(msgId) {
+                const { files } = loadCoderBundle(msgId);
+                const htmlFile = files.find(f => /(?:^|\/)index\.html$/i.test(String(f.path || ''))) || files.find(f => /\.html$/i.test(String(f.path || '')));
+                if (!htmlFile) return showToast('No HTML entry file to preview.');
+                let html = String(htmlFile.content || '');
+                // Inline local CSS/JS files for standalone Canvas live preview
+                for (const f of files) {
+                    const p = String(f.path || '').replace(/^\.\//, '');
+                    if (/\.css$/i.test(p)) {
+                        const rx = new RegExp(`<link[^>]+href=["'](?:\.\/)?${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*>`, 'i');
+                        html = html.replace(rx, `<style>\n${f.content}\n</style>`);
+                    } else if (/\.js$/i.test(p)) {
+                        const rx = new RegExp(`<script[^>]+src=["'](?:\.\/)?${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*>\s*<\/script>`, 'i');
+                        html = html.replace(rx, `<script>\n${f.content}\n<\/script>`);
+                    }
+                }
+                if (typeof openCanvas === 'function') openCanvas('Live App Preview', html, 'html');
+                else showToast('Canvas preview is ready.');
+            };
+        }
+
 function renderMessagesToUI() { 
     els.container.innerHTML = ""; 
     window.ARTIFACT_STORE = {};
@@ -7551,7 +7668,13 @@ async function handleSend() {
             const res = await fetch('/api/app-builder', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ task: text, files: payloadFiles, stream: true })
+                body: JSON.stringify({
+                    task: text,
+                    files: payloadFiles,
+                    stream: true,
+                    permissions: { read: true, write: true, execute: true, network: 'limited' },
+                    options: { maxRepairLoops: 2 }
+                })
             });
 
             if (!res.ok) throw new Error(`HTTP Error ${res.status}`);
@@ -7592,7 +7715,9 @@ async function handleSend() {
                                 case 'review_report': updatePhases('Reviewing & Fixing'); addLog(`Review approval: ${data.approval}`, data.approval === 'pass' ? 'success' : 'warn'); break;
                                 case 'repair_started': addLog(msg, 'warn'); break;
                                 case 'repair_applied': addLog(msg, 'success'); break;
-                                case 'verified': case 'run_completed': updatePhases('Completed'); addLog(msg, data.status === 'verified' ? 'success' : 'warn'); break;
+                                case 'runtime_verification': updatePhases('Testing & Safety'); addLog(msg, data.runtimeEvidence?.ok ? 'success' : 'warn'); break;
+                                case 'packaging_completed': updatePhases('Verifying'); addLog(msg, 'success'); break;
+                                case 'verified': case 'run_completed': updatePhases('Completed'); addLog(msg, (data.type === 'verified' || data.status === 'verified') ? 'success' : 'warn'); break;
                                 case 'fatal_error': isFatal = true; updatePhases('Completed'); addLog(data.error || msg, 'error'); break;
                                 case 'result': finalResult = data.result; break;
                                 default: if (msg) addLog(msg, 'info');
@@ -7607,37 +7732,73 @@ async function handleSend() {
             subEl.innerText = isFatal ? "Build failed." : (finalResult?.ok ? "Build verified & completed." : "Build completed with warnings.");
             
             // Build Download & Summary UI
-            if (finalResult && finalResult.files) {
-                window[`coder_files_${assistantMsgObj.id}`] = finalResult.files; // Store securely in window dict
-                
+            if (finalResult && Array.isArray(finalResult.files) && finalResult.files.length) {
+                window[`coder_files_${assistantMsgObj.id}`] = finalResult.files;
+                window[`coder_archive_${assistantMsgObj.id}`] = finalResult.archive || null;
+                window[`coder_artifacts_${assistantMsgObj.id}`] = finalResult.extraArtifacts || [];
+                try {
+                    const bundleCache = {
+                        files: finalResult.files.slice(0, 60),
+                        archive: (finalResult.archive && finalResult.archive.bytes < 1_800_000) ? finalResult.archive : null,
+                        extraArtifacts: (finalResult.extraArtifacts || []).filter(a => a && a.bytes < 600_000)
+                    };
+                    localStorage.setItem(`arix_coder_bundle_${assistantMsgObj.id}`, JSON.stringify(bundleCache));
+                } catch (_) {}
+
                 resultEl.classList.remove('hidden');
                 resultEl.classList.add('flex');
-                
-                const isVerified = finalResult.status === 'verified';
+
+                const isVerified = finalResult.status === 'verified' || finalResult.ok === true;
                 const statusColor = isVerified ? 'emerald' : 'amber';
                 const statusIcon = isVerified ? 'ph-shield-check' : 'ph-shield-warning';
-                
+                const zipLabel = finalResult.archive?.filename || `arix-project-${Date.now()}.zip`;
+                const zipSizeKb = finalResult.archive?.bytes ? ` (${(finalResult.archive.bytes / 1024).toFixed(1)} KB)` : '';
+                const hasHtmlEntry = finalResult.files.some(f => /(?:^|\/)index\.html$/i.test(String(f.path || '')));
+                const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
                 resultEl.innerHTML = `
                     <div class="w-16 h-16 rounded-2xl bg-${statusColor}-50 text-${statusColor}-600 flex items-center justify-center text-3xl mb-4 border border-${statusColor}-100">
                         <i class="ph-fill ${statusIcon}"></i>
                     </div>
-                    <h3 class="text-lg font-bold text-gray-900 mb-1">${isVerified ? 'Project Verified & Ready' : 'Project Built (Unverified)'}</h3>
-                    <p class="text-sm text-gray-500 mb-6 max-w-sm">${finalResult.note || 'The builder engine has completed this execution.'}</p>
-                    
-                    <button onclick="downloadArixProject('${assistantMsgObj.id}')" class="bg-gray-900 hover:bg-gray-800 text-white font-bold py-3 px-6 rounded-xl transition-all shadow-md flex items-center gap-2">
-                        <i class="ph-bold ph-download-simple text-lg"></i> Download Full Project (.zip)
-                    </button>
-                    
-                    ${finalResult.changedFiles?.length > 0 ? `
-                    <div class="mt-6 w-full text-left bg-gray-50 p-4 rounded-xl border border-gray-100">
-                        <h4 class="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-3 flex items-center gap-2"><i class="ph-bold ph-git-diff"></i> Changed Files</h4>
-                        <div class="flex flex-col gap-1.5 max-h-32 overflow-y-auto custom-scrollbar pr-2">
-                            ${finalResult.changedFiles.map(cf => {
-                                const text = typeof cf === 'string' ? cf : `${cf.operation.toUpperCase()} ${cf.path}`;
-                                return `<div class="text-[11px] text-gray-700 font-mono flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-gray-200 shadow-sm"><i class="ph-bold ph-file-code text-orange-500"></i> ${text}</div>`;
-                            }).join('')}
+                    <h3 class="text-lg font-bold text-gray-900 mb-1">${isVerified ? 'Project Verified & Ready' : 'Project Built & Packaged'}</h3>
+                    <p class="text-sm text-gray-500 mb-5 max-w-md">${escHtml(finalResult.note || 'The builder engine has completed and packaged your project.')}</p>
+
+                    <div class="flex flex-wrap items-center justify-center gap-3 mb-2">
+                        <button onclick="downloadArixProject('${assistantMsgObj.id}')" class="bg-gray-900 hover:bg-gray-800 text-white font-bold py-3 px-6 rounded-xl transition-all shadow-md flex items-center gap-2">
+                            <i class="ph-bold ph-download-simple text-lg"></i> Download ${escHtml(zipLabel)}${zipSizeKb}
+                        </button>
+                        ${hasHtmlEntry ? `
+                        <button onclick="previewArixBuiltApp('${assistantMsgObj.id}')" class="bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 font-bold py-3 px-5 rounded-xl transition-all flex items-center gap-2">
+                            <i class="ph-bold ph-browser text-lg"></i> Live Preview
+                        </button>` : ''}
+                    </div>
+
+                    ${(finalResult.extraArtifacts && finalResult.extraArtifacts.length) ? `
+                    <div class="mt-4 w-full text-left bg-indigo-50/60 p-4 rounded-xl border border-indigo-100">
+                        <h4 class="text-[11px] font-bold text-indigo-600 uppercase tracking-wider mb-2.5 flex items-center gap-2"><i class="ph-bold ph-files"></i> Companion Downloads (Arix Dev)</h4>
+                        <div class="flex flex-wrap gap-2">
+                            ${finalResult.extraArtifacts.map((art, idx) => `
+                                <button onclick="downloadArixExtraArtifact('${assistantMsgObj.id}', ${idx})" class="text-xs font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm">
+                                    <i class="ph-bold ph-download-simple"></i> ${escHtml(art.filename || 'artifact')}
+                                </button>
+                            `).join('')}
                         </div>
                     </div>` : ''}
+
+                    <div class="mt-5 w-full text-left bg-gray-50 p-4 rounded-xl border border-gray-100">
+                        <h4 class="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-3 flex items-center justify-between">
+                            <span class="flex items-center gap-2"><i class="ph-bold ph-folder-open"></i> Project Files (${finalResult.files.length})</span>
+                            <span class="text-[10px] font-semibold text-gray-400">${escHtml(finalResult.archive?.source === 'arix-dev' ? 'Packaged by Arix Dev' : 'Verified ZIP')}</span>
+                        </h4>
+                        <div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                            ${finalResult.files.map((f, idx) => `
+                                <div class="text-[11px] text-gray-700 font-mono flex items-center justify-between gap-2 bg-white px-3 py-1.5 rounded-lg border border-gray-200 shadow-sm">
+                                    <span class="flex items-center gap-2 truncate"><i class="ph-bold ph-file-code text-orange-500"></i> ${escHtml(f.path)}</span>
+                                    <button onclick="downloadArixSingleFile('${assistantMsgObj.id}', ${idx})" class="text-[10px] font-sans font-bold text-gray-600 hover:text-gray-900 bg-gray-100 hover:bg-gray-200 px-2 py-1 rounded-md shrink-0">Download</button>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
                 `;
             }
         } catch (err) {
@@ -7651,42 +7812,6 @@ async function handleSend() {
         messages.push({ role: 'assistant', content: container.innerHTML, id: assistantMsgObj.id, modelId: activeModelId });
         saveCurrentChat();
         
-        // Define global ZIP compiler if it hasn't been instantiated yet
-        if (!window.downloadArixProject) {
-            window.downloadArixProject = async function(msgId) {
-                const files = window[`coder_files_${msgId}`];
-                if (!files || !files.length) return showToast("No build artifacts found.");
-                showToast("Packaging ZIP archive...");
-                
-                // Dynamically fetch JSZip only when a user requests a download
-                if (!window.JSZip) {
-                    try {
-                        await new Promise((resolve, reject) => {
-                            const script = document.createElement('script');
-                            script.src = "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js";
-                            script.onload = resolve;
-                            script.onerror = reject;
-                            document.head.appendChild(script);
-                        });
-                    } catch (e) { return showToast("Failed to load compression library."); }
-                }
-                
-                try {
-                    const zip = new JSZip();
-                    files.forEach(f => { if (f.path && f.content != null) zip.file(f.path, f.content); });
-                    const blob = await zip.generateAsync({type:"blob"});
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `arix-project-${Date.now()}.zip`;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    setTimeout(() => URL.revokeObjectURL(url), 10000);
-                    showToast("Download started!");
-                } catch (e) { showToast("Failed to compile ZIP archive."); }
-            };
-        }
         return;
     }
     
