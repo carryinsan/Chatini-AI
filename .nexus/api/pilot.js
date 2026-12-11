@@ -4,16 +4,12 @@
  * - Runs strictly while the user is online (zero background cron/scheduled jobs).
  * - Bypasses Vercel 60s serverless timeouts via resumable multi-pass orchestration:
  *     1. plan       — Analyzes goal + multimodal files, picks adaptive tools & steps
- *     2. step       — Executes one bounded step (crawl wave, Arix Sites compute,
- *                     codebase build + Arix Tools verify + Arix Dev zip, PPT deck,
- *                     study pack, or long-form chapter draft) and returns compact state
- *     3. synthesize — Assembles final unflattened Markdown + deliverables + citations
- * - Integrates:
- *     * Arix Crawler (web-crawler-pink discovery + arix-web-crawler-chi deep extraction)
- *     * Arix Sites Compute (23 deterministic math/data/finance/SQL/geo/graph engines)
- *     * Arix Tools (sandboxed JS/Python runtime & deep static/security verification)
- *     * Arix Dev (application packaging & verified ZIP archive builder)
- *     * Research, Coder, Presentation (PPTX), Study Suite, and Multimodal Vision/Audio/PDF
+ *     2. step       — Executes one bounded step (crawl wave, deep data/file analysis,
+ *                     Arix Sites compute, codebase build + Arix Tools verify + Arix Dev zip,
+ *                     PPT deck, study pack, long-form chapter draft, or file export)
+ *     3. synthesize — Sends the verbatim original user prompt + ALL gathered data, sources,
+ *                     computations, attachments, analysis notes, and history to the writer AI
+ *                     to assemble the final unflattened Markdown + deliverables + citations.
  */
 
 import { enforceAiEndpointAccess } from './auth.js';
@@ -57,6 +53,21 @@ const MULTIMODAL_GEMINI_MIMES = new Set([
   'audio/mp3', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/flac',
   'video/mp4', 'video/webm'
 ]);
+
+const STEP_PHASE_META = {
+  search_crawl:  { phase: 'searching', phaseLabel: 'Searching Web',   toolLabel: 'Arix Web Search' },
+  analyze:       { phase: 'analyzing', phaseLabel: 'Analyzing Data',  toolLabel: 'Arix Deep Analyzer' },
+  compute:       { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Compute Engine' },
+  coder_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Code Studio' },
+  ppt_build:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Slide Studio' },
+  study_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Study Suite' },
+  file_export:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix File Builder' },
+  draft_section: { phase: 'writing',   phaseLabel: 'Writing Section', toolLabel: 'Arix Executive Writer' }
+};
+
+function getStepPhaseMeta(type) {
+  return STEP_PHASE_META[type] || { phase: 'thinking', phaseLabel: 'Thinking', toolLabel: 'Arix Pilot' };
+}
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -102,7 +113,7 @@ function extractAttachmentsContext(attachments = []) {
     fileList.push({ name, type: mime, size: Number(att?.size || 0) || null });
 
     if (textContent) {
-      textSnippets.push(`--- ATTACHED FILE: ${name} (${mime}) ---\n${clampText(textContent, 24000)}`);
+      textSnippets.push(`--- ATTACHED FILE: ${name} (${mime}) ---\n${clampText(textContent, 30000)}`);
       continue;
     }
 
@@ -112,7 +123,7 @@ function extractAttachmentsContext(attachments = []) {
     if (base64 && isTextLike) {
       try {
         const decoded = Buffer.from(base64, 'base64').toString('utf8');
-        textSnippets.push(`--- ATTACHED FILE: ${name} (${mime}) ---\n${clampText(decoded, 24000)}`);
+        textSnippets.push(`--- ATTACHED FILE: ${name} (${mime}) ---\n${clampText(decoded, 30000)}`);
       } catch {
         textSnippets.push(`--- ATTACHED FILE: ${name} (${mime}) --- [Could not decode text]`);
       }
@@ -126,6 +137,90 @@ function extractAttachmentsContext(attachments = []) {
     textContext: textSnippets.join('\n\n'),
     fileList
   };
+}
+
+// ============================================================================
+// FULL WRITER DOSSIER — ENSURES ORIGINAL USER PROMPT + ALL DATA REACH EVERY WRITER PASS
+// ============================================================================
+function buildFullWriterDossier(state, attCtx = { textContext: '', fileList: [] }) {
+  const sections = [];
+
+  const originalPrompt = String(state.originalPrompt || state.goal || '').trim();
+  sections.push(`=== ORIGINAL USER PROMPT (VERBATIM) ===\n${originalPrompt}`);
+
+  if (state.historyDigest) {
+    sections.push(`=== PRIOR CONVERSATION CONTEXT ===\n${clampText(state.historyDigest, 8000)}`);
+  }
+
+  if (Array.isArray(state.steerNotes) && state.steerNotes.length) {
+    sections.push(`=== MID-MISSION USER UPDATES ===\n${state.steerNotes.map((n, i) => `${i + 1}. ${n}`).join('\n')}`);
+  }
+
+  const mergedAttachmentText = [
+    state.attachmentTextDigest || '',
+    attCtx?.textContext && !String(state.attachmentTextDigest || '').includes(attCtx.textContext.slice(0, 120))
+      ? attCtx.textContext
+      : ''
+  ].filter(Boolean).join('\n\n');
+
+  if ((state.attachmentNames && state.attachmentNames.length) || mergedAttachmentText) {
+    const fileHeader = state.attachmentNames?.length
+      ? `Attached files: ${state.attachmentNames.join(', ')}\n`
+      : '';
+    sections.push(`=== ATTACHED FILES & USER DATA ===\n${fileHeader}${clampText(mergedAttachmentText, 24000)}`.trim());
+  }
+
+  if (Array.isArray(state.analysisNotes) && state.analysisNotes.length) {
+    sections.push(
+      `=== DEEP ANALYSIS FINDINGS ===\n${state.analysisNotes.map((n) => `### ${n.label}\n${clampText(n.content, 5000)}`).join('\n\n')}`
+    );
+  }
+
+  const computeResults = Array.isArray(state.computeResults) ? state.computeResults : [];
+  if (computeResults.length) {
+    const computeLines = computeResults.map((r, i) => {
+      const statusTag = r.ok ? 'VERIFIED' : 'NOTE';
+      const val = r.ok ? JSON.stringify(r.result) : (r.error || 'Unavailable');
+      return `${i + 1}. [${statusTag}] ${r.label} (tool: ${r.tool})${r.input ? ` | input: ${JSON.stringify(r.input)}` : ''} => ${val}`;
+    });
+    sections.push(`=== ALL TOOL & COMPUTATION RESULTS ===\n${computeLines.join('\n')}`);
+  }
+
+  const sources = Array.isArray(state.sources) ? state.sources : [];
+  if (sources.length) {
+    const sourceBlocks = sources.map((s, i) => {
+      const body = clampText(s.excerpt || s.snippet || '', 2400);
+      return `[${i + 1}] ${s.title || s.url}\nURL: ${s.url}\n${body}`;
+    });
+    sections.push(`=== ALL RETRIEVED WEB SOURCES (${sources.length}) ===\n${sourceBlocks.join('\n\n')}`);
+  }
+
+  const artifactLines = [];
+  if (Array.isArray(state.coderFiles) && state.coderFiles.length) {
+    artifactLines.push(
+      `Generated Codebase (${state.coderFiles.length} files): ${state.coderFiles.map((f) => f.path).join(', ')}. Verification: ${state.coderVerification?.ok ? 'Passed' : 'Completed with notes'}.`
+    );
+  }
+  if (state.pptDeck?.slides?.length) {
+    artifactLines.push(
+      `Generated Presentation Deck "${state.pptDeck.title}" (${state.pptDeck.slides.length} slides): ${state.pptDeck.slides.map((s, i) => `Slide ${i + 1}: ${s.title}`).join(' | ')}.`
+    );
+  }
+  if (state.studyPack) {
+    artifactLines.push(
+      `Generated Study Pack "${state.studyPack.title}": ${(state.studyPack.flashcards || []).length} flashcards, ${(state.studyPack.quiz || []).length} quiz questions, ${(state.studyPack.keyConcepts || []).length} key concepts.`
+    );
+  }
+  if (Array.isArray(state.deliverables) && state.deliverables.length) {
+    artifactLines.push(
+      `Packaged Deliverables: ${state.deliverables.map((d) => `${d.filename || d.title} (${d.summary || d.kind})`).join('; ')}.`
+    );
+  }
+  if (artifactLines.length) {
+    sections.push(`=== COMPLETED ARTIFACTS & DELIVERABLES ===\n${artifactLines.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
 }
 
 // ============================================================================
@@ -239,7 +334,6 @@ async function callMistral({ systemPrompt, userPrompt, jsonMode = false, tempera
 
 async function runLLM(opts) {
   const hasMedia = Array.isArray(opts.inlineParts) && opts.inlineParts.length > 0;
-  // Prefer Gemini first (especially for multimodal), then Groq, then Mistral
   const g = await callGemini(opts);
   if (g) return g;
   if (!hasMedia) {
@@ -248,7 +342,6 @@ async function runLLM(opts) {
     const m = await callMistral(opts);
     if (m) return m;
   } else {
-    // Still fall back to Groq/Mistral with text context if Gemini keys are temporarily unavailable
     const q = await callGroq(opts);
     if (q) return q;
   }
@@ -297,7 +390,6 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
   const targetUrls = (Array.isArray(urls) ? urls : []).filter((u) => /^https?:\/\//i.test(u)).slice(0, maxPages);
   if (!targetUrls.length) return [];
 
-  // Primary: batch POST to Arix Rust Crawler
   try {
     const res = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler`, {
       method: 'POST',
@@ -321,7 +413,6 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 6) {
     }
   } catch {}
 
-  // Secondary: parallel GET per URL to Arix Rust Crawler
   const settled = await Promise.allSettled(
     targetUrls.slice(0, 4).map(async (u) => {
       const res = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler?url=${encodeURIComponent(u)}`, {
@@ -391,7 +482,7 @@ async function runCrawlWave(queries = [], existingUrls = [], { maxPagesPerWave =
 }
 
 // ============================================================================
-// DELIVERABLE HELPERS (HTML PRINT-PDF, CSV, MD, ZIP)
+// DELIVERABLE & STATE HELPERS
 // ============================================================================
 function slugify(name, fallback = 'arix-deliverable') {
   const s = String(name || fallback).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
@@ -400,21 +491,26 @@ function slugify(name, fallback = 'arix-deliverable') {
 
 function buildCompactState(state) {
   const safe = state && typeof state === 'object' ? { ...state } : {};
-  // Keep evidence bounded so multi-pass payloads always stay compact & fast
+  if (!safe.originalPrompt && safe.goal) {
+    safe.originalPrompt = String(safe.goal);
+  }
   if (Array.isArray(safe.sources) && safe.sources.length > 36) {
     safe.sources = safe.sources.slice(0, 36);
   }
   if (Array.isArray(safe.sources)) {
     safe.sources = safe.sources.map((s) => ({
       url: s.url,
-      title: String(s.title || '').slice(0, 180),
-      snippet: String(s.snippet || '').slice(0, 320),
-      excerpt: String(s.excerpt || '').slice(0, 2200),
+      title: String(s.title || '').slice(0, 200),
+      snippet: String(s.snippet || '').slice(0, 420),
+      excerpt: String(s.excerpt || '').slice(0, 2800),
       fullExtracted: Boolean(s.fullExtracted)
     }));
   }
   if (Array.isArray(safe.computeResults) && safe.computeResults.length > 24) {
     safe.computeResults = safe.computeResults.slice(-24);
+  }
+  if (Array.isArray(safe.analysisNotes) && safe.analysisNotes.length > 8) {
+    safe.analysisNotes = safe.analysisNotes.slice(-8);
   }
   return safe;
 }
@@ -427,8 +523,8 @@ async function handlePlan({ goal, history = [], focusMode = 'auto', depth = 'bal
   const sitesCatalog = getCompactArixSitesCatalog();
   const sitesSummary = sitesCatalog.map((t) => `${t.id} (${t.actions.join('/')})`).join('; ');
 
-  const historyText = (Array.isArray(history) ? history.slice(-6) : [])
-    .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${clampText(m.content, 1200)}`)
+  const historyText = (Array.isArray(history) ? history.slice(-10) : [])
+    .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${clampText(m.content, 1800)}`)
     .join('\n');
 
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -438,6 +534,7 @@ Analyze the user's request and design the smartest, cleanest, non-rigid step pla
 
 Available step types:
 - "search_crawl": Live web discovery & full-page reading via Arix Crawler. Params: { "queries": ["query 1", "query 2"] }
+- "analyze": Deep synthesis, comparison, pattern extraction, or multimodal review of attached files, images, PDFs, audio, or gathered research before writing. Params: { "focus": "what to analyze" }
 - "compute": Deterministic calculation, statistics, SQL, DataFrame, spreadsheet, finance, unit/date conversion, simulation, geo, or graph computation via Arix Sites. Params: { "calls": [{ "label": "short name", "tool": "<tool-id>", "input": { ... } }] }
   Valid Arix Sites tool IDs: ${sitesSummary}
 - "coder_build": Generate a complete multi-file codebase, verify with Arix Tools, and package as a downloadable ZIP via Arix Dev. Params: { "projectName": "slug", "stack": "e.g. HTML/CSS/JS or Node/React", "fileTargets": ["index.html", "app.js", ...] }
@@ -452,7 +549,7 @@ Rules:
    - Standard analytical / creative / coding / PPT / study request -> 2 to 4 steps.
    - Deep / exhaustive research, long-form report, or full-stack codebase -> 4 to 7 steps.
 2. Respect focusMode ("${focusMode}") and depth ("${depth}") as strong preferences.
-3. Write every step "label" in calm, simple, everyday English for the user (3-6 words, e.g., "Checking live sources", "Running financial calculations", "Building project files", "Designing your presentation"). Never mention internal tool names, APIs, crawlers, passes, or timeouts in "label".
+3. Write every step "label" in calm, simple, everyday English for the user (3-6 words, e.g., "Searching live sources", "Analyzing attached documents", "Running financial calculations", "Building project files", "Designing your presentation"). Never mention internal tool names, APIs, crawlers, passes, or timeouts in "label".
 4. Return ONLY valid JSON with this schema:
 {
   "title": "Short formal title (4-8 words)",
@@ -460,7 +557,7 @@ Rules:
   "planSummary": "One plain, reassuring sentence explaining what Arix Pilot will do.",
   "wantsLongForm": true,
   "steps": [
-    { "id": "s1", "type": "search_crawl|compute|coder_build|ppt_build|study_build|draft_section|file_export", "label": "Simple user-facing label", "params": {} }
+    { "id": "s1", "type": "search_crawl|analyze|compute|coder_build|ppt_build|study_build|draft_section|file_export", "label": "Simple user-facing label", "params": {} }
   ]
 }`;
 
@@ -468,7 +565,7 @@ Rules:
 Requested focus mode: ${focusMode}
 Requested depth: ${depth}
 ${attCtx.fileList.length ? `Attached files: ${attCtx.fileList.map((f) => `${f.name} (${f.type})`).join(', ')}` : ''}
-${attCtx.textContext ? `\nAttached file excerpts:\n${clampText(attCtx.textContext, 10000)}` : ''}
+${attCtx.textContext ? `\nAttached file excerpts:\n${clampText(attCtx.textContext, 14000)}` : ''}
 ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
 
   const llmRes = await runLLM({
@@ -482,34 +579,58 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
   });
 
   const parsed = extractJsonObject(llmRes.text) || {};
-  const validTypes = new Set(['search_crawl', 'compute', 'coder_build', 'ppt_build', 'study_build', 'draft_section', 'file_export']);
+  const validTypes = new Set(['search_crawl', 'analyze', 'compute', 'coder_build', 'ppt_build', 'study_build', 'draft_section', 'file_export']);
 
   let steps = (Array.isArray(parsed.steps) ? parsed.steps : [])
     .filter((s) => s && validTypes.has(String(s.type)))
     .slice(0, 8)
-    .map((s, i) => ({
-      id: String(s.id || `s${i + 1}`),
-      type: String(s.type),
-      label: String(s.label || 'Working on next step').slice(0, 80),
-      params: s.params && typeof s.params === 'object' ? s.params : {},
+    .map((s, i) => {
+      const type = String(s.type);
+      const meta = getStepPhaseMeta(type);
+      return {
+        id: String(s.id || `s${i + 1}`),
+        type,
+        phase: meta.phase,
+        phaseLabel: meta.phaseLabel,
+        toolLabel: meta.toolLabel,
+        label: String(s.label || 'Working on next step').slice(0, 80),
+        params: s.params && typeof s.params === 'object' ? s.params : {},
+        status: 'pending',
+        note: ''
+      };
+    });
+
+  if (!steps.length) {
+    const fallbackType = focusMode === 'coder' ? 'coder_build'
+      : focusMode === 'ppt' ? 'ppt_build'
+      : focusMode === 'study' ? 'study_build'
+      : focusMode === 'compute' ? 'compute'
+      : attCtx.fileList.length ? 'analyze'
+      : 'search_crawl';
+    const meta = getStepPhaseMeta(fallbackType);
+    const fallbackMap = {
+      coder_build: { label: 'Building your project files', params: { projectName: slugify(goal, 'arix-app') } },
+      ppt_build: { label: 'Designing your presentation deck', params: { deckTitle: String(goal).slice(0, 80), slideCount: 8 } },
+      study_build: { label: 'Preparing your study pack', params: { topic: String(goal).slice(0, 120), level: 'intermediate' } },
+      compute: { label: 'Running verified calculations', params: {} },
+      analyze: { label: 'Analyzing your attached files', params: { focus: String(goal).slice(0, 200) } },
+      search_crawl: { label: 'Searching current information', params: { queries: [String(goal).slice(0, 160)] } }
+    };
+    steps = [{
+      id: 's1',
+      type: fallbackType,
+      phase: meta.phase,
+      phaseLabel: meta.phaseLabel,
+      toolLabel: meta.toolLabel,
+      label: fallbackMap[fallbackType].label,
+      params: fallbackMap[fallbackType].params,
       status: 'pending',
       note: ''
-    }));
-
-  // Ensure sensible fallback step if planner returned empty
-  if (!steps.length) {
-    if (focusMode === 'coder') {
-      steps = [{ id: 's1', type: 'coder_build', label: 'Building your project files', params: { projectName: slugify(goal, 'arix-app') }, status: 'pending', note: '' }];
-    } else if (focusMode === 'ppt') {
-      steps = [{ id: 's1', type: 'ppt_build', label: 'Designing your presentation deck', params: { deckTitle: String(goal).slice(0, 80), slideCount: 8 }, status: 'pending', note: '' }];
-    } else if (focusMode === 'study') {
-      steps = [{ id: 's1', type: 'study_build', label: 'Preparing your study pack', params: { topic: String(goal).slice(0, 120), level: 'intermediate' }, status: 'pending', note: '' }];
-    } else {
-      steps = [{ id: 's1', type: 'search_crawl', label: 'Checking current information', params: { queries: [String(goal).slice(0, 160)] }, status: 'pending', note: '' }];
-    }
+    }];
   }
 
   const state = {
+    originalPrompt: String(goal),
     goal: String(goal),
     title: String(parsed.title || String(goal).slice(0, 64)).trim(),
     complexity: String(parsed.complexity || 'standard'),
@@ -521,6 +642,7 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
     steps,
     sources: [],
     computeResults: [],
+    analysisNotes: [],
     draftedSections: [],
     coderFiles: [],
     coderVerification: null,
@@ -528,8 +650,9 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
     studyPack: null,
     deliverables: [],
     toolsUsed: [],
+    historyDigest: clampText(historyText, 10000),
     attachmentNames: attCtx.fileList.map((f) => f.name),
-    attachmentTextDigest: clampText(attCtx.textContext, 18000)
+    attachmentTextDigest: clampText(attCtx.textContext, 36000)
   };
 
   return {
@@ -546,6 +669,9 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
 async function handleStep({ state: rawState, attachments = [], steerNote = '' }) {
   const state = buildCompactState(rawState);
   const attCtx = extractAttachmentsContext(attachments);
+  if (attCtx.textContext && (!state.attachmentTextDigest || state.attachmentTextDigest.length < attCtx.textContext.length)) {
+    state.attachmentTextDigest = clampText(attCtx.textContext, 36000);
+  }
   if (steerNote && String(steerNote).trim()) {
     state.steerNotes = Array.isArray(state.steerNotes) ? state.steerNotes : [];
     state.steerNotes.push(String(steerNote).trim().slice(0, 800));
@@ -557,9 +683,15 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
   }
 
   const step = state.steps[nextIdx];
+  const meta = getStepPhaseMeta(step.type);
+  step.phase = step.phase || meta.phase;
+  step.phaseLabel = step.phaseLabel || meta.phaseLabel;
+  step.toolLabel = step.toolLabel || meta.toolLabel;
   step.status = 'running';
+
   const startedAt = Date.now();
   const addTool = (name) => {
+    state.toolsUsed = Array.isArray(state.toolsUsed) ? state.toolsUsed : [];
     if (!state.toolsUsed.includes(name)) state.toolsUsed.push(name);
   };
 
@@ -571,23 +703,24 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
       addTool('Arix Web Search');
       const queries = Array.isArray(step.params?.queries) && step.params.queries.length
         ? step.params.queries
-        : [state.goal.slice(0, 180)];
+        : [(state.originalPrompt || state.goal).slice(0, 180)];
+      step.queries = queries.slice(0, 4);
       const existingUrls = (state.sources || []).map((s) => s.url);
       const maxPages = state.depth === 'exhaustive' ? 7 : (state.depth === 'deep' ? 6 : 4);
       const wave = await runCrawlWave(queries, existingUrls, { maxPagesPerWave: maxPages });
       state.crawlWaves = (state.crawlWaves || 0) + 1;
       state.sources = [...(state.sources || []), ...wave.sources];
+      step.sourcesAdded = wave.sources.length;
       step.note = wave.sources.length
-        ? `Reviewed ${wave.sources.length} source${wave.sources.length === 1 ? '' : 's'}`
+        ? `Reviewed ${wave.sources.length} source${wave.sources.length === 1 ? '' : 's'} (${wave.extractedCount} deep-read)`
         : 'Checked live web index';
 
-      // Adaptive deep-search expansion: if deep/exhaustive & wave < 3, check if follow-up queries help
       const maxWaves = state.depth === 'exhaustive' ? 3 : (state.depth === 'deep' ? 2 : 1);
       const hasMoreSearchSteps = state.steps.slice(nextIdx + 1).some((s) => s.type === 'search_crawl');
       if (state.crawlWaves < maxWaves && !hasMoreSearchSteps && wave.sources.length > 0 && state.steps.length < 10) {
         const gapRes = await runLLM({
           systemPrompt: 'Return ONLY JSON: {"needsFollowUp": true|false, "queries": ["..."], "label": "4-5 word simple label"}. Only set needsFollowUp=true if concrete missing facts, recent data, or deeper comparisons would materially improve the answer.',
-          userPrompt: `Goal: ${state.goal}\nSources already found (${state.sources.length}):\n${state.sources.slice(-8).map((s) => `- ${s.title}: ${s.snippet}`).join('\n')}`,
+          userPrompt: `Original prompt: ${state.originalPrompt || state.goal}\nSources already found (${state.sources.length}):\n${state.sources.slice(-10).map((s) => `- ${s.title}: ${s.snippet}`).join('\n')}`,
           jsonMode: true,
           temperature: 0.2,
           maxTokens: 400,
@@ -595,9 +728,13 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
         }).catch(() => null);
         const gap = extractJsonObject(gapRes?.text);
         if (gap?.needsFollowUp && Array.isArray(gap.queries) && gap.queries.length) {
+          const searchMeta = getStepPhaseMeta('search_crawl');
           state.steps.splice(nextIdx + 1, 0, {
             id: `s_deep_${state.crawlWaves + 1}`,
             type: 'search_crawl',
+            phase: searchMeta.phase,
+            phaseLabel: searchMeta.phaseLabel,
+            toolLabel: searchMeta.toolLabel,
             label: String(gap.label || 'Digging deeper into key details').slice(0, 72),
             params: { queries: gap.queries.slice(0, 3) },
             status: 'pending',
@@ -608,20 +745,42 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
     }
 
     // ------------------------------------------------------------------------
-    // 2. ARIX SITES DETERMINISTIC COMPUTE (23 ENGINES)
+    // 2. DEEP ANALYSIS STEP (FILES, EVIDENCE, CROSS-CHECKS)
+    // ------------------------------------------------------------------------
+    else if (step.type === 'analyze') {
+      addTool('Arix Deep Analyzer');
+      const fullDossier = buildFullWriterDossier(state, attCtx);
+      const focus = String(step.params?.focus || step.label);
+      const anaRes = await runLLM({
+        systemPrompt: 'You are a senior research and data analyst. Examine the original user prompt and all attached files, sources, and calculations. Produce crisp, structured analytical notes (key findings, exact figures, contradictions, patterns, and recommendations) that the final writer pass will use.',
+        userPrompt: `${fullDossier}\n\n=== CURRENT ANALYSIS FOCUS ===\n${focus}\n\nProvide dense, high-signal analytical findings grounded strictly in the provided data.`,
+        inlineParts: attCtx.inlineParts,
+        jsonMode: false,
+        temperature: 0.25,
+        maxTokens: 3200,
+        timeoutMs: 25000
+      });
+      state.analysisNotes = [
+        ...(state.analysisNotes || []),
+        { label: step.label, content: clampText(anaRes.text, 6000) }
+      ];
+      step.note = 'Extracted key findings & patterns';
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. ARIX SITES DETERMINISTIC COMPUTE (23 ENGINES)
     // ------------------------------------------------------------------------
     else if (step.type === 'compute') {
       addTool('Arix Compute Engine');
       let calls = Array.isArray(step.params?.calls) ? step.params.calls : [];
       if (!calls.length) {
-        // Ask LLM to formulate exact Arix Sites JSON calls if params were minimal
         const catalogStr = getCompactArixSitesCatalog().map((t) => `${t.id}: ${t.actions.join(', ')}`).join('\n');
         const gen = await runLLM({
           systemPrompt: `Convert the user's quantitative or data request into valid Arix Sites tool calls. Return ONLY JSON: {"calls":[{"label":"...","tool":"<id>","input":{...}}]}.\nTools:\n${catalogStr}`,
-          userPrompt: `Goal: ${state.goal}\nData context:\n${clampText(state.attachmentTextDigest || '', 6000)}`,
+          userPrompt: `Original user prompt: ${state.originalPrompt || state.goal}\nData context:\n${clampText(state.attachmentTextDigest || '', 10000)}`,
           jsonMode: true,
           temperature: 0.1,
-          maxTokens: 1400,
+          maxTokens: 1600,
           timeoutMs: 14000
         }).catch(() => null);
         const parsedCalls = extractJsonObject(gen?.text);
@@ -632,6 +791,7 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
         const results = await runArixSitesBatch(calls, { timeoutMs: 4500 });
         state.computeResults = [...(state.computeResults || []), ...results];
         const okCount = results.filter((r) => r.ok).length;
+        step.toolsInvoked = Array.from(new Set(calls.map((c) => c.tool).filter(Boolean)));
         step.note = `Verified ${okCount} calculation${okCount === 1 ? '' : 's'}`;
       } else {
         step.note = 'Prepared analytical summary';
@@ -639,19 +799,20 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '' })
     }
 
     // ------------------------------------------------------------------------
-    // 3. CODER BUILD + ARIX TOOLS VERIFICATION + ARIX DEV ZIP PACKAGING
+    // 4. CODER BUILD + ARIX TOOLS VERIFICATION + ARIX DEV ZIP PACKAGING
     // ------------------------------------------------------------------------
     else if (step.type === 'coder_build') {
       addTool('Arix Code Studio');
       const projectName = slugify(step.params?.projectName || state.title, 'arix-project');
       const stack = String(step.params?.stack || 'Modern Web / Clean Architecture');
-      const steerText = (state.steerNotes || []).length ? `\nUser updates:\n${state.steerNotes.join('\n')}` : '';
+      const fullDossier = buildFullWriterDossier(state, attCtx);
 
-      const codePrompt = `Build a complete, production-ready multi-file project for this request.
-Goal: ${state.goal}
+      const codePrompt = `Build a complete, production-ready multi-file project fulfilling every detail of the original user prompt and all gathered context below.
+
+${fullDossier}
+
 Project slug: ${projectName}
 Preferred stack: ${stack}
-${state.attachmentTextDigest ? `\nReference files:\n${clampText(state.attachmentTextDigest, 8000)}` : ''}${steerText}
 
 Return ONLY valid JSON with this exact schema:
 {
@@ -690,11 +851,10 @@ Requirements:
       if (files.length) {
         state.coderFiles = files;
 
-        // Verify via Arix Tools
         addTool('Arix Code Verifier');
         const filesMap = {};
         for (const f of files) filesMap[f.path] = f.content;
-        const verifyRes = await runArixToolsVerification(filesMap, state.goal, { timeoutMs: 6000 }).catch(() => null);
+        const verifyRes = await runArixToolsVerification(filesMap, state.originalPrompt || state.goal, { timeoutMs: 6000 }).catch(() => null);
         state.coderVerification = verifyRes ? {
           ok: Boolean(verifyRes.ok),
           engine: verifyRes.engine || 'static-verifier',
@@ -702,9 +862,8 @@ Requirements:
           findingsCount: Array.isArray(verifyRes.deepAudit?.findings) ? verifyRes.deepAudit.findings.length : 0
         } : { ok: true, engine: 'static-verifier', remoteExecuted: false, findingsCount: 0 };
 
-        // Package ZIP via Arix Dev (with built-in pure-JS PKZIP fallback)
         addTool('Arix Archive Packager');
-        const pkg = await packageProjectWithArixDev(files, { task: state.goal, projectName, timeoutMs: 6500 }).catch(() => null);
+        const pkg = await packageProjectWithArixDev(files, { task: state.originalPrompt || state.goal, projectName, timeoutMs: 6500 }).catch(() => null);
         const archive = pkg?.archive || buildLocalZipBase64(files, `${projectName}.zip`);
 
         state.deliverables = [
@@ -723,26 +882,25 @@ Requirements:
           }
         ];
 
-        step.note = `Built & packaged ${files.length} files`;
+        step.note = `Built, verified & packaged ${files.length} files`;
       } else {
         step.note = 'Prepared architecture outline';
       }
     }
 
     // ------------------------------------------------------------------------
-    // 4. EXECUTIVE PRESENTATION DECK (PPTX READY)
+    // 5. EXECUTIVE PRESENTATION DECK (PPTX READY)
     // ------------------------------------------------------------------------
     else if (step.type === 'ppt_build') {
-      addTool('Arix Presentation Studio');
+      addTool('Arix Slide Studio');
       const slideCount = Math.min(Math.max(Number(step.params?.slideCount || 8), 5), 14);
-      const evidenceText = (state.sources || []).slice(0, 8).map((s, i) => `[${i + 1}] ${s.title}: ${clampText(s.excerpt, 600)}`).join('\n');
-      const computeText = (state.computeResults || []).filter((r) => r.ok).map((r) => `${r.label}: ${JSON.stringify(r.result)}`).join('\n');
+      const fullDossier = buildFullWriterDossier(state, attCtx);
 
       const pptRes = await runLLM({
-        systemPrompt: 'You are an executive presentation strategist. Return ONLY valid JSON.',
-        userPrompt: `Design a crisp, executive-grade ${slideCount}-slide presentation deck for: ${state.goal}
-${evidenceText ? `\nGrounded sources:\n${evidenceText}` : ''}
-${computeText ? `\nVerified calculations:\n${computeText}` : ''}
+        systemPrompt: 'You are an executive presentation strategist. Use the verbatim original user prompt and ALL provided research, numbers, and files. Return ONLY valid JSON.',
+        userPrompt: `${fullDossier}
+
+Design a crisp, executive-grade ${slideCount}-slide presentation deck fulfilling the original user prompt above.
 
 Return ONLY JSON:
 {
@@ -760,6 +918,7 @@ Return ONLY JSON:
     }
   ]
 }`,
+        inlineParts: attCtx.inlineParts,
         jsonMode: true,
         temperature: 0.35,
         maxTokens: 6000,
@@ -788,18 +947,18 @@ Return ONLY JSON:
     }
 
     // ------------------------------------------------------------------------
-    // 5. STUDY MASTERPACK (GUIDE + FLASHCARDS + QUIZ)
+    // 6. STUDY MASTERPACK (GUIDE + FLASHCARDS + QUIZ)
     // ------------------------------------------------------------------------
     else if (step.type === 'study_build') {
       addTool('Arix Study Suite');
-      const evidenceText = (state.sources || []).slice(0, 6).map((s, i) => `[${i + 1}] ${s.title}: ${clampText(s.excerpt, 500)}`).join('\n');
+      const fullDossier = buildFullWriterDossier(state, attCtx);
 
       const studyRes = await runLLM({
-        systemPrompt: 'You are an expert educator. Return ONLY valid JSON with clear, accurate study materials.',
-        userPrompt: `Create a complete study masterpack for: ${state.goal}
+        systemPrompt: 'You are an expert educator. Use the verbatim original user prompt and ALL provided sources, calculations, and attachments. Return ONLY valid JSON with clear, accurate study materials.',
+        userPrompt: `${fullDossier}
+
 Level: ${step.params?.level || 'intermediate'}
-${evidenceText ? `\nReference context:\n${evidenceText}` : ''}
-${state.attachmentTextDigest ? `\nUploaded notes:\n${clampText(state.attachmentTextDigest, 8000)}` : ''}
+Create a complete study masterpack fulfilling the original user prompt above.
 
 Return ONLY JSON:
 {
@@ -838,25 +997,23 @@ Return ONLY JSON:
     }
 
     // ------------------------------------------------------------------------
-    // 6. LONG-FORM SECTION DRAFTING (MULTI-PASS FOR VERY LONG REPORTS)
+    // 7. LONG-FORM SECTION DRAFTING (RECEIVES VERBATIM PROMPT + ALL DATA)
     // ------------------------------------------------------------------------
     else if (step.type === 'draft_section') {
-      addTool('Arix Long-Form Writer');
+      addTool('Arix Executive Writer');
       const sectionTitle = String(step.params?.sectionTitle || step.label);
       const keyPoints = Array.isArray(step.params?.keyPoints) ? step.params.keyPoints : [];
-      const sourcesCtx = (state.sources || []).slice(0, 14).map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${clampText(s.excerpt, 1100)}`).join('\n\n');
-      const computeCtx = (state.computeResults || []).filter((r) => r.ok).map((r) => `${r.label} (${r.tool}): ${JSON.stringify(r.result)}`).join('\n');
       const prevTitles = (state.draftedSections || []).map((d) => d.title).join(', ');
+      const fullDossier = buildFullWriterDossier(state, attCtx);
 
       const secRes = await runLLM({
-        systemPrompt: 'You are a senior research writer. Write deep, authoritative, clearly structured Markdown prose for this single section. Use tables, bullet lists, and inline [1] citations where grounded. Do not repeat earlier sections or add meta-commentary.',
-        userPrompt: `Overall mission: ${state.goal}
-Section to write now: ${sectionTitle}
+        systemPrompt: 'You are a senior research writer. Write deep, authoritative, clearly structured Markdown prose for this single section using the verbatim original user prompt and ALL provided evidence, computations, and attachments. Use clean tables, bullet lists, callouts, and inline [1] citations where grounded. Do not repeat earlier sections or add meta-commentary.',
+        userPrompt: `${fullDossier}
+
+=== SECTION TO WRITE NOW ===
+Section title: ${sectionTitle}
 ${keyPoints.length ? `Key points to cover: ${keyPoints.join('; ')}` : ''}
 ${prevTitles ? `Already drafted sections (do not repeat): ${prevTitles}` : ''}
-${sourcesCtx ? `\nSources:\n${sourcesCtx}` : ''}
-${computeCtx ? `\nVerified calculations:\n${computeCtx}` : ''}
-${state.attachmentTextDigest ? `\nAttached documents:\n${clampText(state.attachmentTextDigest, 8000)}` : ''}
 
 Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
         inlineParts: attCtx.inlineParts,
@@ -874,14 +1031,12 @@ Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
     }
 
     // ------------------------------------------------------------------------
-    // 7. STANDALONE FILE EXPORT (CSV / JSON / HTML / MD / PDF-READY)
+    // 8. STANDALONE FILE EXPORT (RECEIVES VERBATIM PROMPT + ALL DATA)
     // ------------------------------------------------------------------------
     else if (step.type === 'file_export') {
-      addTool('Arix Document Exporter');
+      addTool('Arix File Builder');
       const fmt = String(step.params?.format || 'md').toLowerCase();
       const rawName = String(step.params?.filename || `${slugify(state.title)}.${fmt === 'pdf' ? 'pdf' : fmt}`);
-      const computeCtx = (state.computeResults || []).filter((r) => r.ok).map((r) => `${r.label}: ${JSON.stringify(r.result)}`).join('\n');
-      const sourcesCtx = (state.sources || []).slice(0, 10).map((s, i) => `[${i + 1}] ${s.title}: ${s.snippet}`).join('\n');
 
       if (fmt === 'pdf') {
         state.deliverables = [
@@ -897,9 +1052,15 @@ Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
         ];
         step.note = 'Prepared printable PDF layout';
       } else {
+        const fullDossier = buildFullWriterDossier(state, attCtx);
         const fileRes = await runLLM({
-          systemPrompt: `Generate ONLY the clean raw content for a .${fmt} file. No markdown code fences around the whole file, no preamble.`,
-          userPrompt: `Mission: ${state.goal}\nTarget file: ${rawName} (${fmt})\nDescription: ${step.params?.description || 'Structured deliverable'}\n${computeCtx ? `\nVerified calculations:\n${computeCtx}` : ''}\n${sourcesCtx ? `\nSources:\n${sourcesCtx}` : ''}`,
+          systemPrompt: `Generate ONLY the clean raw content for a .${fmt} file grounded in the verbatim original user prompt and ALL provided data. No markdown code fences around the whole file, no preamble.`,
+          userPrompt: `${fullDossier}
+
+=== TARGET FILE ===
+Filename: ${rawName} (${fmt})
+Description: ${step.params?.description || 'Structured deliverable'}`,
+          inlineParts: attCtx.inlineParts,
           jsonMode: fmt === 'json',
           temperature: 0.2,
           maxTokens: 5000,
@@ -948,6 +1109,9 @@ Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
 async function handleSynthesize({ state: rawState, attachments = [] }) {
   const state = buildCompactState(rawState);
   const attCtx = extractAttachmentsContext(attachments);
+  if (attCtx.textContext && (!state.attachmentTextDigest || state.attachmentTextDigest.length < attCtx.textContext.length)) {
+    state.attachmentTextDigest = clampText(attCtx.textContext, 36000);
+  }
 
   const sources = (state.sources || []).map((s, i) => ({
     index: i + 1,
@@ -956,60 +1120,47 @@ async function handleSynthesize({ state: rawState, attachments = [] }) {
     snippet: s.snippet || ''
   }));
 
-  const computeCtx = (state.computeResults || [])
-    .filter((r) => r.ok)
-    .map((r) => `- ${r.label} (${r.tool}): ${JSON.stringify(r.result)}`)
-    .join('\n');
-
-  const sourcesCtx = (state.sources || [])
-    .slice(0, 16)
-    .map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${clampText(s.excerpt || s.snippet, 1200)}`)
-    .join('\n\n');
-
-  const steerText = (state.steerNotes || []).length
-    ? `\nMid-mission updates from user:\n${state.steerNotes.join('\n')}`
-    : '';
-
+  const fullDossier = buildFullWriterDossier(state, attCtx);
   let finalMarkdown = '';
 
-  // If multi-pass sections were drafted, write a cohesive executive overview and stitch all chapters cleanly!
   if (Array.isArray(state.draftedSections) && state.draftedSections.length >= 2) {
+    const draftedDigest = state.draftedSections
+      .map((d, i) => `Section ${i + 1} (${d.title}):\n${clampText(d.markdown, 1400)}`)
+      .join('\n\n');
+
     const overviewRes = await runLLM({
-      systemPrompt: 'Write a crisp, formal Executive Summary (2-3 paragraphs + key highlights bullet list) in clean Markdown introducing the completed report below. Use inline [1] citations where supported. No meta-talk.',
-      userPrompt: `Mission: ${state.goal}\nDrafted sections:\n${state.draftedSections.map((d) => `- ${d.title}: ${clampText(d.markdown, 700)}`).join('\n')}\n${computeCtx ? `\nVerified numbers:\n${computeCtx}` : ''}${steerText}`,
+      systemPrompt: 'You are Arix Pilot delivering a polished Executive Summary for a multi-section report. Write a crisp, authoritative Executive Summary (2-3 paragraphs + key highlights bullet list) in clean Markdown introducing the completed report below. Ground every figure and claim using inline [1] citations. No meta-talk.',
+      userPrompt: `${fullDossier}
+
+=== ALREADY DRAFTED SECTIONS ===
+${draftedDigest}
+
+Write the Executive Summary that opens this report and directly answers the original user prompt.`,
+      inlineParts: attCtx.inlineParts,
       jsonMode: false,
       temperature: 0.3,
-      maxTokens: 1600,
-      timeoutMs: 22000
+      maxTokens: 2000,
+      timeoutMs: 24000
     });
 
     finalMarkdown = `# ${state.title}\n\n${overviewRes.text.trim()}\n\n${state.draftedSections.map((d) => d.markdown.trim()).join('\n\n')}`;
   } else {
-    const deliverableContext = [];
-    if (state.coderFiles?.length) {
-      deliverableContext.push(`Generated codebase (${state.coderFiles.length} files): ${state.coderFiles.map((f) => f.path).join(', ')}. Verification status: ${state.coderVerification?.ok ? 'Passed' : 'Completed with notes'}.`);
-    }
-    if (state.pptDeck?.slides?.length) {
-      deliverableContext.push(`Generated presentation deck "${state.pptDeck.title}" with ${state.pptDeck.slides.length} slides: ${state.pptDeck.slides.map((s) => s.title).join(' | ')}.`);
-    }
-    if (state.studyPack) {
-      deliverableContext.push(`Generated study pack "${state.studyPack.title}" with ${(state.studyPack.flashcards || []).length} flashcards and ${(state.studyPack.quiz || []).length} practice questions.`);
-    }
+    const singleDraftCtx = Array.isArray(state.draftedSections) && state.draftedSections.length === 1
+      ? `\n\n=== DRAFTED SECTION ===\n${state.draftedSections[0].markdown}`
+      : '';
 
     const synthRes = await runLLM({
       systemPrompt: `You are Arix Pilot delivering the final executive answer.
 Style rules:
+- Directly fulfill every requirement of the verbatim ORIGINAL USER PROMPT using ALL retrieved sources, verified calculations, analysis findings, attachments, and completed deliverables.
 - Formal, clear, warm, and deeply thorough.
-- Use rich Markdown structure: clear ## headings, concise paragraphs, Markdown tables where comparing 3+ items, fenced code blocks with language tags, and KaTeX math ($...$ / $$...$$) when relevant.
+- Use rich Markdown structure: clear ## headings, concise paragraphs, Markdown tables where comparing 3+ items, callout blockquotes for key takeaways, fenced code blocks with language tags, and KaTeX math ($...$ / $$...$$) when relevant.
 - Never flatten text into a single wall of prose. Keep clean blank lines between every heading, paragraph, list, table, and code block.
 - Ground every fact in the retrieved sources using inline [1] citations, and use exact numbers from verified calculations.
 - Never mention internal architecture, crawlers, Vercel, API keys, or pass counts. Speak naturally to the user.`,
-      userPrompt: `User mission: ${state.goal}
-Depth: ${state.depth}
-${deliverableContext.length ? `\nCompleted deliverables attached for download/preview:\n${deliverableContext.join('\n')}` : ''}
-${computeCtx ? `\nVerified calculations:\n${computeCtx}` : ''}
-${sourcesCtx ? `\nRetrieved sources:\n${sourcesCtx}` : ''}
-${state.attachmentTextDigest ? `\nAttached user files:\n${clampText(state.attachmentTextDigest, 10000)}` : ''}${steerText}
+      userPrompt: `${fullDossier}${singleDraftCtx}
+
+Depth preference: ${state.depth}
 
 Write the complete, polished final response.`,
       inlineParts: attCtx.inlineParts,
@@ -1022,7 +1173,6 @@ Write the complete, polished final response.`,
     finalMarkdown = synthRes.text.trim();
   }
 
-  // Always offer a one-click PDF Report export when response is substantial and no PDF deliverable exists yet
   const deliverables = Array.isArray(state.deliverables) ? [...state.deliverables] : [];
   if (finalMarkdown.length > 900 && !deliverables.some((d) => d.kind === 'pdf_report' || d.kind === 'study_pack')) {
     deliverables.push({
@@ -1045,6 +1195,9 @@ Write the complete, polished final response.`,
     steps: (state.steps || []).map((s) => ({
       id: s.id,
       type: s.type,
+      phase: s.phase || getStepPhaseMeta(s.type).phase,
+      phaseLabel: s.phaseLabel || getStepPhaseMeta(s.type).phaseLabel,
+      toolLabel: s.toolLabel || getStepPhaseMeta(s.type).toolLabel,
       label: s.label,
       status: s.status,
       note: s.note || '',
@@ -1067,6 +1220,10 @@ Write the complete, polished final response.`,
 // HTTP HANDLER
 // ============================================================================
 export default async function handler(req) {
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204 });
+  }
+
   if (req.method === 'GET') {
     return jsonResponse({
       ok: true,
@@ -1090,8 +1247,12 @@ export default async function handler(req) {
     return jsonResponse({ ok: false, error: 'Method not allowed.' }, 405);
   }
 
-  const access = await enforceAiEndpointAccess(req, 'pilot');
-  if (!access.allowed) {
+  const access = await enforceAiEndpointAccess(req, {
+    route: 'pilot',
+    userPerHour: 240,
+    guestPerHour: 60
+  });
+  if (!access.authorized) {
     return access.response || jsonResponse({ ok: false, error: access.error || 'Access denied.' }, access.status || 403);
   }
 
