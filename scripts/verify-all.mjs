@@ -1008,6 +1008,23 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     appHtml11.includes('restoreFullStudioBackup'),
     'app.html V15.1 Hardening: wires zero-SQL Workspace run persistence/hydration, slash macro expansion, prompt history, cross-chat search, and backup restore'
   );
+
+  // 27. V15.2 Clean UI, Normal-Chat-Only Toolbar, Clean TTS & Stop Listening Controls
+  assert(
+    appHtml11.includes('(?:https:\\/\\/arix-ai\\.vercel\\.app)?\\/business\\.html') &&
+    appHtml11.includes('div.dataset.arixWelcome = \'1\'') &&
+    appHtml11.includes('data-tts-ignore="true"'),
+    'app.html V15.2 UI Hygiene: hides action bar on Business welcome (/business.html) and tags UI chrome with data-tts-ignore'
+  );
+  assert(
+    powerpackSrc.includes('extractCleanMessageText') &&
+    powerpackSrc.includes('stopSpeaking') &&
+    powerpackSrc.includes('Stop Listening') &&
+    powerpackSrc.includes('arix-tts-stop-bar') &&
+    powerpackSrc.includes('isEligibleNormalChatNode') &&
+    powerpackSrc.includes('arix-dropdown-menu'),
+    'Studio Powerpack V15.2 Clean UI & TTS: strips UI buttons from TTS/Copy, restricts clean dropdown toolbar to normal AI chat replies, and adds Stop Listening controls'
+  );
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

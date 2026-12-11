@@ -5099,8 +5099,9 @@ function updateUIState() {
 
 // ====== DYNAMIC MESSAGE PARSING & FORMATTING ======
 function isArixBusinessWelcomeMessage(msgId, content) {
-    if (String(msgId) !== 'init' || typeof content !== 'string') return false;
-    return /Have a business or want to start\?\s*Visit\s*<a\b[^>]*href=["']https:\/\/arix-ai\.vercel\.app\/business\.html["'][^>]*>\s*Business\s*<\/a>/i.test(content);
+    if (typeof content !== 'string') return false;
+    const hasBusinessPromo = /Have a business or want to start\?\s*Visit\s*<a\b[^>]*href=["'](?:https:\/\/arix-ai\.vercel\.app)?\/business\.html["'][^>]*>\s*Business\s*<\/a>/i.test(content);
+    return hasBusinessPromo || (String(msgId) === 'init' && /Have a business or want to start\?/i.test(content));
 }
 
 function parseRichText(content, isStreaming = false, msgId = null) {
@@ -6870,7 +6871,7 @@ ${'<' + '/script>'}
     });
 
     const actionBarHtml = (!isBusinessWelcome && !isStreaming && (markdownContent.trim().length > 0 || extractedHtml.length > 0) && msgId) ? 
-        `<div class="action-bar flex items-center gap-3 mt-4 pt-3 border-t border-gray-50/0 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
+        `<div data-tts-ignore="true" class="action-bar flex items-center gap-3 mt-4 pt-3 border-t border-gray-50/0 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
             <button onclick="copyToClipboard('${msgId}')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-100 hover:bg-gray-50 transition-colors text-[12px] font-medium text-gray-600 hover:text-gray-900 shadow-sm"><i class="ph-bold ph-copy text-sm"></i> Copy Text</button>
             <button onclick="openPdfModal('${msgId}')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-100 hover:bg-gray-50 transition-colors text-[12px] font-medium text-gray-600 hover:text-red-600 shadow-sm"><i class="ph-bold ph-file-pdf text-sm text-red-500"></i> Export PDF</button>
         </div>` : "";
@@ -7436,6 +7437,9 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
     const isBusinessWelcome = isArixBusinessWelcomeMessage(msgId, content);
     
     div.id = 'msg-wrapper-' + msgId;
+    div.dataset.msgId = String(msgId);
+    div.dataset.role = isUser ? 'user' : 'assistant';
+    if (isBusinessWelcome) div.dataset.arixWelcome = '1';
 
     // Failsafe Rich Research UI Hydration on reload, revisit, cloud load, or shared branch
     if (!isUser) {
