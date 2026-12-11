@@ -351,9 +351,10 @@ async function invokeHandler(handler, req, payload, budgetMs) {
   return handler(childReq);
 }
 
-async function collectSSE(response, onEvent = () => {}) {
+async function collectSSE(response, onEvent = () => {}, maxDurationMs = 55_000) {
   if (!response?.body) throw new Error('ADAPTER_EMPTY_RESPONSE');
   const reader = response.body.getReader();
+  const streamDeadline = Date.now() + Math.max(5_000, Number(maxDurationMs) || 55_000);
   const decoder = new TextDecoder();
   let buffer = '';
   const events = [];
@@ -373,9 +374,22 @@ async function collectSSE(response, onEvent = () => {}) {
     }
   };
   while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    pushChunk(decoder.decode(value, { stream: true }));
+    const rem = streamDeadline - Date.now();
+    if (rem <= 0) {
+      try { await reader.cancel(); } catch {}
+      break;
+    }
+    let timer;
+    const readRes = await Promise.race([
+      reader.read(),
+      new Promise((resolve) => { timer = setTimeout(() => resolve({ done: true, timedOut: true }), rem); })
+    ]).finally(() => clearTimeout(timer));
+    if (readRes?.timedOut) {
+      try { await reader.cancel(); } catch {}
+      break;
+    }
+    if (readRes?.done) break;
+    if (readRes?.value) pushChunk(decoder.decode(readRes.value, { stream: true }));
   }
   if (buffer.trim()) {
     const dataLines = buffer.split(/\r?\n/).filter(line => line.startsWith('data:'));
@@ -684,10 +698,12 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
       const response = await invokeHandler(presentationHandler, req, {
         topic,
         context: context.slice(0, 28_000),
+        fastVisuals: true,
+        visualBudgetMs: 7500,
       }, childBudget);
       const events = await collectSSE(response, event => {
         if (event?.log) emitFn({ type: 'task_progress', taskId: task.id, stage: 'slides', message: cleanText(event.log, MAX_EVENT_TEXT) });
-      });
+      }, Math.min(childBudget || 45_000, 45_000));
       let payload;
       try {
         payload = extractPresentationPayload(events);

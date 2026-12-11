@@ -1057,33 +1057,69 @@ function normalizeSlideV5(raw, index, total, prevLayout, prevPrevLayout, topic) 
 // ============================================================================
 // CONCURRENT KEYLESS LIVE IMAGE HYDRATION (SINGLE + MULTI-PHOTO COLLAGES)
 // ============================================================================
-async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
+async function hydrateDeckWithLiveImages(slides, topic, sendLog, options = {}) {
   const usedUrls = new Set();
   const targets = slides.filter(s => s.needsImage);
   if (!targets.length) return slides;
 
+  const fastMode = Boolean(options.fastVisuals);
+  const maxBudgetMs = Math.max(3000, Math.min(20000, Number(options.visualBudgetMs) || (fastMode ? 7500 : 12000)));
+  const deadline = Date.now() + maxBudgetMs;
+  const remainingMs = () => Math.max(0, deadline - Date.now());
+
+  const boundedImageSearch = async (params) => {
+    const rem = remainingMs();
+    if (rem < 900) return [];
+    const callTimeout = Math.min(fastMode ? 3500 : 4500, rem);
+    let timer;
+    try {
+      return await Promise.race([
+        searchLiveImages(params).catch(() => []),
+        new Promise((resolve) => { timer = setTimeout(() => resolve([]), callTimeout); })
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const degradeSlideLayout = (slide) => {
+    slide.needsImage = false;
+    if (slide.layout === 'split_image_text' || slide.layout === 'split_text_image' || slide.layout === 'photo_collage_trio') {
+      slide.layout = (Array.isArray(slide.bullets) && slide.bullets.length >= 3) ? 'bento_grid' : 'bullet_points';
+      if (slide.layout === 'bento_grid' && (!Array.isArray(slide.columns) || !slide.columns.length)) {
+        slide.columns = slide.bullets.slice(0, 4).map((b, i) => ({
+          tag: `KEY POINT 0${i + 1}`,
+          heading: strictCharLimit(b.split(':')[0] || b, 38),
+          body: strictCharLimit(b.includes(':') ? b.split(':').slice(1).join(':') : b, 115),
+          points: []
+        }));
+      }
+    }
+  };
+
   sendLog('Finding matching visuals for your slides...');
 
-  const concurrency = 5;
+  const concurrency = Math.min(fastMode ? 6 : 5, targets.length);
   let cursor = 0;
 
   async function worker() {
     while (cursor < targets.length) {
+      if (remainingMs() < 900) break;
       const slide = targets[cursor++];
       try {
         const isMulti = MULTI_IMAGE_LAYOUTS.has(slide.layout);
-        const wantCount = isMulti ? 9 : 6;
-        let candidates = await searchLiveImages({
+        const wantCount = isMulti ? 6 : 4;
+        let candidates = await boundedImageSearch({
           query: slide.imageQuery,
           orientation: slide.imageOrientation || 'landscape',
           count: wantCount,
           excludeUrls: Array.from(usedUrls)
         });
 
-        if (candidates.length < (isMulti ? 3 : 1)) {
+        if (candidates.length < (isMulti ? 3 : 1) && remainingMs() > 2200) {
           const titleQuery = cleanString(slide.title.replace(/[^\w\s-]/g, ' ').split(/\s+/).filter(w => w.length > 3).slice(0, 4).join(' '), 60);
           if (titleQuery && titleQuery.toLowerCase() !== slide.imageQuery.toLowerCase()) {
-            const broader = await searchLiveImages({
+            const broader = await boundedImageSearch({
               query: titleQuery,
               orientation: 'landscape',
               count: wantCount,
@@ -1093,10 +1129,10 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
           }
         }
 
-        if (candidates.length < 1 && (slide.layout === 'title_slide' || slide.layout === 'section_divider' || slide.layout === 'closing_cta' || slide.layout === 'split_image_text' || slide.layout === 'split_text_image')) {
+        if (!fastMode && candidates.length < 1 && remainingMs() > 2200 && (slide.layout === 'title_slide' || slide.layout === 'section_divider' || slide.layout === 'closing_cta' || slide.layout === 'split_image_text' || slide.layout === 'split_text_image')) {
           const topicShort = cleanString(topic.replace(/[^\w\s-]/g, ' ').split(/\s+/).filter(w => w.length > 3).slice(0, 3).join(' '), 50);
           if (topicShort) {
-            const topicHits = await searchLiveImages({
+            const topicHits = await boundedImageSearch({
               query: topicShort,
               orientation: 'landscape',
               count: wantCount,
@@ -1108,18 +1144,7 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
 
         // Only accept truly relevant images; if none match this slide, degrade cleanly to a structured layout instead of showing an unrelated photo
         if (!candidates.length) {
-          slide.needsImage = false;
-          if (slide.layout === 'split_image_text' || slide.layout === 'split_text_image' || slide.layout === 'photo_collage_trio') {
-            slide.layout = (Array.isArray(slide.bullets) && slide.bullets.length >= 3) ? 'bento_grid' : 'bullet_points';
-            if (slide.layout === 'bento_grid' && (!Array.isArray(slide.columns) || !slide.columns.length)) {
-              slide.columns = slide.bullets.slice(0, 4).map((b, i) => ({
-                tag: `KEY POINT 0${i + 1}`,
-                heading: strictCharLimit(b.split(':')[0] || b, 38),
-                body: strictCharLimit(b.includes(':') ? b.split(':').slice(1).join(':') : b, 115),
-                points: []
-              }));
-            }
-          }
+          degradeSlideLayout(slide);
         } else {
           const best = candidates.find(c => !usedUrls.has(c.url)) || candidates[0];
           usedUrls.add(best.url);
@@ -1130,11 +1155,10 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
 
           if (isMulti) {
             const gallery = [best];
-            // Also fetch dedicated secondary queries if provided
-            const extraQueries = (slide.secondaryImageQueries || []).slice(0, 2);
+            const extraQueries = fastMode ? [] : (slide.secondaryImageQueries || []).slice(0, 1);
             for (const eq of extraQueries) {
-              if (gallery.length >= 3) break;
-              const extra = await searchLiveImages({
+              if (gallery.length >= 3 || remainingMs() < 2000) break;
+              const extra = await boundedImageSearch({
                 query: eq,
                 orientation: 'landscape',
                 count: 4,
@@ -1163,12 +1187,28 @@ async function hydrateDeckWithLiveImages(slides, topic, sendLog) {
           }
         }
       } catch {
-        // Non-fatal: slide degrades cleanly to editorial typography layout
+        degradeSlideLayout(slide);
       }
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+  // Hard ceiling race guarantees visual hydration NEVER stalls the SSE stream indefinitely
+  let hardTimer;
+  try {
+    await Promise.race([
+      Promise.all(Array.from({ length: concurrency }, () => worker())),
+      new Promise((resolve) => { hardTimer = setTimeout(resolve, maxBudgetMs + 400); })
+    ]);
+  } finally {
+    clearTimeout(hardTimer);
+  }
+
+  // Any remaining slides that didn't receive an image before the deadline degrade cleanly
+  for (const slide of targets) {
+    if (slide.needsImage && !slide.imageUrl) {
+      degradeSlideLayout(slide);
+    }
+  }
   return slides;
 }
 
@@ -1685,7 +1725,7 @@ Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather tha
         }
 
         // Stage 3: Keyless Multi-Source Live Image Search Hydration
-        await hydrateDeckWithLiveImages(slides, topic, sendLog);
+        await hydrateDeckWithLiveImages(slides, topic, sendLog, { fastVisuals: Boolean(body?.fastVisuals), visualBudgetMs: body?.visualBudgetMs });
 
         const imagesFound = slides.reduce((acc, s) => acc + (s.secondaryImages?.length ? s.secondaryImages.length : (s.imageUrl ? 1 : 0)), 0);
         const uniqueArchetypes = new Set(slides.map(s => s.layout)).size;

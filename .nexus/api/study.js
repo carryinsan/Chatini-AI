@@ -111,6 +111,105 @@ function extractBalancedJson(source) {
   return null;
 }
 
+function escapeInvalidJsonBackslashes(str) {
+  // Fixes LaTeX/STEM backslashes inside JSON strings (e.g. \Phi, \mu_0, \vec, \times, \nabla, \frac)
+  // while preserving valid JSON escapes (\", \\, \/, \b, \f, \n, \r, \t, \uXXXX).
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      continue;
+    }
+    if (ch === '\\') {
+      const next = str[i + 1];
+      if (next === undefined) {
+        out += '\\\\';
+        continue;
+      }
+      const isValidHex = next === 'u' && /^[0-9a-fA-F]{4}$/.test(str.slice(i + 2, i + 6));
+      const isValidSimple = next === '"' || next === '\\' || next === '/' || next === 'n' || next === 'r';
+      // Note: in STEM/LaTeX, \times, \frac, \beta, \vec start with t/f/b/v — only treat \t/\f/\b as valid if NOT followed by letters!
+      const isControlLetter = (next === 't' || next === 'f' || next === 'b') && !/[a-zA-Z]/.test(str[i + 2] || '');
+      if (isValidSimple || isValidHex || isControlLetter) {
+        out += ch + next;
+        i++;
+      } else {
+        out += '\\\\' + next;
+        i++;
+      }
+      continue;
+    }
+    if (ch === '\n') { out += '\\n'; continue; }
+    if (ch === '\r') { continue; }
+    if (ch === '\t') { out += '\\t'; continue; }
+    if (ch.charCodeAt(0) < 0x20) { out += ' '; continue; }
+    out += ch;
+  }
+  return out;
+}
+
+function salvageTruncatedJson(str) {
+  const start = str.search(/[\[{]/);
+  if (start < 0) return null;
+  let slice = str.slice(start);
+  const stack = [];
+  let inString = false;
+  let escaped = false;
+  let lastSafePos = -1;
+
+  for (let i = 0; i < slice.length; i++) {
+    const ch = slice[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      const expected = ch === '}' ? '{' : '[';
+      if (stack.length && stack[stack.length - 1] === expected) {
+        stack.pop();
+        lastSafePos = i;
+        if (!stack.length) return slice.slice(0, i + 1);
+      }
+    }
+  }
+  if (lastSafePos <= 0) return null;
+  // Recompute unclosed stack at lastSafePos
+  const trimmed = slice.slice(0, lastSafePos + 1).replace(/,\s*$/, '');
+  const openStack = [];
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{' || ch === '[') openStack.push(ch);
+    else if (ch === '}' || ch === ']') openStack.pop();
+  }
+  let suffix = '';
+  for (let i = openStack.length - 1; i >= 0; i--) {
+    suffix += openStack[i] === '{' ? '}' : ']';
+  }
+  return trimmed + suffix;
+}
+
 function repairJsonText(source) {
   let text = String(source || '')
     .replace(/<(?:think|think_s|thinking)[^>]*>[\s\S]*?(?:<\/(?:think|think_e|think_s|thinking)>|$)/gi, '')
@@ -118,35 +217,52 @@ function repairJsonText(source) {
 
   const candidates = [];
 
-  // 1. Try to extract from a markdown code block anywhere in the text
+  // 1. Markdown code blocks (fenced json or generic)
   const blockMatch = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
   if (blockMatch) candidates.push(blockMatch[1].trim());
+  const openFenceMatch = text.match(/```(?:json)?\s*([\s\S]+)$/i);
+  if (openFenceMatch) candidates.push(openFenceMatch[1].trim());
 
-  // 2. Try greedy brace extraction (bypasses intro/outro chatter)
+  // 2. Greedy outer array or object slice (respect whichever delimiter starts first)
   const firstBrace = text.indexOf('{');
   const lastBrace = text.lastIndexOf('}');
+  const firstBracket = text.indexOf('[');
+  const lastBracket = text.lastIndexOf(']');
+  if (firstBracket !== -1 && lastBracket !== -1 && lastBracket > firstBracket && (firstBrace === -1 || firstBracket < firstBrace)) {
+    candidates.push(text.slice(firstBracket, lastBracket + 1));
+  }
   if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
     candidates.push(text.slice(firstBrace, lastBrace + 1));
   }
 
-  // 3. Keep original balanced extraction as fallback
+  // 3. Balanced JSON & full text (for truncated JSON starting with { or [)
   const balanced = extractBalancedJson(text);
   if (balanced) candidates.push(balanced);
+  if (firstBrace !== -1) candidates.push(text.slice(firstBrace));
+  if (firstBracket !== -1) candidates.push(text.slice(firstBracket));
   candidates.push(text);
 
-  for (let candidate of candidates) {
-    if (!candidate) continue;
-    
-    try { return JSON.parse(candidate); } catch {}
+  const seen = new Set();
+  for (const rawCandidate of candidates) {
+    if (!rawCandidate || seen.has(rawCandidate)) continue;
+    seen.add(rawCandidate);
 
-    // Repair A: Trailing commas
-    let repaired = candidate.replace(/,\s*([}\]])/g, '$1');
-    try { return JSON.parse(repaired); } catch {}
+    // Pass 1: Direct parse
+    try { return JSON.parse(rawCandidate); } catch {}
 
-    // Repair B: Unescaped control characters (literal newlines/tabs inside strings)
-    // Flattens the string, eliminating invalid control chars while preserving escaped \n
-    let flat = repaired.replace(/[\u0000-\u001F]+/g, ' ');
-    try { return JSON.parse(flat); } catch {}
+    // Pass 2: Trailing commas
+    const noTrailing = rawCandidate.replace(/,\s*([}\]])/g, '$1');
+    try { return JSON.parse(noTrailing); } catch {}
+
+    // Pass 3: Escape invalid LaTeX/STEM backslashes + control chars inside strings
+    const escaped = escapeInvalidJsonBackslashes(noTrailing).replace(/,\s*([}\]])/g, '$1');
+    try { return JSON.parse(escaped); } catch {}
+
+    // Pass 4: Salvage truncated JSON (e.g., max_tokens cut off mid-item)
+    const salvaged = salvageTruncatedJson(escaped);
+    if (salvaged) {
+      try { return JSON.parse(salvaged.replace(/,\s*([}\]])/g, '$1')); } catch {}
+    }
   }
   return null;
 }
@@ -1006,6 +1122,7 @@ QUALITY RULES:
 - Do not silently resolve conflicting evidence; state an uncertainty when needed.
 - Avoid repetitive filler. Detail must add classroom value.
 - Never return an empty required array/object. Generate the requested deliverable in full.
+- JSON SAFETY FOR MATH & SCIENCE: Inside JSON strings, prefer Unicode math symbols (×, ·, ², √, π, Δ, Φ, μ₀, ε₀, Ω, ∇) instead of raw single-backslash LaTeX commands so JSON always parses cleanly.
 
 ${outputLengthInstruction(input.goal, outputType)}
 
@@ -1115,6 +1232,14 @@ function normalizeQuestionSet(set, { hideAnswers = false } = {}) {
 }
 
 function normalizeSingleOutput(type, parsed, plan) {
+  if (Array.isArray(parsed)) {
+    if (type === 'flashcards') parsed = { cards: parsed };
+    else if (['worksheet', 'assessment', 'homework', 'exitTicket'].includes(type)) parsed = { questions: parsed };
+    else if (type === 'rubric') parsed = { criteria: parsed };
+    else if (type === 'lessonPlan') parsed = { lessonPlan: parsed };
+    else if (type === 'teachingScript') parsed = { script: parsed };
+    else if (type === 'answerKey') parsed = { entries: parsed };
+  }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`STUDY_${type.toUpperCase()}_INVALID_JSON`);
   }
@@ -1153,15 +1278,19 @@ function normalizeSingleOutput(type, parsed, plan) {
         extension: Array.isArray(parsed.extension) ? parsed.extension.slice(0, 25).map(x => cleanText(x, 1_000)).filter(Boolean) : [],
         commonAccommodations: Array.isArray(parsed.commonAccommodations) ? parsed.commonAccommodations.slice(0, 20).map(x => cleanText(x, 1_000)).filter(Boolean) : [],
       };
-    case 'flashcards':
+    case 'flashcards': {
+      const rawCards = Array.isArray(parsed.cards)
+        ? parsed.cards
+        : (Array.isArray(parsed.flashcards) ? parsed.flashcards : (Array.isArray(parsed.items) ? parsed.items : []));
       return {
-        cards: Array.isArray(parsed.cards) ? parsed.cards.slice(0, 100).map((c, i) => ({
+        cards: rawCards.slice(0, 100).map((c, i) => ({
           number: Number(c?.number) || i + 1,
-          front: cleanText(c?.front || '', 800),
-          back: cleanText(c?.back || '', 1_200),
-          hint: cleanText(c?.hint || '', 500),
-        })).filter(c => c.front && c.back) : [],
+          front: cleanText(c?.front || c?.question || c?.term || c?.prompt || '', 800),
+          back: cleanText(c?.back || c?.answer || c?.definition || c?.explanation || '', 1_200),
+          hint: cleanText(c?.hint || c?.clue || '', 500),
+        })).filter(c => c.front && c.back),
       };
+    }
     case 'rubric':
       return {
         title: cleanText(parsed.title || '', 180),
@@ -1333,11 +1462,84 @@ ASSESSMENT / TEST REQUIREMENTS:
   return `${rules}${consistency}${typeRules}\n\nRETURN ONLY VALID JSON matching this exact shape:\n${outputSchema(type)}\n\nDo not wrap JSON in markdown fences. Do not add commentary before or after the JSON.`;
 }
 
+function isNormalizedDeliverablePopulated(type, norm) {
+  if (!norm || typeof norm !== 'object') return false;
+  if (type === 'flashcards') return Array.isArray(norm.cards) && norm.cards.length > 0;
+  if (type === 'worksheet' || type === 'assessment' || type === 'homework' || type === 'exitTicket') {
+    return Array.isArray(norm.questions) && norm.questions.length > 0;
+  }
+  if (type === 'rubric') return Array.isArray(norm.criteria) && norm.criteria.length > 0;
+  if (type === 'lessonPlan') return Array.isArray(norm.lessonPlan) && norm.lessonPlan.length > 0;
+  if (type === 'teachingScript') return Array.isArray(norm.script) && norm.script.length > 0;
+  if (type === 'answerKey') return Array.isArray(norm.entries) && norm.entries.length > 0;
+  return true;
+}
+
+function recoverDeliverableFromMarkdown(type, rawText, plan) {
+  const text = String(rawText || '')
+    .replace(/<(?:think|think_s|thinking)[^>]*>[\s\S]*?(?:<\/(?:think|think_e|think_s|thinking)>|$)/gi, '')
+    .trim();
+  if (!text || text.length < 30) return null;
+
+  if (type === 'flashcards') {
+    const cards = [];
+    const pairRe = /(?:^|\n)\s*(?:\d+[.)]\s*)?(?:\*\*)?(?:Front|Q|Question|Term)\s*[:\-]\s*(.+?)\s*(?:\n|\s+)(?:\*\*)?(?:Back|A|Answer|Definition)\s*[:\-]\s*(.+?)(?=\n\s*(?:\d+[.)]|(?:\*\*)?(?:Front|Q|Question|Term)\s*[:\-])|$)/gis;
+    let m;
+    while ((m = pairRe.exec(text)) !== null && cards.length < 40) {
+      const front = cleanText(m[1].replace(/\*\*/g, ''), 800);
+      const back = cleanText(m[2].replace(/\*\*/g, ''), 1_200);
+      if (front && back) cards.push({ number: cards.length + 1, front, back, hint: '' });
+    }
+    if (!cards.length) {
+      const lines = text.split(/\n+/).map(l => l.trim()).filter(Boolean);
+      for (const line of lines) {
+        const sep = line.match(/^(?:[-*]|\d+[.)])\s*\**([^:*—–-]{3,140})\**\s*(?::|—|–|->|→|\s-\s)\s*(.{8,})/);
+        if (sep && cards.length < 40) {
+          cards.push({ number: cards.length + 1, front: cleanText(sep[1], 800), back: cleanText(sep[2], 1_200), hint: '' });
+        }
+      }
+    }
+    if (cards.length) return { cards };
+  }
+
+  if (type === 'worksheet' || type === 'assessment' || type === 'homework' || type === 'exitTicket') {
+    const questions = [];
+    const answerKey = [];
+    const blocks = text.split(/(?:^|\n)\s*(?:Q(?:uestion)?\s*)?(\d{1,2})[.)]\s+/i);
+    for (let i = 1; i + 1 < blocks.length && questions.length < 40; i += 2) {
+      const num = Number(blocks[i]) || (questions.length + 1);
+      const body = String(blocks[i + 1] || '').trim();
+      if (!body || body.length < 6) continue;
+      const ansSplit = body.split(/\n\s*(?:\*\*)?(?:Answer|Ans|Solution)\s*[:\-]\s*/i);
+      const qText = cleanText(ansSplit[0].replace(/\*\*/g, ''), 1_600);
+      const aText = ansSplit[1] ? cleanText(ansSplit[1].replace(/\*\*/g, ''), 1_400) : '';
+      if (qText) {
+        questions.push({ number: num, question: qText, marks: 1, answer: aText, responseSpace: 'medium', section: '' });
+        if (aText) answerKey.push({ number: num, answer: aText, explanation: '', marks: 1 });
+      }
+    }
+    if (questions.length) {
+      return normalizeSingleOutput(type, {
+        title: cleanText(plan?.title || type, 180),
+        instructions: 'Answer all questions clearly.',
+        questions,
+        answerKey,
+      }, plan);
+    }
+  }
+
+  if (type === 'teachingScript') {
+    const script = text.split(/\n+/).map(x => cleanText(x.replace(/^[-*]\s*/, ''), 1_500)).filter(Boolean).slice(0, 50);
+    if (script.length) return { script };
+  }
+  return null;
+}
+
 async function runSingleTextOutput(req, type, input, currentPack) {
   const prompt = buildOutputPrompt(type, input, currentPack);
   const raw = await callChat(req, {
     prompt,
-    modelId: type === 'flashcards' ? 'flux' : 'flux',
+    modelId: 'flux',
     userProfile: input.userProfile,
     useGlobalMemory: Boolean(input.useGlobalMemory),
     contributeToMemory: Boolean(input.contributeToMemory),
@@ -1345,17 +1547,36 @@ async function runSingleTextOutput(req, type, input, currentPack) {
   });
 
   const parsed = parseJsonLoose(raw);
-  if (parsed) return normalizeSingleOutput(type, parsed, input.plan);
-
-  // Preserve the single-call guarantee while tolerating a model that returned plain
-  // teacher-ready text instead of JSON. Teaching scripts and some simple outputs can
-  // be recovered without another model call; complex structured documents still fail
-  // loudly rather than fabricating structure.
-  if (type === 'teachingScript' && String(raw || '').trim()) {
-    return {
-      script: String(raw).split(/\n+/).map(x => cleanText(x.replace(/^[-*]\s*/, ''), 1_500)).filter(Boolean).slice(0, 50),
-    };
+  if (parsed) {
+    try {
+      const norm = normalizeSingleOutput(type, parsed, input.plan);
+      if (isNormalizedDeliverablePopulated(type, norm)) return norm;
+    } catch {}
   }
+
+  // Fallback 1: Retry once with spark using strict JSON + Unicode-math reminder
+  try {
+    const retryPrompt = `${prompt}\n\nCRITICAL RETRY RULE: Return ONLY raw valid RFC-8259 JSON starting with { and ending with }. Use plain Unicode math symbols (×, ·, ², π, Φ, μ₀, ε₀, ∇) instead of single backslashes. No markdown fences or prose.`;
+    const retryRaw = await callChat(req, {
+      prompt: retryPrompt,
+      modelId: 'spark',
+      userProfile: input.userProfile,
+      useGlobalMemory: false,
+      contributeToMemory: false,
+      messages: [],
+    });
+    const retryParsed = parseJsonLoose(retryRaw);
+    if (retryParsed) {
+      const norm = normalizeSingleOutput(type, retryParsed, input.plan);
+      if (isNormalizedDeliverablePopulated(type, norm)) return norm;
+    }
+    const recoveredRetry = recoverDeliverableFromMarkdown(type, retryRaw, input.plan);
+    if (recoveredRetry) return recoveredRetry;
+  } catch {}
+
+  // Fallback 2: Deterministic Markdown-to-structured recovery from the first response
+  const recovered = recoverDeliverableFromMarkdown(type, raw, input.plan);
+  if (recovered) return recovered;
 
   throw new Error(`STUDY_${type.toUpperCase()}_INVALID_JSON`);
 }

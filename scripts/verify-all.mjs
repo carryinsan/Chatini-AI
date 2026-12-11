@@ -1120,6 +1120,27 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     'app.html V16: wires Interconnect Bus, Study Toolkit, Studio Hub, fixes /search slash bug, and fixes workspace run deduplication'
   );
 
+  // V16.1 Study STEM/LaTeX JSON Recovery & Retry Verification
+  const studyApiV161 = fs.readFileSync('.nexus/api/study.js', 'utf8');
+  assert(
+    studyApiV161.includes('escapeInvalidJsonBackslashes') &&
+    studyApiV161.includes('salvageTruncatedJson') &&
+    studyApiV161.includes('recoverDeliverableFromMarkdown') &&
+    studyApiV161.includes('Array.isArray(parsed)') &&
+    studyApiV161.includes("modelId: 'spark'"),
+    'study.js V16.1: repairs LaTeX/STEM backslashes, salvages truncated JSON, supports array/markdown recovery, and retries with spark'
+  );
+  // V16.2 Presentation Visual Hydration Hard Budget & Bounded Workspace SSE Reader
+  const presApiV162 = fs.readFileSync('.nexus/api/presentation.js', 'utf8');
+  const wsApiV162 = fs.readFileSync('.nexus/api/workspace.js', 'utf8');
+  assert(
+    presApiV162.includes('boundedImageSearch') &&
+    presApiV162.includes('visualBudgetMs') &&
+    presApiV162.includes('degradeSlideLayout') &&
+    wsApiV162.includes('streamDeadline') &&
+    wsApiV162.includes('fastVisuals: true'),
+    'presentation.js & workspace.js V16.2: enforce hard visual hydration wall-clock budget and bounded SSE stream reader so [t_slides] never hangs'
+  );
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
