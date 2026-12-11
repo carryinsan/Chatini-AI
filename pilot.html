@@ -1635,6 +1635,45 @@
       .msg-assistant { padding: 18px 18px; }
       .topbar, .stream-scroll, .composer-wrap { padding-left: 14px; padding-right: 14px; }
     }
+  
+    .sources-kicker-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+    }
+    .sources-kicker-row .section-kicker { margin-bottom: 0; }
+    .sources-tap-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      border: 1px solid #BAE6FD; background: #F0F9FF; color: #0369A1;
+      font-size: 11.5px; font-weight: 600; cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .sources-tap-btn:hover { background: #E0F2FE; border-color: #7DD3FC; }
+    .all-sources-summary {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px;
+      padding: 10px 12px; border-radius: 10px;
+      background: #F8FAFC; border: 1px solid var(--border);
+      font-size: 12px; color: var(--ink-muted);
+    }
+    .all-sources-list { display: flex; flex-direction: column; gap: 10px; }
+    .all-source-row {
+      display: flex; flex-direction: column; gap: 4px;
+      padding: 11px 13px; border-radius: 10px;
+      border: 1px solid var(--border); background: #FFFFFF;
+      text-decoration: none; color: inherit;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .all-source-row:hover { border-color: #93C5FD; background: #F8FAFC; }
+    .all-source-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .all-source-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+    .all-source-badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .all-source-url {
+      font-size: 11.5px; color: #0369A1; word-break: break-all;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .all-source-snippet { font-size: 12.5px; color: var(--ink-muted); line-height: 1.45; }
   </style>
 </head>
 <body>
@@ -2548,7 +2587,7 @@
       return `${m}:${s}`;
     }
 
-    function buildStepsHtml(steps = [], isLive = false, payload = {}) {
+    function buildStepsHtml(steps = [], isLive = false, payload = {}, msgId = '') {
       const stepList = Array.isArray(steps) ? steps : [];
       if (!stepList.length && !isLive) return '';
 
@@ -2613,6 +2652,7 @@
                 <div class="hud-kicker-row">
                   <span class="phase-badge ${activePhase}"><span class="live-dot"></span>${escapeHtml(pMeta.label)}</span>
                   ${activeTool ? `<span class="hud-tool-chip"><i class="ph-bold ph-cpu" style="margin-right:4px;"></i>${escapeHtml(activeTool)}</span>` : ''}
+                  ${srcCount > 0 ? `<button type="button" class="sources-tap-btn" onclick="openAllSourcesModal('${escapeHtml(msgId)}')"><i class="ph-bold ph-globe-hemisphere-west"></i> Total: ${srcCount} source${srcCount === 1 ? '' : 's'}</button>` : ''}
                 </div>
                 <div class="hud-headline">${escapeHtml(activeLabel)}</div>
                 <div class="hud-subline">${escapeHtml(pMeta.desc)}${steps.length ? ` · Step ${Math.min(doneSteps.length + 1, steps.length)} of ${steps.length}` : ' · Direct response'}</div>
@@ -2636,7 +2676,7 @@
       const iconColor = hadError ? 'var(--danger)' : 'var(--success)';
 
       const metaPills = [
-        srcCount ? `<span class="summary-meta-pill"><i class="ph-bold ph-globe" style="margin-right:3px;"></i>${srcCount} source${srcCount === 1 ? '' : 's'}</span>` : '',
+        srcCount ? `<span class="summary-meta-pill" role="button" tabindex="0" style="cursor:pointer;border-color:#BAE6FD;background:#F0F9FF;color:#0369A1;" onclick="event.stopPropagation(); openAllSourcesModal('${escapeHtml(msgId)}')" title="Tap to view all ${srcCount} sources"><i class="ph-bold ph-globe" style="margin-right:3px;"></i>${srcCount} source${srcCount === 1 ? '' : 's'} · View all</span>` : '',
         toolsCount ? `<span class="summary-meta-pill"><i class="ph-bold ph-wrench" style="margin-right:3px;"></i>${toolsCount} tool${toolsCount === 1 ? '' : 's'}</span>` : '',
         totalMs > 0 ? `<span class="summary-meta-pill">${formatDuration(totalMs)}</span>` : ''
       ].filter(Boolean).join('');
@@ -2745,9 +2785,9 @@
       </div>`;
     }
 
-    function buildSourcesHtml(sources = [], searchStats = null) {
+    function buildSourcesHtml(sources = [], searchStats = null, msgId = '') {
       if (!Array.isArray(sources) || !sources.length) return '';
-      const pills = sources.slice(0, 24).map((s, i) => {
+      const pills = sources.slice(0, 12).map((s, i) => {
         let host = '';
         try { host = new URL(s.url).hostname.replace(/^www\./, ''); } catch {}
         const conf = Number(s.confidence || 0);
@@ -2759,13 +2799,50 @@
         </a>`;
       }).join('');
       const statsNote = searchStats && searchStats.totalQueriesRun
-        ? ` · ${searchStats.totalQueriesRun} queries · ${searchStats.rejectedLowConfidenceCount || 0} low-confidence filtered`
+        ? ` · ${searchStats.totalQueriesRun} queries · ${searchStats.rejectedLowConfidenceCount || 0} filtered`
         : '';
       return `<div class="deliverables-block">
-        <div class="section-kicker"><i class="ph-bold ph-globe-hemisphere-west" style="margin-right:5px;color:#0369A1;"></i>Accepted High-Confidence Sources (${sources.length}${statsNote})</div>
+        <div class="sources-kicker-row">
+          <div class="section-kicker"><i class="ph-bold ph-globe-hemisphere-west" style="margin-right:5px;color:#0369A1;"></i>Total Accepted Sources: ${sources.length}${statsNote}</div>
+          <button type="button" class="sources-tap-btn" onclick="openAllSourcesModal('${escapeHtml(msgId)}')"><i class="ph-bold ph-link"></i> View All ${sources.length} URLs</button>
+        </div>
         <div class="sources-list">${pills}</div>
       </div>`;
     }
+
+    window.openAllSourcesModal = function (msgId) {
+      const mission = getActiveMission();
+      const msg = (mission?.messages || []).find((m) => String(m.id) === String(msgId));
+      const sources = msg?.pilotPayload?.sources || msg?.sources || [];
+      const stats = msg?.pilotPayload?.searchStats || null;
+      if (!sources.length) return;
+
+      const summaryHtml = `<div class="all-sources-summary">
+        <span><strong>${sources.length}</strong> accepted source${sources.length === 1 ? '' : 's'}</span>
+        ${stats?.wavesCompleted ? `<span>· <strong>${stats.wavesCompleted}</strong> search turn${stats.wavesCompleted === 1 ? '' : 's'}</span>` : ''}
+        ${stats?.totalQueriesRun ? `<span>· <strong>${stats.totalQueriesRun}</strong> distinct queries</span>` : ''}
+        ${stats?.rejectedLowConfidenceCount ? `<span>· <strong>${stats.rejectedLowConfidenceCount}</strong> irrelevant/low-confidence filtered</span>` : ''}
+      </div>`;
+
+      const listHtml = sources.map((s, i) => {
+        let host = s.domain || '';
+        if (!host) { try { host = new URL(s.url).hostname.replace(/^www\./, ''); } catch {} }
+        const conf = Number(s.confidence || 0);
+        const turnTag = s.wave ? `<span class="summary-meta-pill">Turn ${Number(s.wave)}</span>` : '';
+        const aiTag = s.aiVerified ? `<span class="summary-meta-pill" style="background:#ECFDF5;border-color:#A7F3D0;color:#047857;">AI Verified</span>` : '';
+        const confTag = conf ? `<span class="conf-badge">${conf}%</span>` : '';
+        return `<a class="all-source-row" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">
+          <div class="all-source-top">
+            <span class="all-source-title"><strong style="color:var(--accent);margin-right:5px;">[${i + 1}]</strong>${escapeHtml(s.title || host || s.url)}</span>
+            <span class="all-source-badges">${turnTag}${aiTag}${confTag}</span>
+          </div>
+          <div class="all-source-url">${escapeHtml(s.url)}</div>
+          ${s.snippet ? `<div class="all-source-snippet">${escapeHtml(s.snippet)}</div>` : ''}
+        </a>`;
+      }).join('');
+
+      openModal(`All Verified Sources (${sources.length})`, `${summaryHtml}<div class="all-sources-list">${listHtml}</div>`);
+    };
 
     function renderActiveMission() {
       const mission = getActiveMission();
@@ -2819,13 +2896,13 @@
           bodyHtml = `${buildOutputHeaderHtml(m, p)}<div class="pilot-prose">${renderPilotMarkdown(m.content, msgSources)}</div>`;
         }
         return `<article class="msg-assistant" data-msg-id="${escapeHtml(m.id)}">
-          ${buildStepsHtml(p.steps || [], isLiveMsg, p)}
+          ${buildStepsHtml(p.steps || [], isLiveMsg, p, m.id)}
           ${bodyHtml}
           ${buildSvgVisualsHtml(p.deliverables || [])}
           ${buildComputeStripHtml(p.computeResults || [])}
           ${buildToolRunsHtml(p.toolRuns || [])}
           ${buildDeliverablesHtml(m.id, p)}
-          ${buildSourcesHtml(msgSources, p.searchStats || null)}
+          ${buildSourcesHtml(msgSources, p.searchStats || null, m.id)}
         </article>`;
       }).join('');
 
