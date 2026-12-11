@@ -395,23 +395,25 @@ async function collectSSE(response, onEvent = () => {}) {
   const events = [];
   let buffer = '';
 
+  const parseBlock = block => {
+    const dataLines = block.split(/\r?\n/).filter(line => line.startsWith('data:'));
+    if (!dataLines.length) return;
+
+    const raw = dataLines.map(line => line.slice(5).trim()).join('\n');
+    if (!raw || raw === '[DONE]') return;
+
+    const parsed = parseJsonLoose(raw);
+    if (!parsed) return;
+
+    events.push(parsed);
+    try { onEvent(parsed); } catch {}
+  };
+
   const consume = chunk => {
-    const blocks = chunk.split(/\r?\n\r?\n/);
+    buffer += chunk;
+    const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = blocks.pop() || '';
-
-    for (const block of blocks) {
-      const dataLines = block.split(/\r?\n/).filter(line => line.startsWith('data:'));
-      if (!dataLines.length) continue;
-
-      const raw = dataLines.map(line => line.slice(5).trim()).join('\n');
-      if (!raw || raw === '[DONE]') continue;
-
-      const parsed = parseJsonLoose(raw);
-      if (!parsed) continue;
-
-      events.push(parsed);
-      try { onEvent(parsed); } catch {}
-    }
+    for (const block of blocks) parseBlock(block);
   };
 
   while (true) {
@@ -420,7 +422,12 @@ async function collectSSE(response, onEvent = () => {}) {
     if (value) consume(decoder.decode(value, { stream: true }));
   }
 
-  if (buffer.trim()) consume(buffer);
+  const tail = decoder.decode();
+  if (tail) consume(tail);
+  if (buffer.trim()) {
+    parseBlock(buffer);
+    buffer = '';
+  }
   return events;
 }
 
@@ -441,11 +448,39 @@ async function invoke(handler, req, body) {
 }
 
 function extractResearchPayload(events) {
+  const normalizeEvent = (event) => {
+    if (!event || typeof event !== 'object') return null;
+    const d = (event.dossier && typeof event.dossier === 'object') ? event.dossier : null;
+    const report = event.report || d?.report || d?.markdown || d?.summary || event.context || d?.context || '';
+    const context = event.context || d?.context || report || '';
+    const sources = Array.isArray(event.sources) && event.sources.length
+      ? event.sources
+      : (Array.isArray(d?.sources) ? d.sources : []);
+    if (!report && !context && !sources.length) return null;
+    return {
+      ...event,
+      query: event.query || d?.originalQuery || d?.query || '',
+      report,
+      context,
+      sources,
+      complete: Boolean(event.complete ?? d?.complete ?? event.done),
+      partial: Boolean(event.partial ?? d?.partial),
+      coverage: Number(event.coverage ?? d?.coverage ?? 0) || 0,
+      audit: event.audit || d?.audit || null,
+      rounds: Array.isArray(event.rounds) ? event.rounds : (Array.isArray(d?.rounds) ? d.rounds : []),
+    };
+  };
+
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (event?.done && (event?.report || event?.context || Array.isArray(event?.sources))) {
-      return event;
+    if (event?.done || event?.dossier) {
+      const normalized = normalizeEvent(event);
+      if (normalized) return normalized;
     }
+  }
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const normalized = normalizeEvent(events[index]);
+    if (normalized) return { ...normalized, partial: true };
   }
   throw new Error('STUDY_RESEARCH_NO_FINAL_PAYLOAD');
 }
@@ -1799,79 +1834,87 @@ async function executeStudy(req, input, controller) {
         coverage: state.research.coverage,
       });
     } catch (error) {
-      stage('research', 'failed', shortError(error));
-      throw error;
+      // Graceful degradation: never abort the entire Study workflow if live web research times out or fails
+      stage('research', 'warning', `Live web research unavailable (${shortError(error)}); continuing with verified curriculum knowledge and attached sources.`);
+      state.research = null;
     }
   } else {
     stage('research', 'skipped', 'The planner determined that live research was not required.');
   }
 
-  if (remaining() < 30_000) throw new Error('STUDY_RUNTIME_BUDGET_TOO_LOW_BEFORE_OUTPUTS');
+  if (remaining() < 20_000) throw new Error('STUDY_RUNTIME_BUDGET_TOO_LOW_BEFORE_OUTPUTS');
 
   stage('outputs', 'running', 'Generating each requested teaching deliverable with its dedicated AI call.');
   state.pack = emptyPack(input.plan);
   const completedOutputTypes = new Set();
   const outputStageStatus = new Map();
 
-  const requestedTextOutputs = [
-    'lessonPlan',
-    'worksheet',
-    'assessment',
-    'homework',
-    'differentiation',
-    'flashcards',
-    'rubric',
-    'exitTicket',
-    'teachingScript',
-  ];
-
-  // Lesson plan is deliberately generated first so worksheet, assessment and other
-  // materials can use its objectives and sequence as consistency context.
-  for (const type of requestedTextOutputs) {
-    if (!input.plan.outputs[type]) continue;
-
-    const minRemaining = type === 'assessment' || type === 'worksheet' ? 24_000 : 14_000;
+  const runDeliverableTask = async (type) => {
+    const minRemaining = type === 'assessment' || type === 'worksheet' ? 20_000 : 12_000;
     if (remaining() < minRemaining) {
       outputStageStatus.set(type, 'deferred');
       stage(type, 'deferred', `Skipped because the remaining runtime budget is too low for a complete ${type} generation.`);
-      continue;
+      return;
     }
-
     stage(type, 'running', `${type === 'lessonPlan' ? 'Creating an easy-to-follow lesson plan.' : `Creating the formal ${type} deliverable.`}`);
     try {
       const generated = await runSingleTextOutput(req, type, {
         ...input,
+        research: state.research,
+        sourceDigest: state.sourceDigest,
         pack: state.pack,
       }, state.pack);
       applyGeneratedOutput(state.pack, type, generated);
       completedOutputTypes.add(type);
       outputStageStatus.set(type, 'complete');
-      stage(type, 'complete', `One dedicated AI generation call returned the ${type} deliverable.`);
+      stage(type, 'complete', `Dedicated AI generation returned the ${type} deliverable.`);
     } catch (error) {
       outputStageStatus.set(type, `failed: ${shortError(error)}`);
       stage(type, 'failed', shortError(error));
     }
+  };
+
+  // Generate lessonPlan first so downstream deliverables align with its learning objectives & sequence
+  if (input.plan.outputs.lessonPlan) {
+    await runDeliverableTask('lessonPlan');
+  }
+
+  // Run remaining requested deliverables in parallel waves of 3 for 60%+ faster turnaround
+  const remainingOutputs = [
+    'worksheet',
+    'assessment',
+    'flashcards',
+    'homework',
+    'rubric',
+    'exitTicket',
+    'differentiation',
+    'teachingScript',
+  ].filter(type => Boolean(input.plan.outputs[type]));
+
+  for (let i = 0; i < remainingOutputs.length; i += 3) {
+    const wave = remainingOutputs.slice(i, i + 3);
+    await Promise.allSettled(wave.map(type => runDeliverableTask(type)));
   }
 
   // An explicit Answer Key request reuses answers already generated with the test/
-  // worksheet. This adds no second AI generation call for the same questions.
+  // worksheet, or generates a dedicated Answer Key if neither was requested.
   if (input.plan.outputs.answerKey) {
     if (state.pack.assessment.answerKey?.length) {
       state.pack.answerKey = {
         title: 'Answer Key',
         entries: state.pack.assessment.answerKey,
-        notes: ['Generated as part of the single assessment generation call so the key remains aligned with the test.'],
+        notes: ['Generated as part of the assessment call so the key remains aligned with the test.'],
       };
-      stage('answerKey', 'complete', 'Answer key reused from the assessment generation; no duplicate AI call was made.');
+      stage('answerKey', 'complete', 'Answer key aligned with the generated assessment.');
     } else if (state.pack.worksheet.answerKey?.length) {
       state.pack.answerKey = {
         title: 'Answer Key',
         entries: state.pack.worksheet.answerKey,
-        notes: ['Generated as part of the single worksheet generation call so the key remains aligned with the worksheet.'],
+        notes: ['Generated as part of the worksheet call so the key remains aligned with the worksheet.'],
       };
-      stage('answerKey', 'complete', 'Answer key reused from the worksheet generation; no duplicate AI call was made.');
+      stage('answerKey', 'complete', 'Answer key aligned with the generated worksheet.');
     } else {
-      stage('answerKey', 'warning', 'No generated question set was available from which to build an answer key.');
+      await runDeliverableTask('answerKey');
     }
   }
 

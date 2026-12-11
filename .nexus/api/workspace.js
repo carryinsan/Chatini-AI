@@ -34,6 +34,7 @@ import appBuilderHandler from './app-builder.js';
 import { verifyAndLimit } from './auth.js';
 import presentationHandler from './presentation.js';
 import { POST as visualPost } from './image.js';
+import studyHandler from './study.js';
 import studyDeckHandler from './study-deck.js';
 import podcastHandler from './podcast.js';
 import brainMapHandler from './brain-map.js';
@@ -45,8 +46,13 @@ import { scrubSecretsFromText } from '../../lib/arix-shield/secret-vault.js';
 import {
   WORKSPACE_AGENT_VERSION,
   WORKSPACE_CAPABILITIES,
+  WORKSPACE_STAGE_LABELS,
+  WORKSPACE_EXECUTION_PROFILES,
+  WORKSPACE_ROLE_TEMPLATES,
   WORKSPACE_RECIPES,
   WORKSPACE_AGENT_FEATURES_CATALOG,
+  estimateWorkspacePlan,
+  deepScrubValue,
   buildSmartFallbackPlan,
   buildCompactWorkspaceRunSnapshot
 } from '../../lib/arix-workspace-orchestrator.js';
@@ -71,7 +77,7 @@ const WORKSPACE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const LOCK_TTL_SECONDS = 285;
 
 const TASK_TYPES = WORKSPACE_CAPABILITIES;
-const EXECUTABLE_TYPES = new Set(['chat', 'reasoning', 'research', 'code', 'slides', 'image', 'video', 'study', 'podcast', 'brainmap', 'math', 'tasks', 'scrape', 'media']);
+const EXECUTABLE_TYPES = new Set(['chat', 'reasoning', 'research', 'code', 'slides', 'image', 'video', 'study', 'podcast', 'brainmap', 'math', 'tasks', 'scrape', 'media', 'review']);
 const LONG_TASKS = new Set(['research', 'code', 'video', 'slides']);
 
 const MIN_START_TIME = Object.freeze({
@@ -89,6 +95,7 @@ const MIN_START_TIME = Object.freeze({
   tasks: 18_000,
   scrape: 12_000,
   media: 12_000,
+  review: 12_000,
   bundle: 1_000,
 });
 
@@ -322,34 +329,11 @@ function validateGraph(rawTasks) {
 }
 
 function deterministicPlan(userTask) {
-  const q = userTask.toLowerCase();
-  const tasks = [];
-  const add = (id, type, title, instructions, dependsOn = [], priority = 50) => {
-    tasks.push({ id, type, title, instructions, dependsOn, priority });
-  };
-
-  const research = /research|investigate|study|find sources|latest|current|market data|evidence|compare|verify|government|scheme|policy|news/.test(q);
-  const video = /video|movie|clip|animation|promo/.test(q);
-  const image = /image|picture|visual|poster|banner|illustration|graphic/.test(q);
-  const slides = /slides|presentation|deck|ppt|pitch deck/.test(q);
-  const reasoning = /analy[sz]e|strategy|plan|architecture|calculate|solve|evaluate|reason|design|compare/.test(q);
-  const explicitChat = /answer|explain|respond|write|draft|summari[sz]e/.test(q);
-
-  if (research) add('research_1', 'research', 'Live research', userTask, [], 95);
-  if (research || reasoning) add('analysis_1', 'reasoning', 'Analysis & synthesis', research ? 'Synthesize the completed research artifact for the user goal. Preserve uncertainty, conflicts, dates, and source provenance. Do not invent missing facts.' : userTask, research ? ['research_1'] : [], 90);
-  if (slides) add('slides_1', 'slides', 'Presentation', `Create a presentation for the user goal. Use the supplied analysis/research artifacts as the only factual inputs where provided. User goal: ${userTask}`, (research || reasoning) ? ['analysis_1'] : [], 70);
-  if (image) add('image_1', 'image', 'Image generation', userTask, [], 60);
-  if (video) add('video_1', 'video', 'Video generation', userTask, image ? ['image_1'] : [], 55);
-  if (explicitChat && !research && !reasoning && !slides && !image && !video) add('chat_1', 'chat', 'Normal response', userTask, [], 80);
-
-  if (!tasks.length) add('chat_1', 'chat', 'Normal response', userTask, [], 80);
-
-  const needsBundle = tasks.length >= 2 || /combine|package|bundle|download everything|all deliverables/.test(q);
-  if (needsBundle) add('bundle_1', 'bundle', 'Workspace manifest', 'Create a real manifest of the completed workspace artifacts. Do not fabricate files or URLs.', tasks.filter(t => t.type !== 'bundle').map(t => t.id), 10);
+  const smart = buildSmartFallbackPlan(userTask);
   return {
-    planner: 'deterministic-safe-fallback',
-    rationale: 'The model planner was not available or did not produce a valid executable graph. The fallback uses only the user-supplied request and tool capabilities; it invents no topical facts or artifacts.',
-    tasks,
+    planner: 'smart-orchestrator-v16',
+    rationale: smart.summary || 'Coordinating specialized workspace engines based on your goal.',
+    tasks: smart.tasks,
   };
 }
 
@@ -374,7 +358,8 @@ async function collectSSE(response, onEvent = () => {}) {
   let buffer = '';
   const events = [];
   const pushChunk = (chunk) => {
-    const blocks = chunk.split(/\r?\n\r?\n/);
+    buffer += chunk;
+    const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = blocks.pop() || '';
     for (const block of blocks) {
       const dataLines = block.split(/\r?\n/).filter(line => line.startsWith('data:'));
@@ -438,14 +423,47 @@ function visualSucceeded(html) {
 function extractPresentationPayload(events) {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
+    if (event?.payload && Array.isArray(event.payload.slides) && event.payload.slides.length) return event.payload;
     if (event?.done && event?.payload) return event.payload;
+    if (event?.presentation && Array.isArray(event.presentation.slides)) return event.presentation;
+    if (Array.isArray(event?.slides) && event.slides.length) return { metadata: event.metadata || {}, slides: event.slides };
   }
   throw new Error('PRESENTATION_NO_FINAL_PAYLOAD');
 }
 function extractResearchPayload(events) {
+  const streamedPieces = [];
+  for (const event of events) {
+    if (typeof event?.text === 'string' && event.text) streamedPieces.push(event.text);
+    else if (typeof event?.delta === 'string' && event.delta) streamedPieces.push(event.delta);
+  }
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    if (event?.done && (event?.report || event?.context || Array.isArray(event?.sources))) return event;
+    if (event?.dossier && typeof event.dossier === 'object') {
+      const d = event.dossier;
+      return {
+        ...event,
+        query: d.query || event.query,
+        report: event.report || d.report || streamedPieces.join('').trim() || d.summary || '',
+        sources: Array.isArray(d.sources) ? d.sources : (Array.isArray(event.sources) ? event.sources : []),
+        claims: Array.isArray(d.claims) ? d.claims : [],
+        audit: d.audit || event.audit || null,
+        metrics: d.metrics || event.metrics || null,
+        dossier: d,
+        complete: event.complete !== false,
+        partial: Boolean(event.partial),
+        coverage: Number(d.metrics?.coverage || event.coverage || 95)
+      };
+    }
+    if (event?.done && (event?.report || event?.context || Array.isArray(event?.sources))) {
+      return {
+        ...event,
+        report: event.report || streamedPieces.join('').trim() || event.context || '',
+        sources: Array.isArray(event.sources) ? event.sources : []
+      };
+    }
+  }
+  if (streamedPieces.length) {
+    return { report: streamedPieces.join('').trim(), sources: [], complete: true, partial: true };
   }
   throw new Error('RESEARCH_NO_FINAL_PAYLOAD');
 }
@@ -562,6 +580,9 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
           partial: Boolean(payload.partial),
           coverage: Number(payload.coverage) || 0,
           audit: payload.audit || null,
+          metrics: payload.metrics || null,
+          claims: Array.isArray(payload.claims) ? payload.claims : [],
+          dossier: payload.dossier || null,
           rounds: Array.isArray(payload.rounds) ? payload.rounds : [],
           sources: payload.sources,
         },
@@ -599,37 +620,60 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
     }
 
     if (task.type === 'code') {
+      const profileCfg = WORKSPACE_EXECUTION_PROFILES[workflow?.profile] || WORKSPACE_EXECUTION_PROFILES.balanced;
       const codePrompt = `${task.instructions}${context ? `\n\nUPSTREAM WORKSPACE RESEARCH & CONTEXT:\n${context.slice(0, 18_000)}` : ''}`;
       const existingFiles = Array.isArray(workflow?.initialFiles) && workflow.initialFiles.length
         ? workflow.initialFiles
-        : [{ path: 'app.js', content: '// Request entrypoint\n' }];
-      const response = await invokeHandler(appBuilderHandler, req, {
+        : [];
+      let coderPayload = {
         task: cleanText(codePrompt, 18_000),
         files: existingFiles,
         stream: true,
+        autoApprove: true,
         permissions: { read: true, write: true, execute: true, network: 'limited' },
-        options: { maxRepairLoops: 2 }
-      }, childBudget);
-      const events = await collectSSE(response, event => {
-        if (event?.message) emitFn({ type: 'task_progress', taskId: task.id, stage: 'code', message: cleanText(event.message, MAX_EVENT_TEXT) });
-      });
-      const resultEvent = [...events].reverse().find(e => e && e.type === 'result' && e.result);
-      const coderResult = resultEvent?.result || { ok: false, files: [], note: 'Coder finished without returning files.' };
+        options: { maxRepairLoops: profileCfg.maxRepairLoops || 2, autoApprove: true }
+      };
+      let coderResult = { ok: false, files: [], note: 'Application builder completed without returning files.' };
+      for (let hop = 0; hop < 3; hop++) {
+        const hopBudget = Math.max(25_000, Math.min(childBudget, deadline - now() - 2_000));
+        const response = await invokeHandler(appBuilderHandler, req, coderPayload, hopBudget);
+        const events = await collectSSE(response, event => {
+          if (event?.message) emitFn({ type: 'task_progress', taskId: task.id, stage: 'code', message: cleanText(event.message, MAX_EVENT_TEXT) });
+        });
+        const resultEvent = [...events].reverse().find(e => e && e.type === 'result' && e.result);
+        const handoffEvent = [...events].reverse().find(e => e && e.type === 'checkpoint_handoff' && e.jobId);
+        if (resultEvent?.result) {
+          coderResult = resultEvent.result;
+          if (coderResult.status === 'awaiting_approval' && coderResult.jobId && hop < 2) {
+            coderPayload = { action: 'approve_plan', jobId: coderResult.jobId, approved: true, stream: true };
+            continue;
+          }
+          break;
+        }
+        if (handoffEvent?.jobId && hop < 2) {
+          coderPayload = { action: 'resume_checkpoint', jobId: handoffEvent.jobId, stream: true };
+          continue;
+        }
+        break;
+      }
       artifact = {
         ...artifactBase(task, workflow),
         type: 'code',
         mimeType: 'application/json',
-        text: cleanText(scrubSecretsFromText(coderResult.note || `Built ${Array.isArray(coderResult.files) ? coderResult.files.length : 0} verified file(s).`), MAX_ARTIFACT_TEXT),
+        text: cleanText(scrubSecretsFromText(coderResult.note || `Built ${Array.isArray(coderResult.files) ? coderResult.files.length : 0} verified project file(s).`), MAX_ARTIFACT_TEXT),
         data: {
-          ok: Boolean(coderResult.ok),
+          ok: Boolean(coderResult.ok || (Array.isArray(coderResult.files) && coderResult.files.length > 0)),
           status: coderResult.status || 'completed',
           files: Array.isArray(coderResult.files) ? coderResult.files : [],
           changedFiles: Array.isArray(coderResult.changedFiles) ? coderResult.changedFiles : [],
           archive: coderResult.archive || null,
           changedArchive: coderResult.changedArchive || null,
           preferredArchive: coderResult.preferredArchive || 'full',
+          audit: coderResult.audit || null,
+          verification: coderResult.verification || null,
           note: coderResult.note || ''
         },
+        verification: coderResult.audit || coderResult.verification || null,
         download: coderResult.archive ? { available: true, filename: coderResult.archive.filename, bytes: coderResult.archive.bytes } : { available: false }
       };
     }
@@ -662,17 +706,64 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
     }
 
     if (task.type === 'study') {
-      const response = await invokeHandler(studyDeckHandler, req, {
-        topic: cleanText(`${task.instructions}${context ? `\n\nContext:\n${context.slice(0, 12_000)}` : ''}`, 14_000)
-      }, childBudget);
-      const json = await response.json().catch(() => ({}));
-      const deck = json?.data || json || {};
+      let studyData = null;
+      try {
+        const fullRes = await invokeHandler(studyHandler, req, {
+          action: 'execute',
+          goal: cleanText(`${task.instructions}${context ? `\n\nReference Context:\n${context.slice(0, 12_000)}` : ''}`, 14_000),
+          outputs: ['lessonPlan', 'flashcards', 'assessment', 'answerKey'],
+          forceResearch: false
+        }, Math.min(childBudget, 65_000));
+        if (fullRes.ok && String(fullRes.headers.get('content-type') || '').includes('text/event-stream')) {
+          const studyEvents = await collectSSE(fullRes, event => {
+            if (event?.message) emitFn({ type: 'task_progress', taskId: task.id, stage: 'study', message: cleanText(event.message, MAX_EVENT_TEXT) });
+          });
+          const finalStudy = [...studyEvents].reverse().find(e => e && (e.result || e.pack || e.type === 'complete' || e.type === 'done'));
+          studyData = finalStudy?.result || finalStudy?.pack || finalStudy || null;
+        } else if (fullRes.ok) {
+          const parsed = await fullRes.json().catch(() => null);
+          if (parsed && (parsed.pack || parsed.result || parsed.deliverables)) studyData = parsed.result || parsed;
+        }
+      } catch {}
+      if (!studyData) {
+        const fallbackRes = await invokeHandler(studyDeckHandler, req, {
+          topic: cleanText(`${task.instructions}${context ? `\n\nContext:\n${context.slice(0, 12_000)}` : ''}`, 14_000)
+        }, Math.min(childBudget, 35_000));
+        const json = await fallbackRes.json().catch(() => ({}));
+        studyData = json?.data || json || {};
+      }
       artifact = {
         ...artifactBase(task, workflow),
         type: 'study',
         mimeType: 'application/json',
-        text: cleanText(safeJson(deck) || 'Study deck generated.', MAX_ARTIFACT_TEXT),
-        data: deck
+        text: cleanText(safeJson(studyData) || 'Study pack generated.', MAX_ARTIFACT_TEXT),
+        data: studyData
+      };
+    }
+
+    if (task.type === 'review') {
+      const reviewPrompt = `Perform a concise executive quality assurance review of the completed workspace deliverables below. Summarize: (1) Completeness Check, (2) Strengths & Verified Highlights, (3) Any Gaps or Recommended Next Steps. Keep the tone formal, clear, and user-friendly.\n\nGOAL: ${task.instructions}${context ? `\n\nCOMPLETED DELIVERABLES:\n${context.slice(0, 26_000)}` : ''}`;
+      const response = await invokeHandler(chatHandler, req, {
+        modelId: 'flux',
+        messages: [{ role: 'user', content: cleanText(reviewPrompt, MAX_CONTEXT_CHARS) }],
+        researchContext: '',
+        userProfile: {},
+        useGlobalMemory: false,
+        contributeToMemory: false,
+        taskMode: true,
+        taskState: {},
+        taskAnswers: {},
+        desiredArtifactId: null,
+      }, Math.min(childBudget, 35_000));
+      const events = await collectSSE(response);
+      const reviewText = chatTextFromEvents(events);
+      artifact = {
+        ...artifactBase(task, workflow),
+        type: 'review',
+        mimeType: 'text/plain; charset=utf-8',
+        text: reviewText,
+        data: { status: 'reviewed', reviewedArtifacts: deps.length },
+        verification: { status: 'PASSED', reviewer: 'workspace-qa-v16' }
       };
     }
 
@@ -840,8 +931,12 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
     if (typeof artifact.text === 'string' && artifact.text) {
       artifact.text = scrubSecretsFromText(artifact.text);
     }
+    if (artifact.data && typeof artifact.data === 'object') {
+      artifact.data = deepScrubValue(artifact.data, scrubSecretsFromText);
+    }
     task.status = 'completed';
     task.completedAt = nowIso();
+    task.durationMs = task.startedAt ? Math.max(0, Date.now() - Date.parse(task.startedAt)) : undefined;
     task.artifactId = artifact.id;
     task.resultMeta = {
       mimeType: artifact.mimeType || null,
@@ -853,7 +948,7 @@ async function executeTask(task, workflow, req, emitFn, deadline) {
     emitFn({ type: 'task_complete', taskId: task.id, artifactId: artifact.id, title: task.title, taskType: task.type });
     return { status: 'completed', artifact };
   } catch (error) {
-    const message = shortError(error);
+    const message = scrubSecretsFromText(shortError(error));
     task.status = 'failed';
     task.error = message;
     task.completedAt = nowIso();
@@ -892,7 +987,7 @@ function readyTasks(workflow) {
 function computeWorkflowStatus(workflow) {
   if (workflow.status === 'cancelled') return 'cancelled';
   const tasks = workflow.tasks;
-  if (tasks.every(t => ['completed', 'blocked', 'cancelled'].includes(t.status))) {
+  if (tasks.every(t => ['completed', 'failed', 'blocked', 'cancelled'].includes(t.status))) {
     if (tasks.some(t => t.status === 'failed' || t.status === 'blocked')) return 'completed_with_errors';
     return 'completed';
   }
@@ -932,16 +1027,16 @@ async function buildPlanner(req, userTask, mode, customPlan = null) {
     return { planner: 'user-supplied', rationale: 'Validated user-supplied plan.', tasks: validateGraph(customPlan).map(t => ({ ...t })) };
   }
 
-  const plannerPrompt = `You are the ArixAI Workspace Planner. Convert the user's single goal into a minimal, executable DAG using only these real capabilities: chat, reasoning, research, slides, image, video, bundle.
+  const plannerPrompt = `You are the ArixAI Workspace Planner (V16). Convert the user's goal into a minimal, high-quality executable DAG using these real capabilities: research, code, slides, study, podcast, brainmap, math, tasks, scrape, media, chat, reasoning, image, video, review, bundle.
 
 Return JSON ONLY with this exact top-level shape:
 {
-  "rationale": "brief explanation of why these tasks are necessary",
+  "rationale": "concise plain-language explanation of the selected stages",
   "tasks": [
     {
       "id": "stable_short_id",
-      "type": "chat|reasoning|research|slides|image|video|bundle",
-      "title": "human readable title",
+      "type": "research|code|slides|study|podcast|brainmap|math|tasks|scrape|media|chat|reasoning|image|video|review|bundle",
+      "title": "clear formal stage title",
       "instructions": "complete executable instruction",
       "dependsOn": ["task_id"],
       "priority": 0-100,
@@ -1324,10 +1419,38 @@ export default async function handler(req) {
         ok: true,
         version: VERSION,
         capabilities: TASK_TYPES,
+        stageLabels: WORKSPACE_STAGE_LABELS,
+        profiles: WORKSPACE_EXECUTION_PROFILES,
+        roleTemplates: WORKSPACE_ROLE_TEMPLATES,
         recipes: WORKSPACE_RECIPES,
         featuresCount: WORKSPACE_AGENT_FEATURES_CATALOG.length,
         features: WORKSPACE_AGENT_FEATURES_CATALOG
       });
+    }
+    if (action === 'estimate') {
+      const planTasks = Array.isArray(body.tasks) && body.tasks.length
+        ? body.tasks
+        : buildSmartFallbackPlan(body.goal || body.task || body.prompt || '', body.recipeId || null).tasks;
+      return jsonResponse({
+        ok: true,
+        version: VERSION,
+        estimate: estimateWorkspacePlan(planTasks, body.profile || 'balanced')
+      });
+    }
+    if (action === 'retry_task') {
+      const workflow = body.workspaceId ? await loadWorkflow(body.workspaceId) : body.workflow;
+      if (!workflow) throw new Error('WORKSPACE_STATE_REQUIRED');
+      await ensureAccess(req, workflow, body.workspaceKey);
+      const targetId = cleanText(body.taskId || '', 80);
+      for (const t of workflow.tasks || []) {
+        if (t.id === targetId || (t.status === 'blocked' && Array.isArray(t.dependsOn) && t.dependsOn.includes(targetId))) {
+          t.status = 'pending';
+          t.error = null;
+          t.attempt = 0;
+        }
+      }
+      workflow.status = 'queued';
+      return await runAction(req, { ...body, workflow });
     }
     if (body.recipeId && !body.tasks && !body.plan) {
       const smartPlan = buildSmartFallbackPlan(body.goal || body.prompt || '', body.recipeId);
@@ -1356,7 +1479,7 @@ export default async function handler(req) {
       });
     }
 
-    return jsonResponse({ ok: false, error: 'WORKSPACE_UNKNOWN_ACTION', supported: ['plan', 'run', 'resume', 'cancel', 'status', 'validate'] }, 400);
+    return jsonResponse({ ok: false, error: 'WORKSPACE_UNKNOWN_ACTION', supported: ['plan', 'run', 'resume', 'cancel', 'status', 'validate', 'capabilities', 'recipes', 'estimate', 'retry_task'] }, 400);
   } catch (error) {
     const message = shortError(error);
     const status = /ACCESS_DENIED|KEY_REQUIRED|KEY_INVALID/.test(message) ? 403

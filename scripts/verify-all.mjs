@@ -1025,6 +1025,101 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     powerpackSrc.includes('arix-dropdown-menu'),
     'Studio Powerpack V15.2 Clean UI & TTS: strips UI buttons from TTS/Copy, restricts clean dropdown toolbar to normal AI chat replies, and adds Stop Listening controls'
   );
+
+  // 28. V15.3 Research & PPT Toolbar + Study Studio Bug Fixes, Major Upgrades & Ultra-Interconnection
+  const studyApiSrc = fs.readFileSync('.nexus/api/study.js', 'utf8');
+  assert(
+    studyApiSrc.includes('buffer += chunk;') &&
+    studyApiSrc.includes('event.dossier') &&
+    studyApiSrc.includes('Live web research unavailable') &&
+    studyApiSrc.includes('research: state.research') &&
+    studyApiSrc.includes('sourceDigest: state.sourceDigest') &&
+    studyApiSrc.includes('Promise.allSettled(wave.map'),
+    'study.js V15.3: fixes SSE buffer loss & STUDY_RESEARCH_NO_FINAL_PAYLOAD, grounds all deliverables in research/sources, and runs parallel waves'
+  );
+  assert(
+    powerpackSrc.includes('.orc10-report-prose') &&
+    powerpackSrc.includes('formatPptPayloadAsText') &&
+    powerpackSrc.includes('resolvePptPayloadForWrapper') &&
+    powerpackSrc.includes('openStudyScreen'),
+    'Studio Powerpack V15.3: mounts clean Copy/Listen/Save/Use-in/Export bar on Research Reports & PPT Decks and routes Study handoffs into Study Studio'
+  );
+  assert(
+    appHtml11.includes('renderStudyFlashcards') &&
+    appHtml11.includes('renderStudyRubric') &&
+    appHtml11.includes('renderStudyAnswerKey') &&
+    appHtml11.includes('data-qset-toggle-key') &&
+    appHtml11.includes('studyInterconnectAction') &&
+    appHtml11.includes('ARIX_STUDY_PACK_HISTORY_KEY') &&
+    appHtml11.includes('downloadStudyMarkdown'),
+    'app.html V15.3 Study Studio: adds interactive flip flashcards, rubric table, Student/Teacher Answer Key toggle, recent packs history, and full ArixAI cross-engine interconnect'
+  );
+
+  // 29. V16.0 Unified Upgrade: Workspace Agent (56+), Study Studio (45+), Slides Studio (16+), Platform Interconnect (125+)
+  assert(wsOrchMod.WORKSPACE_AGENT_VERSION === 'arix-workspace-v16.0.0', 'Workspace Orchestrator upgraded to V16.0.0');
+  assert(wsOrchMod.WORKSPACE_AGENT_FEATURES_CATALOG.length >= 55 && wsOrchMod.WORKSPACE_RECIPES.length >= 18 && wsOrchMod.WORKSPACE_CAPABILITIES.includes('review'), 'Workspace V16: 56 features, 18 recipes, 16 capabilities including QA review');
+  const wsEst = wsOrchMod.estimateWorkspacePlan(launchPlan.tasks, 'balanced');
+  assert(wsEst.totalEstimatedSec > 0 && wsEst.steps.length === launchPlan.tasks.length && Boolean(wsEst.friendlyEta), 'Workspace V16: pre-flight ETA estimator computes step budgets');
+  const scrubbedObj = wsOrchMod.deepScrubValue({ nested: { secret: 'sk-123456' }, base64: 'A'.repeat(250) }, (s) => s.replace(/sk-\d+/, '[REDACTED]'));
+  assert(scrubbedObj.nested.secret === '[REDACTED]' && scrubbedObj.base64.length === 250, 'Workspace V16: deepScrubValue scrubs nested secrets while preserving binary base64');
+  assert(
+    wsApiSrc.includes('buffer += chunk;') &&
+    wsApiSrc.includes('event?.dossier') &&
+    wsApiSrc.includes('autoApprove: true') &&
+    wsApiSrc.includes("action === 'retry_task'") &&
+    wsApiSrc.includes("action === 'estimate'") &&
+    wsApiSrc.includes("['completed', 'failed', 'blocked', 'cancelled']") &&
+    wsApiSrc.includes("import studyHandler from './study.js'"),
+    'workspace.js V16: fixes SSE chunk loss, Oracle dossier extraction, Coder greenfield/autoApprove/checkpoint resume, full Study adapter, QA review, failed state machine, retry_task & estimate'
+  );
+
+  // Live API check on workspace.js estimate & capabilities
+  const wsApiMod = await import('../.nexus/api/workspace.js');
+  const wsEstRes = await wsApiMod.default(new Request('https://arix-ai.vercel.app/api/workspace', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'estimate', goal: 'Research EV batteries and build an app and slide deck', profile: 'balanced' })
+  }));
+  const wsEstJson = await wsEstRes.json();
+  assert(wsEstRes.status === 200 && wsEstJson.ok && wsEstJson.estimate.taskCount >= 3, 'Workspace API V16: POST action=estimate returns live ETA and task count');
+
+  // Study Studio V16 (45+ features)
+  const studySuiteMod = await import('../lib/arix-study-suite.js');
+  const studySuite = globalThis.ArixStudySuite || studySuiteMod.default || studySuiteMod;
+  assert(studySuite.STUDY_V16_FEATURES_CATALOG.length >= 45, `Study Studio V16: has ${studySuite.STUDY_V16_FEATURES_CATALOG.length} (>= 40) new features`);
+  const cloze = studySuite.generateClozeDrills('Photosynthesis converts sunlight into chemical energy inside chloroplasts. Chlorophyll absorbs blue and red wavelengths efficiently.');
+  assert(Array.isArray(cloze) && cloze.length >= 1 && cloze[0].prompt.includes('__________'), 'Study Studio V16: active recall cloze generator creates fill-in-the-blank drills');
+  const feyn = studySuite.evaluateFeynmanExplanation('Photosynthesis uses sunlight and chlorophyll to turn water and carbon dioxide into glucose and oxygen.', ['sunlight', 'chlorophyll', 'glucose']);
+  assert(feyn.clarityScore >= 70 && feyn.matchedTerms.length === 3, 'Study Studio V16: Feynman clarity evaluator scores plain-language explanations');
+  assert(studySuite.classifyBloomLevel('Compare and analyze renewable energy policies') === 'Analyze', 'Study Studio V16: Bloom taxonomy classifier categorizes questions accurately');
+  const revPlan = studySuite.buildRevisionSchedule('Biology Final', new Date(Date.now() + 5 * 86400_000).toISOString(), ['Cells', 'Genetics']);
+  assert(revPlan.daysLeft >= 4 && revPlan.plan.length >= 4, 'Study Studio V16: revision schedule builder creates day-by-day study plan');
+
+  // Presentation Studio V16 (16+ features)
+  const pptMod = await import('../lib/arix-ppt-studio.js');
+  assert(pptMod.PPT_V16_FEATURES_CATALOG.length >= 16 && pptMod.SLIDE_TEMPLATE_LIBRARY.length >= 7, `Presentation Studio V16: has ${pptMod.PPT_V16_FEATURES_CATALOG.length} (>= 10) new features and 7 slide templates`);
+  const testDeck = { metadata: { title: 'Acme Q1 Plan' }, slides: [{ title: 'Acme Growth', bullets: ['Acme expands rapidly'], speakerNotes: 'Mention Acme target.' }] };
+  const repRes = pptMod.findAndReplaceInDeck(testDeck, 'Acme', 'Arix');
+  assert(repRes.replaced === 4 && testDeck.metadata.title === 'Arix Q1 Plan' && testDeck.slides[0].bullets[0].includes('Arix'), 'Presentation Studio V16: deck-wide find & replace updates title, bullets, and speaker notes');
+  assert(pptMod.estimateSlideSpeakingSeconds(testDeck.slides[0]) >= 15 && pptMod.formatDeckAsMarkdown(testDeck).includes('# Arix Q1 Plan'), 'Presentation Studio V16: speaking-time estimator and Markdown outline exporter work');
+
+  // Complete ArixAI Platform V16 (125+ features)
+  const interMod = await import('../lib/arix-interconnect-v16.js');
+  const inter = globalThis.ArixInterconnect || interMod.default || interMod;
+  assert(inter.PLATFORM_V16_FEATURES_CATALOG.length >= 125, `ArixAI Platform V16: has ${inter.PLATFORM_V16_FEATURES_CATALOG.length} (>= 120) new platform-wide features`);
+  assert(inter.convertUnits(100, 'c', 'f') === 212 && inter.calculateCompoundGrowth(1000, 10, 2).futureValue === 1210, 'ArixAI Platform V16: unit converter and compound growth calculator compute exact values');
+  assert(inter.auditPasswordStrength('Str0ng!Pass#2026').rating === 'Strong' && inter.detectAccidentalSecret('my key is sk-1234567890abcdefghijklmno') === true, 'ArixAI Platform V16: local password auditor and pre-send secret detector work');
+  assert(inter.formatCitation({ author: 'Patel', year: 2026, title: 'AI Systems' }, 'APA').includes('Patel (2026)'), 'ArixAI Platform V16: APA/MLA/Chicago citation formatter works');
+  assert(
+    appHtml11.includes('./lib/arix-interconnect-v16.js') &&
+    appHtml11.includes('./lib/arix-study-suite.js') &&
+    appHtml11.includes("slashEntry.action === 'open_chat_search'") &&
+    appHtml11.includes('snap.workspaceId || snap.workflowId') &&
+    appHtml11.includes('study-v16-toolkit-btn') &&
+    appHtml11.includes('studio-hub-btn'),
+    'app.html V16: wires Interconnect Bus, Study Toolkit, Studio Hub, fixes /search slash bug, and fixes workspace run deduplication'
+  );
+
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
