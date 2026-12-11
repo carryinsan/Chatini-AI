@@ -4817,14 +4817,17 @@ function saveCurrentChat() {
                 ? window.MSG_SOURCES[m.id] 
                 : undefined);
         const hasEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_ORACLE_DOSSIER_V1:');
+        const hasCoderEnvelope = typeof m.content === 'string' && m.content.includes('<!--ARIX_CODER_BUNDLE_V1:');
         return {
             id: m.id, 
             role: m.role, 
             content: m.content,
             modelId: m.modelId, 
             sources: boundSources,
-            // Avoid duplicating full dossier in localStorage when content envelope already embeds it
+            // Avoid duplicating full dossier/bundle in localStorage when content envelope already embeds it
             oraclePayload: hasEnvelope ? undefined : (m.oraclePayload || undefined),
+            coderBundle: hasCoderEnvelope ? undefined : (m.coderBundle || undefined),
+            pptPayload: m.pptPayload || undefined,
             attachmentsMeta: m.attachments ? m.attachments.map(a => ({name: a.name, type: a.type})) : (m.attachmentsMeta || []) 
         };
     });
@@ -6889,12 +6892,300 @@ ${'<' + '/script>'}
     return `<div class="prose prose-sm md:prose-base max-w-none text-gray-800 leading-relaxed group${isBusinessWelcome ? ' arix-business-welcome' : ''}">${renderedProse}</div>${extractedHtml}${actionBarHtml}`;
 }
 
-// ====== FAILSAFE RESEARCH PERSISTENCE & HYDRATION HELPERS (ZERO SQL CHANGES) ======
+// ====== FAILSAFE RESEARCH, CODER & PPT PERSISTENCE & HYDRATION HELPERS (ZERO SQL CHANGES) ======
 const __ARIX_ORACLE_ENVELOPE_RE = /\n*<!--ARIX_ORACLE_DOSSIER_V1:([A-Za-z0-9+/=]+)-->\s*$/;
+const __ARIX_CODER_ENVELOPE_RE = /\n*<!--ARIX_CODER_BUNDLE_V1:([A-Za-z0-9+/=]+)-->\s*$/;
 window.__arixPendingOracleHydrations = window.__arixPendingOracleHydrations || [];
 
+function sanitizeArtifactAttr(value) {
+    return String(value ?? 'Presentation Deck').replace(/[\r\n]+/g, ' ').replace(/"/g, '&quot;').trim() || 'Presentation Deck';
+}
+
 function stripOracleEnvelopeLocal(value) {
-    return String(value ?? '').replace(__ARIX_ORACLE_ENVELOPE_RE, '').trimEnd();
+    return String(value ?? '')
+        .replace(__ARIX_ORACLE_ENVELOPE_RE, '')
+        .replace(__ARIX_CODER_ENVELOPE_RE, '')
+        .trimEnd();
+}
+
+function buildCompactCoderBundle(finalResult, activityLogs = [], isFollowUp = false) {
+    if (!finalResult || !Array.isArray(finalResult.files)) return null;
+    const rawFiles = finalResult.files
+        .filter(f => f && f.path && f.content != null)
+        .slice(0, 60)
+        .map(f => ({ path: String(f.path), content: String(f.content) }));
+    const changedPaths = Array.isArray(finalResult.changedFiles)
+        ? finalResult.changedFiles.map(f => typeof f === 'string' ? f : String(f?.path || '')).filter(Boolean)
+        : [];
+    const base = {
+        kind: 'arix_coder_project',
+        schemaVersion: 1,
+        status: finalResult.status || (finalResult.ok ? 'verified' : 'completed'),
+        ok: !!finalResult.ok,
+        note: String(finalResult.note || 'The builder engine has completed and packaged your project.').slice(0, 600),
+        isFollowUp: !!isFollowUp,
+        preferredArchive: finalResult.preferredArchive || 'full',
+        archiveMeta: finalResult.archive ? {
+            filename: finalResult.archive.filename || 'arix-project.zip',
+            bytes: Number(finalResult.archive.bytes || 0),
+            fileCount: Number(finalResult.archive.fileCount || rawFiles.length),
+            source: finalResult.archive.source || 'verified-zip'
+        } : null,
+        changedArchiveMeta: finalResult.changedArchive ? {
+            filename: finalResult.changedArchive.filename || 'arix-changed-files.zip',
+            bytes: Number(finalResult.changedArchive.bytes || 0),
+            fileCount: Number(finalResult.changedArchive.fileCount || changedPaths.length),
+            source: finalResult.changedArchive.source || 'verified-zip'
+        } : null,
+        changedPaths,
+        files: rawFiles,
+        logs: (Array.isArray(activityLogs) ? activityLogs : []).slice(-45).map(l => ({
+            msg: String(l?.msg || '').slice(0, 320),
+            type: String(l?.type || 'info')
+        }))
+    };
+    // Keep JSON under ~195 KB so both localStorage, Supabase extra JSONB, and embedded envelope always succeed
+    try {
+        let serialized = JSON.stringify(base);
+        if (serialized.length > 195000) {
+            base.logs = base.logs.slice(-15);
+            serialized = JSON.stringify(base);
+        }
+        if (serialized.length > 195000) {
+            const perFileCap = Math.max(1800, Math.floor(170000 / Math.max(1, base.files.length)));
+            base.files = base.files.map(f => ({
+                path: f.path,
+                content: f.content.length > perFileCap ? (f.content.slice(0, perFileCap) + '\n/* ...truncated for compact sync... */') : f.content
+            }));
+        }
+    } catch (_) {}
+    return base;
+}
+
+function encodeCoderBundleEnvelope(summaryText, bundle) {
+    const clean = String(summaryText || '').trim();
+    if (!bundle || !Array.isArray(bundle.files) || !bundle.files.length) return clean;
+    try {
+        const json = JSON.stringify(bundle);
+        const bytes = new TextEncoder().encode(json);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const b64 = btoa(bin);
+        if (b64.length > 320000) return clean;
+        return `${clean}\n\n<!--ARIX_CODER_BUNDLE_V1:${b64}-->`;
+    } catch (_) {
+        return clean;
+    }
+}
+
+function decodeCoderBundleEnvelope(value) {
+    const str = String(value ?? '');
+    const m = str.match(__ARIX_CODER_ENVELOPE_RE);
+    if (!m || !m[1]) return null;
+    try {
+        const bin = atob(m[1]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const parsed = JSON.parse(new TextDecoder().decode(bytes));
+        return (parsed && parsed.kind === 'arix_coder_project' && Array.isArray(parsed.files)) ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function resolveCoderBundleForMessage(content, rawMsgObj = null) {
+    if (rawMsgObj && rawMsgObj.coderBundle && Array.isArray(rawMsgObj.coderBundle.files) && rawMsgObj.coderBundle.files.length) {
+        return rawMsgObj.coderBundle;
+    }
+    if (rawMsgObj && rawMsgObj.extra && rawMsgObj.extra.coderBundle && Array.isArray(rawMsgObj.extra.coderBundle.files) && rawMsgObj.extra.coderBundle.files.length) {
+        return rawMsgObj.extra.coderBundle;
+    }
+    const fromEnvelope = decodeCoderBundleEnvelope(content);
+    if (fromEnvelope && Array.isArray(fromEnvelope.files) && fromEnvelope.files.length) {
+        return fromEnvelope;
+    }
+    const lookupId = rawMsgObj?.id || null;
+    if (lookupId) {
+        try {
+            const cached = JSON.parse(localStorage.getItem(`arix_coder_bundle_${lookupId}`) || 'null');
+            if (cached && Array.isArray(cached.files) && cached.files.length) {
+                return cached.bundle || {
+                    kind: 'arix_coder_project',
+                    schemaVersion: 1,
+                    status: 'verified',
+                    ok: true,
+                    note: 'Restored saved Arix Coder project.',
+                    preferredArchive: cached.preferredArchive || 'full',
+                    archiveMeta: cached.archive ? { filename: cached.archive.filename, bytes: cached.archive.bytes, fileCount: cached.files.length, source: cached.archive.source } : null,
+                    changedArchiveMeta: cached.changedArchive ? { filename: cached.changedArchive.filename, bytes: cached.changedArchive.bytes, fileCount: cached.changedFiles?.length || 0, source: cached.changedArchive.source } : null,
+                    changedPaths: Array.isArray(cached.changedFiles) ? cached.changedFiles.map(f => f.path) : [],
+                    files: cached.files,
+                    logs: []
+                };
+            }
+        } catch (_) {}
+    }
+    return null;
+}
+
+function getLatestCoderProjectInChat() {
+    if (!Array.isArray(messages) || !messages.length) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (!m || m.role === 'user') continue;
+        // Prefer full un-truncated files from memory/localStorage cache first
+        let files = window[`coder_files_${m.id}`];
+        if (!Array.isArray(files) || !files.length) {
+            try {
+                const cached = JSON.parse(localStorage.getItem(`arix_coder_bundle_${m.id}`) || 'null');
+                if (cached && Array.isArray(cached.files) && cached.files.length) files = cached.files;
+            } catch (_) {}
+        }
+        const bundle = resolveCoderBundleForMessage(m.content, m);
+        if (!Array.isArray(files) || !files.length) files = bundle?.files || [];
+        const realFiles = (files || []).filter(f => f && f.path && f.content != null && !(f.path === 'app.js' && String(f.content).trim() === '// Request entrypoint'));
+        if (realFiles.length > 0) {
+            return { msgId: m.id, files: realFiles, bundle };
+        }
+    }
+    return null;
+}
+
+function renderCoderResultInnerHtml(msgId, bundle) {
+    const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    const files = Array.isArray(bundle.files) ? bundle.files : [];
+    const changedSet = new Set(Array.isArray(bundle.changedPaths) ? bundle.changedPaths : []);
+    const hasChangedSubset = changedSet.size > 0 && changedSet.size < files.length;
+    const isVerified = bundle.status === 'verified' || bundle.ok === true;
+    const statusColor = isVerified ? 'emerald' : 'amber';
+    const statusIcon = isVerified ? 'ph-shield-check' : 'ph-shield-warning';
+    const zipLabel = bundle.archiveMeta?.filename || 'arix-project.zip';
+    const zipSizeKb = bundle.archiveMeta?.bytes ? ` (${(bundle.archiveMeta.bytes / 1024).toFixed(1)} KB)` : '';
+    const changedLabel = bundle.changedArchiveMeta?.filename || 'arix-changed-files.zip';
+    const changedSizeKb = bundle.changedArchiveMeta?.bytes ? ` (${(bundle.changedArchiveMeta.bytes / 1024).toFixed(1)} KB)` : '';
+    const preferChanged = hasChangedSubset && bundle.preferredArchive === 'changed';
+    const hasHtmlEntry = files.some(f => /(?:^|\/)index\.html$/i.test(String(f.path || '')));
+    const extraArtifacts = window[`coder_artifacts_${msgId}`] || [];
+
+    const fullBtnCls = preferChanged
+        ? 'bg-white hover:bg-gray-100 text-gray-900 border border-gray-300 font-bold py-3 px-5 rounded-xl transition-all shadow-sm flex items-center gap-2'
+        : 'bg-gray-900 hover:bg-gray-800 text-white font-bold py-3 px-6 rounded-xl transition-all shadow-md flex items-center gap-2';
+    const changedBtnCls = preferChanged
+        ? 'bg-gray-900 hover:bg-gray-800 text-white font-bold py-3 px-6 rounded-xl transition-all shadow-md flex items-center gap-2'
+        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold py-3 px-5 rounded-xl transition-all flex items-center gap-2';
+
+    return `
+        <div class="w-16 h-16 rounded-2xl bg-${statusColor}-50 text-${statusColor}-600 flex items-center justify-center text-3xl mb-4 border border-${statusColor}-100">
+            <i class="ph-fill ${statusIcon}"></i>
+        </div>
+        <h3 class="text-lg font-bold text-gray-900 mb-1">${isVerified ? (bundle.isFollowUp ? 'Targeted Update Verified & Ready' : 'Project Verified & Ready') : 'Project Built & Packaged'}</h3>
+        <p class="text-sm text-gray-500 mb-5 max-w-md">${escHtml(bundle.note || 'The builder engine has completed and packaged your project.')}</p>
+
+        <div class="flex flex-wrap items-center justify-center gap-3 mb-2">
+            ${preferChanged ? `
+            <button onclick="downloadArixChangedProject('${msgId}')" class="${changedBtnCls}">
+                <i class="ph-bold ph-file-zip text-lg"></i> Download Changed Files (${changedSet.size})${changedSizeKb}
+            </button>
+            <button onclick="downloadArixProject('${msgId}')" class="${fullBtnCls}">
+                <i class="ph-bold ph-download-simple text-lg"></i> Download Full Project${zipSizeKb}
+            </button>` : `
+            <button onclick="downloadArixProject('${msgId}')" class="${fullBtnCls}">
+                <i class="ph-bold ph-download-simple text-lg"></i> Download ${escHtml(zipLabel)}${zipSizeKb}
+            </button>
+            ${hasChangedSubset ? `
+            <button onclick="downloadArixChangedProject('${msgId}')" class="${changedBtnCls}">
+                <i class="ph-bold ph-file-zip text-lg"></i> Changed Files Only (${changedSet.size})${changedSizeKb}
+            </button>` : ''}`}
+            ${hasHtmlEntry ? `
+            <button onclick="previewArixBuiltApp('${msgId}')" class="bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 font-bold py-3 px-5 rounded-xl transition-all flex items-center gap-2">
+                <i class="ph-bold ph-browser text-lg"></i> Live Preview
+            </button>` : ''}
+        </div>
+
+        ${(extraArtifacts && extraArtifacts.length) ? `
+        <div class="mt-4 w-full text-left bg-indigo-50/60 p-4 rounded-xl border border-indigo-100">
+            <h4 class="text-[11px] font-bold text-indigo-600 uppercase tracking-wider mb-2.5 flex items-center gap-2"><i class="ph-bold ph-files"></i> Companion Downloads (Arix Dev)</h4>
+            <div class="flex flex-wrap gap-2">
+                ${extraArtifacts.map((art, idx) => `
+                    <button onclick="downloadArixExtraArtifact('${msgId}', ${idx})" class="text-xs font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm">
+                        <i class="ph-bold ph-download-simple"></i> ${escHtml(art.filename || 'artifact')}
+                    </button>
+                `).join('')}
+            </div>
+        </div>` : ''}
+
+        <div class="mt-5 w-full text-left bg-gray-50 p-4 rounded-xl border border-gray-100">
+            <h4 class="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-3 flex items-center justify-between">
+                <span class="flex items-center gap-2"><i class="ph-bold ph-folder-open"></i> Project Files (${files.length})${hasChangedSubset ? ` · ${changedSet.size} updated` : ''}</span>
+                <span class="text-[10px] font-semibold text-gray-400">${escHtml(bundle.archiveMeta?.source === 'arix-dev' ? 'Packaged by Arix Dev' : 'Verified ZIP')}</span>
+            </h4>
+            <div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                ${files.map((f, idx) => `
+                    <div class="text-[11px] text-gray-700 font-mono flex items-center justify-between gap-2 bg-white px-3 py-1.5 rounded-lg border ${changedSet.has(f.path) ? 'border-emerald-300 bg-emerald-50/40' : 'border-gray-200'} shadow-sm">
+                        <span class="flex items-center gap-2 truncate"><i class="ph-bold ph-file-code ${changedSet.has(f.path) ? 'text-emerald-600' : 'text-orange-500'}"></i> ${escHtml(f.path)}${changedSet.has(f.path) ? ' <span class="text-[9px] font-sans font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">Updated</span>' : ''}</span>
+                        <button onclick="downloadArixSingleFile('${msgId}', ${idx})" class="text-[10px] font-sans font-bold text-gray-600 hover:text-gray-900 bg-gray-100 hover:bg-gray-200 px-2 py-1 rounded-md shrink-0">Download</button>
+                    </div>
+                `).join('')}
+            </div>
+        </div>
+    `;
+}
+
+function renderSavedCoderWorkspace(containerEl, msgId, bundle) {
+    const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    const files = Array.isArray(bundle.files) ? bundle.files : [];
+    const changedSet = new Set(Array.isArray(bundle.changedPaths) ? bundle.changedPaths : []);
+    window[`coder_files_${msgId}`] = files;
+    window[`coder_changed_files_${msgId}`] = files.filter(f => changedSet.has(f.path));
+    window[`coder_bundle_${msgId}`] = bundle;
+    try {
+        const cached = JSON.parse(localStorage.getItem(`arix_coder_bundle_${msgId}`) || 'null');
+        if (cached) {
+            if (Array.isArray(cached.files) && cached.files.length >= files.length) {
+                window[`coder_files_${msgId}`] = cached.files;
+                window[`coder_changed_files_${msgId}`] = cached.files.filter(f => changedSet.has(f.path));
+            }
+            if (cached.archive) window[`coder_archive_${msgId}`] = cached.archive;
+            if (cached.changedArchive) window[`coder_changed_archive_${msgId}`] = cached.changedArchive;
+            if (Array.isArray(cached.extraArtifacts)) window[`coder_artifacts_${msgId}`] = cached.extraArtifacts;
+        }
+    } catch (_) {}
+
+    const logs = Array.isArray(bundle.logs) ? bundle.logs : [];
+    const colorMap = { info: 'text-gray-300', success: 'text-emerald-400', warn: 'text-amber-400', error: 'text-red-400', action: 'text-blue-400' };
+    const iconMap = { info: 'ph-info', success: 'ph-check', warn: 'ph-warning-circle', error: 'ph-x-circle', action: 'ph-lightning' };
+    const logsHtml = logs.length
+        ? logs.map(l => `<div class="${colorMap[l.type] || 'text-gray-300'} flex items-start gap-2"><i class="ph-bold ${iconMap[l.type] || 'ph-info'} mt-0.5 shrink-0 text-sm"></i> <span>${escHtml(l.msg)}</span></div>`).join('')
+        : '<div class="text-emerald-400 flex items-start gap-2"><i class="ph-bold ph-check mt-0.5 shrink-0 text-sm"></i> <span>Saved Arix Coder workspace restored cleanly.</span></div>';
+
+    containerEl.innerHTML = `
+        <div class="w-full border border-gray-200 rounded-2xl shadow-sm bg-white overflow-hidden flex flex-col font-sans mb-4">
+            <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50/80">
+                <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-10 h-10 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center flex-shrink-0 border border-orange-100">
+                        <i class="ph-bold ph-code text-xl"></i>
+                    </div>
+                    <div class="min-w-0 pr-2">
+                        <h4 class="text-sm font-bold text-gray-900 truncate">Arix Coder Workspace</h4>
+                        <p class="text-[11px] text-gray-500 font-medium truncate">${bundle.ok ? 'Build verified & completed.' : 'Build completed.'}</p>
+                    </div>
+                </div>
+                <div class="text-emerald-500 shrink-0"><i class="ph-bold ph-check-circle text-2xl"></i></div>
+            </div>
+            <details class="group bg-[#0a0a0a] text-gray-300">
+                <summary class="px-5 py-3 flex items-center justify-between cursor-pointer hover:bg-[#111111] transition-colors select-none outline-none border-b border-gray-800">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-gray-400 group-open:text-gray-300 flex items-center gap-2">
+                        <i class="ph-bold ph-terminal text-sm"></i> Build Activity Log (${logs.length || 1})
+                    </span>
+                    <i class="ph-bold ph-caret-down group-open:rotate-180 transition-transform"></i>
+                </summary>
+                <div class="px-5 py-4 max-h-64 overflow-y-auto custom-scrollbar font-mono text-[11px] space-y-2 leading-relaxed">${logsHtml}</div>
+            </details>
+            <div class="p-6 bg-white flex flex-col items-center justify-center text-center">
+                ${renderCoderResultInnerHtml(msgId, bundle)}
+            </div>
+        </div>
+    `;
 }
 
 function decodeOracleEnvelopeLocal(value) {
@@ -7040,6 +7331,32 @@ function appendMessage(role, content, modelId, specificId = null, attachmentsMet
             els.canvas.scrollTop = els.canvas.scrollHeight;
             return { container: div, id: msgId };
         }
+
+        // Failsafe Rich Arix Coder Workspace Hydration on reload, revisit, or cloud load
+        const savedCoderBundle = resolveCoderBundleForMessage(content, rawMsgObj);
+        if (savedCoderBundle && Array.isArray(savedCoderBundle.files) && savedCoderBundle.files.length) {
+            const model = CONFIG.models[modelId] || CONFIG.models.oracle;
+            div.className = 'flex gap-4 sm:gap-5 max-w-3xl animate-fade-in-up mb-8';
+            div.innerHTML = `
+                <div class="w-10 h-10 rounded-xl bg-white border border-gray-100 shadow-sm flex items-center justify-center flex-shrink-0 mt-0.5 transition-colors">
+                    <i class="${model.icon} ph-fill ${model.color} text-xl"></i>
+                </div>
+                <div class="flex-1 flex flex-col min-w-0 group pt-1">
+                    <div class="msg-content flex flex-col w-full"></div>
+                </div>`;
+            const coderHost = div.querySelector('.msg-content');
+            renderSavedCoderWorkspace(coderHost, msgId, savedCoderBundle);
+            els.container.appendChild(div);
+            els.canvas.scrollTop = els.canvas.scrollHeight;
+            return { container: coderHost, id: msgId };
+        }
+
+        // Failsafe Presentation (PPT) Hydration if artifact tag was ever stripped or title had quotes
+        const savedPptPayload = rawMsgObj?.pptPayload || rawMsgObj?.extra?.pptPayload || null;
+        if (savedPptPayload && typeof savedPptPayload === 'object' && (!content || !/<artifact[^>]*type="presentation"/i.test(String(content)))) {
+            const safeTitle = sanitizeArtifactAttr(savedPptPayload.metadata?.title || 'Presentation Deck');
+            content = `<artifact title="${safeTitle}" type="presentation">\n${JSON.stringify(savedPptPayload)}\n</artifact>`;
+        }
     }
     
     if (isUser) {
@@ -7126,18 +7443,37 @@ function appendResearchTerminal(initText = 'Initializing Agent...', type = 'rese
             const loadCoderBundle = (msgId) => {
                 let files = window[`coder_files_${msgId}`];
                 let archive = window[`coder_archive_${msgId}`];
+                let changedFiles = window[`coder_changed_files_${msgId}`];
+                let changedArchive = window[`coder_changed_archive_${msgId}`];
                 let extraArtifacts = window[`coder_artifacts_${msgId}`];
-                if (!files) {
+                if (!files || !files.length) {
                     try {
                         const cached = JSON.parse(localStorage.getItem(`arix_coder_bundle_${msgId}`) || 'null');
                         if (cached) {
                             files = cached.files || [];
-                            archive = cached.archive || null;
-                            extraArtifacts = cached.extraArtifacts || [];
+                            archive = archive || cached.archive || null;
+                            changedFiles = changedFiles || cached.changedFiles || [];
+                            changedArchive = changedArchive || cached.changedArchive || null;
+                            extraArtifacts = extraArtifacts || cached.extraArtifacts || [];
                         }
                     } catch (_) {}
                 }
-                return { files: files || [], archive: archive || null, extraArtifacts: extraArtifacts || [] };
+                if ((!files || !files.length) && Array.isArray(messages)) {
+                    const matched = messages.find(m => String(m?.id) === String(msgId));
+                    const resolved = matched ? resolveCoderBundleForMessage(matched.content, matched) : null;
+                    if (resolved && Array.isArray(resolved.files)) {
+                        files = resolved.files;
+                        const cSet = new Set(resolved.changedPaths || []);
+                        changedFiles = files.filter(f => cSet.has(f.path));
+                    }
+                }
+                return {
+                    files: files || [],
+                    archive: archive || null,
+                    changedFiles: changedFiles || [],
+                    changedArchive: changedArchive || null,
+                    extraArtifacts: extraArtifacts || []
+                };
             };
 
             const triggerBase64Download = (b64, filename, mimeType = 'application/octet-stream') => {
@@ -7191,6 +7527,45 @@ function appendResearchTerminal(initText = 'Initializing Agent...', type = 'rese
                     setTimeout(() => URL.revokeObjectURL(url), 10000);
                     showToast('Download started!');
                 } catch (e) { showToast('Failed to compile ZIP archive.'); }
+            };
+
+            window.downloadArixChangedProject = async function(msgId) {
+                const { files, changedFiles, changedArchive } = loadCoderBundle(msgId);
+                if (changedArchive && changedArchive.base64) {
+                    try {
+                        triggerBase64Download(changedArchive.base64, changedArchive.filename || `arix-changed-files-${Date.now()}.zip`, changedArchive.mimeType || 'application/zip');
+                        showToast('Changed files ZIP download started!');
+                        return;
+                    } catch (_) {}
+                }
+                const targetFiles = (changedFiles && changedFiles.length) ? changedFiles : files;
+                if (!targetFiles.length) return showToast('No changed files found.');
+                showToast('Packaging changed files ZIP...');
+                if (!window.JSZip) {
+                    try {
+                        await new Promise((resolve, reject) => {
+                            const script = document.createElement('script');
+                            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+                            script.onload = resolve;
+                            script.onerror = reject;
+                            document.head.appendChild(script);
+                        });
+                    } catch (e) { return showToast('Failed to load compression library.'); }
+                }
+                try {
+                    const zip = new JSZip();
+                    targetFiles.forEach(f => { if (f.path && f.content != null) zip.file(f.path, f.content); });
+                    const blob = await zip.generateAsync({ type: 'blob' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `arix-changed-files-${Date.now()}.zip`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 10000);
+                    showToast('Changed files ZIP download started!');
+                } catch (e) { showToast('Failed to compile changed files ZIP.'); }
             };
 
             window.downloadArixSingleFile = function(msgId, idx) {
@@ -7520,10 +7895,14 @@ async function handleSend() {
             if (compiledPayload) {
                 const assistantMsgObj = appendMessage('assistant', "", activeModelId, null, []);
                 const rawJson = JSON.stringify(compiledPayload);
-                const artifactContent = `<artifact title="${compiledPayload.metadata.title}" type="presentation">\n${rawJson}\n</artifact>`;
+                const safePresTitle = sanitizeArtifactAttr(compiledPayload?.metadata?.title || 'Presentation Deck');
+                const artifactContent = `<artifact title="${safePresTitle}" type="presentation">\n${rawJson}\n</artifact>`;
                 assistantMsgObj.container.innerHTML = parseRichText(artifactContent, false, assistantMsgObj.id);
-                messages.push({ role: 'assistant', content: artifactContent, id: assistantMsgObj.id, modelId: activeModelId });
+                messages.push({ role: 'assistant', content: artifactContent, id: assistantMsgObj.id, modelId: activeModelId, pptPayload: compiledPayload });
                 saveCurrentChat();
+                if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
+                    window.ArixStorage.syncCurrentChat(currentChatId).catch(() => {});
+                }
             }
         } catch (err) {
             logContainer.innerHTML += `<div class="text-red-500 font-medium">Network Error establishing Agent stream.</div>`; 
@@ -7623,7 +8002,9 @@ async function handleSend() {
         const spinnerEl = document.getElementById(`coder-spinner-${assistantMsgObj.id}`);
         const resultEl = document.getElementById(`coder-result-${assistantMsgObj.id}`);
 
+        const coderActivityLogs = [];
         const addLog = (msg, type = 'info') => {
+            coderActivityLogs.push({ msg: String(msg || ''), type });
             const colors = { info: 'text-gray-300', success: 'text-emerald-400', warn: 'text-amber-400', error: 'text-red-400', action: 'text-blue-400' };
             const icons = { info: 'ph-info', success: 'ph-check', warn: 'ph-warning-circle', error: 'ph-x-circle', action: 'ph-lightning' };
             logsEl.insertAdjacentHTML('beforeend', `<div class="${colors[type]} flex items-start gap-2"><i class="ph-bold ${icons[type]} mt-0.5 shrink-0 text-sm"></i> <span>${msg}</span></div>`);
@@ -7649,11 +8030,19 @@ async function handleSend() {
             if (activeStageName) subEl.innerText = activeStageName + '...';
         };
 
-        // Convert base64 staging files to utf-8 text payloads for the backend
+        // Convert base64 staging files to utf-8 text payloads, or automatically retrieve previous built project in this chat for targeted follow-up edits
         let payloadFiles = [];
+        let isFollowUpEdit = false;
         try {
             if (pendingFiles.length === 0) {
-                payloadFiles.push({ path: 'app.js', content: '// Request entrypoint\n' });
+                const prevProject = getLatestCoderProjectInChat();
+                if (prevProject && Array.isArray(prevProject.files) && prevProject.files.length > 0) {
+                    payloadFiles = prevProject.files.map(f => ({ path: f.path, content: f.content }));
+                    isFollowUpEdit = true;
+                    addLog(`Loaded ${payloadFiles.length} existing project file(s) from this chat for targeted follow-up editing...`, 'action');
+                } else {
+                    payloadFiles.push({ path: 'app.js', content: '// Request entrypoint\n' });
+                }
             } else {
                 payloadFiles = pendingFiles.map(f => {
                     let textContext = '';
@@ -7664,6 +8053,7 @@ async function handleSend() {
             }
         } catch (e) { addLog('Warning: Failed to decode attached files.', 'warn'); }
 
+        let persistedCoderBundle = null;
         try {
             const res = await fetch('/api/app-builder', {
                 method: 'POST',
@@ -7671,6 +8061,7 @@ async function handleSend() {
                 body: JSON.stringify({
                     task: text,
                     files: payloadFiles,
+                    isFollowUp: isFollowUpEdit,
                     stream: true,
                     permissions: { read: true, write: true, execute: true, network: 'limited' },
                     options: { maxRepairLoops: 2 }
@@ -7738,73 +8129,37 @@ async function handleSend() {
             
             // Build Download & Summary UI
             if (finalResult && Array.isArray(finalResult.files) && finalResult.files.length) {
+                const changedPathsList = Array.isArray(finalResult.changedFiles)
+                    ? finalResult.changedFiles.map(f => typeof f === 'string' ? f : String(f?.path || '')).filter(Boolean)
+                    : [];
+                const changedSet = new Set(changedPathsList);
+                const changedFileObjs = finalResult.files.filter(f => changedSet.has(f.path));
+
                 window[`coder_files_${assistantMsgObj.id}`] = finalResult.files;
                 window[`coder_archive_${assistantMsgObj.id}`] = finalResult.archive || null;
+                window[`coder_changed_files_${assistantMsgObj.id}`] = changedFileObjs;
+                window[`coder_changed_archive_${assistantMsgObj.id}`] = finalResult.changedArchive || null;
                 window[`coder_artifacts_${assistantMsgObj.id}`] = finalResult.extraArtifacts || [];
+
+                persistedCoderBundle = buildCompactCoderBundle(finalResult, coderActivityLogs, isFollowUpEdit);
+                window[`coder_bundle_${assistantMsgObj.id}`] = persistedCoderBundle;
+
                 try {
                     const bundleCache = {
                         files: finalResult.files.slice(0, 60),
+                        changedFiles: changedFileObjs.slice(0, 60),
                         archive: (finalResult.archive && finalResult.archive.bytes < 1_800_000) ? finalResult.archive : null,
-                        extraArtifacts: (finalResult.extraArtifacts || []).filter(a => a && a.bytes < 600_000)
+                        changedArchive: (finalResult.changedArchive && finalResult.changedArchive.bytes < 1_200_000) ? finalResult.changedArchive : null,
+                        extraArtifacts: (finalResult.extraArtifacts || []).filter(a => a && a.bytes < 600_000),
+                        preferredArchive: finalResult.preferredArchive || 'full',
+                        bundle: persistedCoderBundle
                     };
                     localStorage.setItem(`arix_coder_bundle_${assistantMsgObj.id}`, JSON.stringify(bundleCache));
                 } catch (_) {}
 
                 resultEl.classList.remove('hidden');
                 resultEl.classList.add('flex');
-
-                const isVerified = finalResult.status === 'verified' || finalResult.ok === true;
-                const statusColor = isVerified ? 'emerald' : 'amber';
-                const statusIcon = isVerified ? 'ph-shield-check' : 'ph-shield-warning';
-                const zipLabel = finalResult.archive?.filename || `arix-project-${Date.now()}.zip`;
-                const zipSizeKb = finalResult.archive?.bytes ? ` (${(finalResult.archive.bytes / 1024).toFixed(1)} KB)` : '';
-                const hasHtmlEntry = finalResult.files.some(f => /(?:^|\/)index\.html$/i.test(String(f.path || '')));
-                const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-
-                resultEl.innerHTML = `
-                    <div class="w-16 h-16 rounded-2xl bg-${statusColor}-50 text-${statusColor}-600 flex items-center justify-center text-3xl mb-4 border border-${statusColor}-100">
-                        <i class="ph-fill ${statusIcon}"></i>
-                    </div>
-                    <h3 class="text-lg font-bold text-gray-900 mb-1">${isVerified ? 'Project Verified & Ready' : 'Project Built & Packaged'}</h3>
-                    <p class="text-sm text-gray-500 mb-5 max-w-md">${escHtml(finalResult.note || 'The builder engine has completed and packaged your project.')}</p>
-
-                    <div class="flex flex-wrap items-center justify-center gap-3 mb-2">
-                        <button onclick="downloadArixProject('${assistantMsgObj.id}')" class="bg-gray-900 hover:bg-gray-800 text-white font-bold py-3 px-6 rounded-xl transition-all shadow-md flex items-center gap-2">
-                            <i class="ph-bold ph-download-simple text-lg"></i> Download ${escHtml(zipLabel)}${zipSizeKb}
-                        </button>
-                        ${hasHtmlEntry ? `
-                        <button onclick="previewArixBuiltApp('${assistantMsgObj.id}')" class="bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 font-bold py-3 px-5 rounded-xl transition-all flex items-center gap-2">
-                            <i class="ph-bold ph-browser text-lg"></i> Live Preview
-                        </button>` : ''}
-                    </div>
-
-                    ${(finalResult.extraArtifacts && finalResult.extraArtifacts.length) ? `
-                    <div class="mt-4 w-full text-left bg-indigo-50/60 p-4 rounded-xl border border-indigo-100">
-                        <h4 class="text-[11px] font-bold text-indigo-600 uppercase tracking-wider mb-2.5 flex items-center gap-2"><i class="ph-bold ph-files"></i> Companion Downloads (Arix Dev)</h4>
-                        <div class="flex flex-wrap gap-2">
-                            ${finalResult.extraArtifacts.map((art, idx) => `
-                                <button onclick="downloadArixExtraArtifact('${assistantMsgObj.id}', ${idx})" class="text-xs font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm">
-                                    <i class="ph-bold ph-download-simple"></i> ${escHtml(art.filename || 'artifact')}
-                                </button>
-                            `).join('')}
-                        </div>
-                    </div>` : ''}
-
-                    <div class="mt-5 w-full text-left bg-gray-50 p-4 rounded-xl border border-gray-100">
-                        <h4 class="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-3 flex items-center justify-between">
-                            <span class="flex items-center gap-2"><i class="ph-bold ph-folder-open"></i> Project Files (${finalResult.files.length})</span>
-                            <span class="text-[10px] font-semibold text-gray-400">${escHtml(finalResult.archive?.source === 'arix-dev' ? 'Packaged by Arix Dev' : 'Verified ZIP')}</span>
-                        </h4>
-                        <div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto custom-scrollbar pr-1">
-                            ${finalResult.files.map((f, idx) => `
-                                <div class="text-[11px] text-gray-700 font-mono flex items-center justify-between gap-2 bg-white px-3 py-1.5 rounded-lg border border-gray-200 shadow-sm">
-                                    <span class="flex items-center gap-2 truncate"><i class="ph-bold ph-file-code text-orange-500"></i> ${escHtml(f.path)}</span>
-                                    <button onclick="downloadArixSingleFile('${assistantMsgObj.id}', ${idx})" class="text-[10px] font-sans font-bold text-gray-600 hover:text-gray-900 bg-gray-100 hover:bg-gray-200 px-2 py-1 rounded-md shrink-0">Download</button>
-                                </div>
-                            `).join('')}
-                        </div>
-                    </div>
-                `;
+                resultEl.innerHTML = renderCoderResultInnerHtml(assistantMsgObj.id, persistedCoderBundle);
             }
         } catch (err) {
             addLog(`System Error: ${err.message}`, 'error');
@@ -7814,8 +8169,23 @@ async function handleSend() {
         }
         
         isProcessing = false; updateUIState();
-        messages.push({ role: 'assistant', content: container.innerHTML, id: assistantMsgObj.id, modelId: activeModelId });
+        if (persistedCoderBundle) {
+            const summaryText = `[ARIX CODER PROJECT] ${persistedCoderBundle.note} (${persistedCoderBundle.files.length} files)`;
+            const encodedContent = encodeCoderBundleEnvelope(summaryText, persistedCoderBundle);
+            messages.push({
+                role: 'assistant',
+                content: encodedContent,
+                id: assistantMsgObj.id,
+                modelId: activeModelId,
+                coderBundle: persistedCoderBundle
+            });
+        } else {
+            messages.push({ role: 'assistant', content: 'Arix Coder build finished without packaged files.', id: assistantMsgObj.id, modelId: activeModelId });
+        }
         saveCurrentChat();
+        if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
+            window.ArixStorage.syncCurrentChat(currentChatId).catch(() => {});
+        }
         
         return;
     }
@@ -12816,6 +13186,15 @@ window.downloadWorkspaceZip = async function() {
             }
             extra.oraclePayload = fitJsonObject(resolvedOracle, 220_000);
         }
+        const resolvedCoder = (msg && msg.coderBundle && Array.isArray(msg.coderBundle.files))
+            ? msg.coderBundle
+            : decodeCoderBundleEnvelope(msg?.content);
+        if (resolvedCoder && Array.isArray(resolvedCoder.files) && resolvedCoder.files.length) {
+            extra.coderBundle = fitJsonObject(resolvedCoder, 220_000);
+        }
+        if (msg && msg.pptPayload && typeof msg.pptPayload === 'object') {
+            extra.pptPayload = fitJsonObject(msg.pptPayload, 220_000);
+        }
         // Always preserve authoritative source references in extra metadata (bounded for storage limits)
         const activeSrc = (msg && Array.isArray(msg.sources) && msg.sources.length) 
             ? msg.sources 
@@ -13499,6 +13878,12 @@ window.downloadWorkspaceZip = async function() {
         const resolvedOraclePayload = (m?.extra && m.extra.oraclePayload && m.extra.oraclePayload.dossier)
             ? m.extra.oraclePayload
             : decodeOracleEnvelopeLocal(contentStr);
+        const resolvedCoderBundle = (m?.extra && m.extra.coderBundle && Array.isArray(m.extra.coderBundle.files))
+            ? m.extra.coderBundle
+            : decodeCoderBundleEnvelope(contentStr);
+        const resolvedPptPayload = (m?.extra && m.extra.pptPayload && typeof m.extra.pptPayload === 'object')
+            ? m.extra.pptPayload
+            : undefined;
         return {
             id: String(m.id),
             chatId: String(m.chatId || currentChatId),
@@ -13509,6 +13894,8 @@ window.downloadWorkspaceZip = async function() {
             updatedAt: m.updatedAt,
             sources: rawSources,
             oraclePayload: (resolvedOraclePayload && resolvedOraclePayload.dossier) ? resolvedOraclePayload : undefined,
+            coderBundle: (resolvedCoderBundle && Array.isArray(resolvedCoderBundle.files)) ? resolvedCoderBundle : undefined,
+            pptPayload: resolvedPptPayload,
             attachmentsMeta: Array.isArray(m.attachments) ? m.attachments.map((a) => ({
                 name: a?.name || '', type: a?.type || '', id: a?.id || '', url: a?.url || null, size: a?.size ?? null
             })) : []

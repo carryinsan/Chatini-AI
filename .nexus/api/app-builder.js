@@ -767,9 +767,17 @@ function staticChecks(map) {
   for (const [path, content] of map.entries()) {
     checked++;
     const lang = languageOf(path);
-    if (['javascript', 'typescript', 'css', 'html', 'json'].includes(lang)) {
+    const isJsxLike = /\.(?:jsx|tsx)$/i.test(path);
+    if (['css', 'json'].includes(lang) || (['javascript', 'typescript'].includes(lang) && !isJsxLike)) {
       const balance = balancedDelimiters(content);
       if (!balance.ok) findings.push({ severity: 'error', code: 'UNBALANCED_SYNTAX', path, message: balance.reason });
+    } else if (lang === 'html') {
+      // Lightweight structural HTML check (avoids false positives on apostrophes like "don't" or https:// in HTML text)
+      const openScripts = (content.match(/<script\b[^>]*>/gi) || []).length;
+      const closeScripts = (content.match(/<\/script>/gi) || []).length;
+      if (openScripts !== closeScripts) {
+        findings.push({ severity: 'error', code: 'UNCLOSED_SCRIPT_TAG', path, message: `Mismatched <script> tags (${openScripts} open vs ${closeScripts} close).` });
+      }
     }
     if (lang === 'json') {
       try { JSON.parse(content); } catch (error) {
@@ -1152,7 +1160,7 @@ Design the EXACT organic file architecture that THIS user request genuinely dema
   * Modular multi-file web apps (e.g., index.html, app.html, styles.css, src/state.js, src/ui.js).
   * Full-stack & serverless apps with dedicated backend & api/ endpoints (e.g., api/tasks.js, api/auth.js, lib/store.js, server.js, vercel.json, package.json) cleanly wired to the frontend.
   * Pure backend APIs, CLIs, libraries, or Python/Node services when no UI is requested.
-  * Existing repository edits touching ONLY the required files.
+  * Existing / follow-up project edits: INSPECT repository.files first and select ONLY the 1-4 specific files that actually need changes or creation for the user's request — NEVER list untouched files!
 - Assign ONE dedicated file per writer task so specialist frontend, backend, api, infra, and test writers execute in parallel without truncation. For complex multi-module apps (e.g., ERP/SaaS/CRM/dashboards), split JavaScript into clean modular files (e.g., js/store.js, js/modules.js, js/app.js) so no single file exceeds ~300 lines.
 - Define a concrete interface_contract (exact file paths, shared DOM IDs, API routes + JSON payloads, and shared module exports) so every writer connects seamlessly.
 CRITICAL: Return ONLY valid JSON with the exact right number of single-file tasks (typically 1 to 10 based on complexity).`,
@@ -1449,6 +1457,57 @@ async function runSingleFileWriter(input, writerJob, allFileManifest, interfaceC
     exports: [],
     notes: ''
   };
+}
+
+function buildSurgicalPatchPrompt(input, writerJob, allFileManifest, interfaceContract, files) {
+  const currentContent = String(files.get(writerJob.targetFile) || '');
+  return {
+    system: `${AGENT_SAFETY}\nYou are a SURGICAL CODE PATCHER (${writerJob.role.toUpperCase()}) inside Arix Coder.
+The file "${writerJob.targetFile}" ALREADY EXISTS in the user's project.
+MANDATORY SURGICAL EDITING RULES:
+1. Do NOT rewrite the entire file if only specific functions, styles, or sections need changes.
+2. Produce minimal, exact targeted hunk edits in JSON: { "edits": [{ "path": "${writerJob.targetFile}", "operation": "modify", "oldText": "exact verbatim snippet from currentFileContent (3-25 lines)", "newText": "exact replacement snippet" }], "summary": "1 short sentence" }.
+3. Only set "fullRewrite": true if >60% of the file genuinely must change.
+4. Preserve all existing working features, imports, DOM IDs, and API routes that were not asked to change.`,
+    user: JSON.stringify({
+      request: cleanText(input.task, 8_000),
+      targetFile: writerJob.targetFile,
+      changeSpecification: writerJob.description,
+      projectFiles: allFileManifest,
+      interfaceContract: interfaceContract || {},
+      currentFileContent: currentContent.slice(0, 38_000),
+      requiredShape: {
+        edits: [{ path: writerJob.targetFile, operation: 'modify', oldText: 'exact lines to replace', newText: 'updated lines' }],
+        summary: 'short string'
+      }
+    })
+  };
+}
+
+async function runSurgicalFilePatcher(input, writerJob, allFileManifest, interfaceContract, architecture, files, permissions, emit) {
+  const agentName = `PATCHER:${writerJob.role.toUpperCase()}:${writerJob.targetFile}`;
+  emit({ type: 'writer_started', agent: agentName, role: writerJob.role, file: writerJob.targetFile, message: `${agentName} is applying surgical edits to ${writerJob.targetFile}...` });
+  const prompt = buildSurgicalPatchPrompt(input, writerJob, allFileManifest, interfaceContract, files);
+  try {
+    const result = await callAgent({ role: agentName, tier: 'strong', system: prompt.system, user: prompt.user, maxTokens: 6000, jsonMode: true });
+    const parsed = extractJsonObject(result.content);
+    const edits = asArray(parsed?.edits).filter(e => e && (e.newText != null || e.operation === 'delete')).map(e => ({
+      ...e,
+      path: normalizePath(e.path) || writerJob.targetFile
+    }));
+    if (edits.length > 0) {
+      const staged = new Map(files);
+      const audit = applyEdits(staged, edits, permissions, new Set());
+      const updated = staged.get(writerJob.targetFile);
+      if (typeof updated === 'string' && updated.trim().length > 0) {
+        emit({ type: 'writer_completed', agent: agentName, role: writerJob.role, file: writerJob.targetFile, bytes: updated.length, message: `${agentName} surgically patched ${writerJob.targetFile} (${audit.length} hunk(s)).` });
+        return { path: writerJob.targetFile, content: updated, surgical: true, notes: cleanText(parsed?.summary || 'Surgical patch applied.', 400) };
+      }
+    }
+  } catch (_) {}
+
+  // Clean fallback to full single-file writer only if surgical hunks could not be applied
+  return runSingleFileWriter(input, writerJob, allFileManifest, interfaceContract, architecture, files, emit);
 }
 
 function buildDebugPrompt(input, repoInfo, architecture, failures, files) {
@@ -1810,10 +1869,16 @@ async function runFullPipeline(input, files, permissions, emit) {
       message: `Writer wave ${wi + 1}/${waves.length} started (${wave.map(w => w.targetFile).join(', ')}).`
     });
 
-    // Run up to 4 single-file writers in parallel per wave
-    const waveResults = await Promise.allSettled(wave.map(writerJob =>
-      runSingleFileWriter(input, writerJob, allFileManifest, interfaceContract, state.architecture, files, emit)
-    ));
+    // Run up to 4 writers/patchers in parallel per wave:
+    // Existing non-stub files use surgical hunk patching (never blindly rewriting the whole file); new files use dedicated single-file writers.
+    const waveResults = await Promise.allSettled(wave.map(writerJob => {
+      const existingContent = files.get(writerJob.targetFile);
+      const isExistingRealFile = typeof existingContent === 'string' && existingContent.length > 40 && existingContent !== '// Request entrypoint\n';
+      if (isExistingRealFile) {
+        return runSurgicalFilePatcher(input, writerJob, allFileManifest, interfaceContract, state.architecture, files, permissions, emit);
+      }
+      return runSingleFileWriter(input, writerJob, allFileManifest, interfaceContract, state.architecture, files, emit);
+    }));
 
     for (let i = 0; i < waveResults.length; i++) {
       const resItem = waveResults[i];
@@ -1892,12 +1957,18 @@ async function runFullPipeline(input, files, permissions, emit) {
       runtimeEvidence = { runtimeAvailable: true, engine: 'fallback-audit', ok: false, results: [], blocker: cleanText(error.message, 2_000) };
     }
     state.verification.runtime = runtimeEvidence;
+    const rvErrorDetails = asArray(runtimeEvidence?.results)
+      .flatMap(r => asArray(r?.findings))
+      .filter(f => ['critical', 'error'].includes(f?.severity))
+      .slice(0, 3)
+      .map(f => `${f.path || 'project'}: ${f.message || f.code}`)
+      .join(' | ');
     emit({
       type: 'runtime_verification',
       runtimeEvidence,
       message: runtimeEvidence.ok
-        ? `Verification passed via ${runtimeEvidence.engine || 'sandbox verifier'}.`
-        : `Verification detected issues via ${runtimeEvidence.engine || 'sandbox verifier'}.`
+        ? `Verification passed via ${runtimeEvidence.engine || 'sandbox verifier'} (0 real errors).`
+        : `Verification found real issue(s) via ${runtimeEvidence.engine || 'sandbox verifier'}${rvErrorDetails ? `: ${rvErrorDetails}` : '.'}`
     });
 
     // If deadline is tight (< 11s left), finish cleanly with deterministic + Arix Tools verification and package ZIP immediately!
@@ -2093,6 +2164,8 @@ function resultPayload(state, files, packaged = null) {
     files: serializedFiles,
     changedFiles: state?.verification?.changedFiles || changedFileList(new Map(), files),
     archive: packaged?.archive || null,
+    changedArchive: packaged?.changedArchive || null,
+    preferredArchive: packaged?.preferredArchive || 'full',
     extraArtifacts: packaged?.extraArtifacts || [],
     verificationEngine: state?.verification?.engine || state?.verification?.runtime?.engine || 'sandbox-verifier',
     note: isVerified
@@ -2134,8 +2207,18 @@ async function handle(input, emit) {
   const state = await runFullPipeline(input, files, input.permissions, emit);
   emit({ type: 'phase', phase: 'PACKAGING', message: 'Packaging verified downloadable ZIP archive via Arix Dev...' });
   const serializedFiles = mapToSerializableFiles(files, LIMITS.maxChangedFiles);
-  const projectSlug = String(state?.plan?.title || input.task || 'arix-project').slice(0, 40);
+  const rawSlug = extractCompactResearchTopic(state?.plan?.title || input.task || 'arix-project');
+  const projectSlug = rawSlug.replace(/^master development prompt\s*[—\-:]?\s*/i, '').slice(0, 40) || 'arix-project';
   const packaged = await packageProjectWithArixDev(serializedFiles, { task: input.task, projectName: projectSlug });
+  const changedList = state?.verification?.changedFiles || [];
+  const changedPaths = new Set(changedList.filter(c => c.operation !== 'delete').map(c => c.path));
+  const changedOnlyFiles = serializedFiles.filter(f => changedPaths.has(f.path));
+  const wantsChangedOnly = /\b(?:only\s+changed|changed\s+files?\s+only|patch\s+zip|diff\s+zip|just\s+the\s+changed)\b/i.test(input.task);
+  if (changedOnlyFiles.length > 0 && changedOnlyFiles.length < serializedFiles.length) {
+    const changedPkg = await packageProjectWithArixDev(changedOnlyFiles, { task: input.task, projectName: `${projectSlug}-changed` });
+    packaged.changedArchive = changedPkg?.archive || null;
+  }
+  packaged.preferredArchive = (wantsChangedOnly && packaged.changedArchive) ? 'changed' : 'full';
   emit({
     type: 'packaging_completed',
     source: packaged?.archive?.source || 'builtin-zip',

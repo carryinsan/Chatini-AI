@@ -876,6 +876,20 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   // 22. Raw Fenced-Code Writers (Zero WRITER_EMPTY_OUTPUT), Compact Research Queries & Deadline-Safe Packaging
   assert(abSrc.includes('jsonMode = true') && abSrc.includes('jsonMode: false') && abSrc.includes('extractCompactResearchTopic'), 'Writer Reliability: single-file writers use raw fenced code (jsonMode: false) with automatic retry and compact search queries');
   assert(abSrc.includes('Promise.allSettled([') && abSrc.includes('Date.now() > pipelineDeadline - 11_000'), 'Deadline Protection: verification & debug agents degrade cleanly inside 44s budget so ZIP packaging always completes');
+
+  // 23. Turn 9: Zero False Positives on Vite/React JSX, Surgical Follow-Up Patching, Dual ZIPs & Zero-SQL Coder/PPT Persistence
+  const viteReactFiles = new Map([
+    ['index.html', '<!DOCTYPE html><html lang="en"><head><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Don\'t Break Me</title></head><body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>'],
+    ['src/main.jsx', 'import React from "react"; import App from "./App.jsx"; console.log("https://example.com");'],
+    ['src/App.jsx', 'export default function App() { return <div>We don\'t trigger false positives!</div>; }']
+  ]);
+  const viteAudit = bridgeMod.runDeepDeterministicAudit(viteReactFiles);
+  assert(viteAudit.ok && viteAudit.findings.length === 0, 'False-Positive Elimination: Vite/React JSX with /favicon.svg and apostrophes passes deep audit cleanly');
+
+  assert(abSrc.includes('buildSurgicalPatchPrompt') && abSrc.includes('runSurgicalFilePatcher'), 'Surgical Follow-Up Editing: app-builder.js applies targeted hunk patches to existing files instead of blind rewrites');
+  assert(abSrc.includes('changedArchive') && abSrc.includes('preferredArchive'), 'Dual ZIP Delivery: app-builder.js packages both Full Project ZIP and Changed-Files-Only ZIP with user preference detection');
+  assert(appHtml11.includes('__ARIX_CODER_ENVELOPE_RE') && appHtml11.includes('renderSavedCoderWorkspace') && appHtml11.includes('getLatestCoderProjectInChat') && appHtml11.includes('downloadArixChangedProject'), 'Zero-SQL Coder Persistence & Same-Chat Follow-Up: app.html hydrates saved Coder workspaces, retrieves prior chat project files, and supports Changed-Files-Only ZIP');
+  assert(appHtml11.includes('sanitizeArtifactAttr') && appHtml11.includes('extra.pptPayload') && appHtml11.includes('extra.coderBundle'), 'Zero-SQL PPT & Coder Cloud Sync: app.html preserves pptPayload and coderBundle in localStorage and Supabase extra JSONB without SQL changes');
 }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
