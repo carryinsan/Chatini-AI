@@ -1,10 +1,11 @@
 
-function buildCompactDeviceDirective(caps) {
+function buildCompactDeviceDirective(caps, deviceContext = '') {
   if (!caps || typeof caps !== 'object' || !caps.online) return '';
   const p = caps.perms || {};
   const granted = Object.keys(p).filter(k => p[k] === 1 || p[k] === true).join(',') || 'none';
-  const missing = Object.keys(p).filter(k => p[k] === 0 || p[k] === false).join(',') || 'none';
-  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a short natural confirmation.\nCRITICAL RULES:\n- If user says call someone AND tell/talk/explain/ask them anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): pass integer 0-100 (e.g. 80, NOT "10%").\n- schedule_job(time24h, jobType, contact, brief): pass 24h HH:mm (e.g. "19:00", "21:00") and jobType "TUTOR_AND_CALL" or "AUTONOMOUS_CALL".\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().`;
+  const missing = Object.keys(p).filter(k => k[k] === 0 || p[k] === false).join(',') || 'none';
+  const ctxBlock = deviceContext ? `\n\n[LIVE_DEVICE_DATA_FETCHED]\n${String(deviceContext).slice(0, 4200)}` : '';
+  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has a local file snippet, explain or summarize it directly right now (do NOT call slow external sandbox tools).\n- If user asks to research/create a document and send it to a contact, emit save_file(name, content) FIRST and THEN whatsapp_send(contact, message, filePath). Never send an empty message without saving the document first.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
 }
 
 /**
@@ -28,6 +29,49 @@ function buildCompactDeviceDirective(caps) {
  */
 
 import { enforceAiEndpointAccess } from './auth.js';
+import {
+  getStorageMode,
+  safeOwnerId,
+  saveMissionRecord,
+  loadMissionRecord,
+  listMissionRecords,
+  appendMissionEvent,
+  listMissionEvents
+} from '../../lib/pilot/pilot-store.js';
+import {
+  interpretMissionIntent,
+  compileZeroDistortionPrompt,
+  buildDynamicMissionGraph,
+  getReadyParallelNodes
+} from '../../lib/pilot/pilot-intent-graph.js';
+import {
+  delegateToArixResearch,
+  delegateToArixSlides,
+  delegateToArixCoder
+} from '../../lib/pilot/pilot-delegation-hub.js';
+import {
+  verifyResearchOutput,
+  verifySlidesOutput,
+  verifyCoderOutput,
+  selectGrfeFallback,
+  buildCompletionCertificate
+} from '../../lib/pilot/pilot-verification-engine.js';
+import {
+  listWorkflows,
+  createDurableWorkflow,
+  updateWorkflowState,
+  processDueWorkflowsForOwner,
+  processAllDueWorkflows
+} from '../../lib/pilot/pilot-workflow-scheduler.js';
+import {
+  registerOrHeartbeatDevice,
+  listDevices,
+  revokeDevice,
+  queueOfflineDeviceAction,
+  recordActionReceipt,
+  listActionReceipts
+} from '../../lib/pilot/pilot-device-runtime.js';
+
 import {
   extractCoreSearchTopic,
   classifyResearchTopic,
@@ -89,6 +133,9 @@ const STEP_PHASE_META = {
   arix_tool:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Tools Sandbox' },
   arix_dev:      { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Dev Studio' },
   coder_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Code Studio' },
+  delegate_research:{ phase: 'research', phaseLabel: 'Arix Research', toolLabel: 'Arix Research Engine' },
+  delegate_slides:  { phase: 'tools',    phaseLabel: 'Arix Slides',   toolLabel: 'Arix Slides Studio' },
+  delegate_coder:   { phase: 'tools',    phaseLabel: 'Arix Coder',    toolLabel: 'Arix Coder Engine' },
   oracle_research:{ phase: 'research', phaseLabel: 'Oracle 11.0',     toolLabel: 'Arix AI Oracle Research' },
   ppt_build:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Slides Studio' },
   study_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Study Suite' },
@@ -1050,7 +1097,7 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
   const parsed = extractJsonObject(llmRes.text) || {};
   const validTypes = new Set([
     'search_crawl', 'analyze', 'compute', 'arix_tool', 'arix_dev',
-    'oracle_research', 'coder_build', 'ppt_build', 'study_build', 'draft_section', 'file_export'
+    'delegate_research', 'delegate_slides', 'delegate_coder', 'oracle_research', 'coder_build', 'ppt_build', 'study_build', 'draft_section', 'file_export'
   ]);
 
   let steps = (Array.isArray(parsed.steps) ? parsed.steps : [])
@@ -1574,6 +1621,91 @@ Requirements:
     // ------------------------------------------------------------------------
     // 7. EXECUTIVE PRESENTATION DECK (PPTX READY)
     // ------------------------------------------------------------------------
+    else if (step.type === 'delegate_research') {
+      const precisePrompt = compileZeroDistortionPrompt('research', state.goal || '', '');
+      const res = await delegateToArixResearch(sourceReq, precisePrompt);
+      const check = verifyResearchOutput(res);
+      step.verificationStatus = check.verified ? 'verified' : 'unverified';
+      step.verificationChecks = check.checks;
+      if (res.ok && res.report) {
+        state.toolResults.push({
+          stepId: step.id,
+          type: 'delegate_research',
+          title: 'Arix Research (Verified)',
+          summary: res.report
+        });
+        if (Array.isArray(res.sources) && res.sources.length) {
+          state.sources = [...(state.sources || []), ...res.sources].slice(0, 40);
+        }
+        state.toolsUsed.push('Arix Research');
+        step.status = check.status;
+        step.note = check.reason;
+      } else {
+        const fb = selectGrfeFallback('delegate_research', res.error);
+        step.status = fb.status;
+        step.note = fb.note;
+      }
+    }
+    else if (step.type === 'delegate_slides') {
+      const upstream = (state.toolResults || []).map(r => r.summary).join('\n').slice(0, 4000);
+      const precisePrompt = compileZeroDistortionPrompt('slides', state.goal || '', upstream);
+      const slideCount = Number(step.params?.slideCount || 8);
+      const res = await delegateToArixSlides(sourceReq, precisePrompt, slideCount);
+      const check = verifySlidesOutput(res);
+      step.verificationStatus = check.verified ? 'verified' : 'unverified';
+      step.verificationChecks = check.checks;
+      if (res.ok && res.deck) {
+        state.deliverables.push({
+          kind: 'pptx',
+          title: res.deck.title || state.title || 'Arix Presentation',
+          filename: `${slugify(res.deck.title || state.title, 'presentation')}.pptx`,
+          mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          deck: res.deck,
+          status: 'ready',
+          verified: check.verified
+        });
+        state.toolsUsed.push('Arix Slides Studio');
+        step.status = check.status;
+        step.note = check.reason;
+      } else {
+        const fb = selectGrfeFallback('delegate_slides', res.error);
+        step.status = fb.status;
+        step.note = fb.note;
+      }
+    }
+    else if (step.type === 'delegate_coder') {
+      const upstream = (state.toolResults || []).map(r => r.summary).join('\n').slice(0, 3500);
+      const precisePrompt = compileZeroDistortionPrompt('coder', state.goal || '', upstream);
+      const res = await delegateToArixCoder(sourceReq, precisePrompt);
+      const check = verifyCoderOutput(res);
+      step.verificationStatus = check.verified ? 'verified' : 'unverified';
+      step.verificationChecks = check.checks;
+      if (res.ok) {
+        state.toolResults.push({
+          stepId: step.id,
+          type: 'delegate_coder',
+          title: 'Arix Coder Output',
+          summary: res.summary || `Generated ${res.files.length} files`
+        });
+        if (Array.isArray(res.files) && res.files.length) {
+          state.deliverables.push({
+            kind: 'code_files',
+            title: 'Generated Project Files',
+            filename: 'arix-project-files.json',
+            files: res.files,
+            status: 'ready',
+            verified: check.verified
+          });
+        }
+        state.toolsUsed.push('Arix Coder');
+        step.status = check.status;
+        step.note = check.reason;
+      } else {
+        const fb = selectGrfeFallback('delegate_coder', res.error);
+        step.status = fb.status;
+        step.note = fb.note;
+      }
+    }
     else if (step.type === 'oracle_research') {
       const topic = extractCoreSearchTopic(String(step.params?.topic || state.goal || ''));
       const cls = classifyResearchTopic(topic);
@@ -1947,6 +2079,11 @@ export default async function handler(req) {
   }
 
   if (req.method === 'GET') {
+    const reqUrl = new URL(req.url);
+    if (reqUrl.searchParams.get('action') === 'cron_tick') {
+      const cronSummary = await processAllDueWorkflows();
+      return jsonResponse({ ok: true, storageMode: getStorageMode(), tickedAt: new Date().toISOString(), ...cronSummary });
+    }
     return jsonResponse({
       ok: true,
       name: 'Arix Pilot',
@@ -1991,6 +2128,44 @@ export default async function handler(req) {
   const action = String(body?.action || 'plan').toLowerCase().trim();
 
   try {
+    const ownerId = safeOwnerId(access);
+    if (action === 'workflows_list') {
+      return jsonResponse({ ok: true, storageMode: getStorageMode(), workflows: await listWorkflows(ownerId) });
+    }
+    if (action === 'workflow_create') {
+      const wf = await createDurableWorkflow(ownerId, body?.workflow || body || {});
+      return jsonResponse({ ok: true, workflow: wf });
+    }
+    if (action === 'workflow_update') {
+      const updated = await updateWorkflowState(ownerId, String(body?.workflowId || ''), body?.patch || {});
+      return jsonResponse({ ok: Boolean(updated), workflow: updated });
+    }
+    if (action === 'cron_tick') {
+      const tick = await processDueWorkflowsForOwner(ownerId, Boolean(body?.deviceCapabilities?.online));
+      return jsonResponse({ ok: true, storageMode: getStorageMode(), ...tick });
+    }
+    if (action === 'device_heartbeat') {
+      const hb = await registerOrHeartbeatDevice(ownerId, body?.deviceCapabilities || body?.device || {});
+      const tick = await processDueWorkflowsForOwner(ownerId, true);
+      return jsonResponse({ ok: true, ...hb, ...tick });
+    }
+    if (action === 'devices_list') {
+      return jsonResponse({ ok: true, devices: await listDevices(ownerId), receipts: await listActionReceipts(ownerId, 20) });
+    }
+    if (action === 'device_revoke') {
+      const rev = await revokeDevice(ownerId, String(body?.deviceId || ''));
+      return jsonResponse({ ok: Boolean(rev), device: rev });
+    }
+    if (action === 'action_receipt') {
+      const rcpt = await recordActionReceipt(ownerId, body?.receipt || {});
+      return jsonResponse({ ok: true, receipt: rcpt });
+    }
+    if (action === 'missions_list') {
+      return jsonResponse({ ok: true, missions: await listMissionRecords(ownerId) });
+    }
+    if (action === 'mission_events') {
+      return jsonResponse({ ok: true, events: await listMissionEvents(ownerId, String(body?.missionId || ''), Number(body?.afterSeq || 0)) });
+    }
     if (action === 'catalog') {
       return jsonResponse({
         ok: true,
@@ -2005,24 +2180,91 @@ export default async function handler(req) {
         return jsonResponse({ ok: false, error: 'Please describe what you would like Arix Pilot to work on.' }, 400);
       }
       const res = await handlePlan({
-        goal: (goal || 'Analyze the attached files and prepare a clear deliverable.') + buildCompactDeviceDirective(body?.deviceCapabilities),
+        goal: (goal || 'Analyze the attached files and prepare a clear deliverable.') + buildCompactDeviceDirective(body?.deviceCapabilities, body?.deviceContext),
         history: body?.history || [],
         focusMode: String(body?.focusMode || 'auto'),
         depth: String(body?.depth || 'balanced'),
         attachments: body?.attachments || []
       });
-      return jsonResponse(res);
+      const parsedIntent = interpretMissionIntent(goal, String(body?.focusMode || 'auto'), String(body?.timezone || 'Asia/Kolkata'));
+      const ambiguities = detectMissionAmbiguities(goal, parsedIntent);
+      const hasBlockingAmbiguity = ambiguities.some((a) => a.severity === 'blocking_external');
+      let scheduledWorkflow = null;
+      if (parsedIntent.schedule && !hasBlockingAmbiguity) {
+        scheduledWorkflow = await createDurableWorkflow(ownerId, {
+          missionId: res?.state?.id || null,
+          objective: goal,
+          scheduledAt: parsedIntent.schedule.scheduledAt,
+          timezone: parsedIntent.schedule.timezone,
+          recurrence: parsedIntent.schedule.recurrence,
+          requiresPhysicalDevice: parsedIntent.requiresDevice
+        });
+      }
+      if (res?.state?.id) {
+        await saveMissionRecord(ownerId, {
+          id: res.state.id,
+          title: res.state.title || goal.slice(0, 80),
+          objective: goal,
+          status: 'working',
+          graph: buildDynamicMissionGraph(res.state.id, parsedIntent)
+        });
+        await appendMissionEvent(ownerId, res.state.id, 'mission.created', { hasSchedule: Boolean(scheduledWorkflow) });
+      }
+      return jsonResponse({ ...res, scheduledWorkflow, ambiguities, needsClarification: hasBlockingAmbiguity, storageMode: getStorageMode() });
     }
-    if (action === 'step') {
+    if (action === 'step' || action === 'step_wave') {
       if (!body?.state || typeof body.state !== 'object') {
         return jsonResponse({ ok: false, error: 'Missing mission state.' }, 400);
       }
-      const res = await handleStep({
-        state: body.state,
-        attachments: body?.attachments || [],
-        steerNote: body?.steerNote || ''
+      const waveStartMs = Date.now();
+      const MAX_WAVE_BUDGET_MS = 38_000; // Safe 22s buffer inside Vercel 60s Hobby limit
+      const maxStepsInWave = action === 'step_wave' ? Math.min(3, Math.max(1, Number(body?.maxSteps || 3))) : 1;
+      let currentState = body.state;
+      let lastRes = null;
+      let stepsExecuted = 0;
+      let checkpointed = false;
+
+      for (let i = 0; i < maxStepsInWave; i++) {
+        if (i > 0 && (Date.now() - waveStartMs) >= MAX_WAVE_BUDGET_MS) {
+          checkpointed = true;
+          break;
+        }
+        const pendingCount = Array.isArray(currentState?.plan)
+          ? currentState.plan.filter((s) => s.status === 'pending').length
+          : 0;
+        if (pendingCount === 0) break;
+
+        lastRes = await handleStep({
+          state: currentState,
+          attachments: body?.attachments || [],
+          steerNote: i === 0 ? (body?.steerNote || '') : '',
+          sourceReq: req
+        });
+        stepsExecuted += 1;
+        if (lastRes?.state) currentState = lastRes.state;
+        if (!lastRes?.ok || lastRes?.readyToSynthesize) break;
+      }
+
+      if (currentState?.id && (checkpointed || stepsExecuted > 0)) {
+        await saveMissionRecord(ownerId, {
+          id: currentState.id,
+          title: currentState.title || String(currentState.goal || 'Mission').slice(0, 80),
+          objective: currentState.goal || '',
+          status: lastRes?.readyToSynthesize ? 'ready_to_synthesize' : (checkpointed ? 'checkpointed' : 'working'),
+          stateCheckpoint: {
+            plan: currentState.plan,
+            completedSteps: (currentState.plan || []).filter((s) => s.status === 'completed').length,
+            totalSteps: (currentState.plan || []).length
+          }
+        }).catch(() => {});
+      }
+
+      return jsonResponse({
+        ...(lastRes || { ok: true, state: currentState }),
+        stepsExecuted,
+        checkpointed,
+        resumeRecommended: checkpointed
       });
-      return jsonResponse(res);
     }
     if (action === 'synthesize') {
       if (body?.state && body?.deviceCapabilities && !String(body.state.goal || '').includes('[ARIX_ANDROID_DEVICE_ONLINE]')) { body.state.goal = String(body.state.goal || '') + buildCompactDeviceDirective(body.deviceCapabilities); }

@@ -77,6 +77,14 @@
   },
   "rewrites": [
     {
+      "source": "/.nexus/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/lib/pilot/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
       "source": "/lib/arix-sites-engine/(.*)",
       "destination": "/api/_blocked"
     },
@@ -131,6 +139,12 @@
     {
       "source": "/pilot",
       "destination": "/pilot.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/pilot?action=cron_tick",
+      "schedule": "0 0 * * *"
     }
   ]
 }

@@ -1,10 +1,11 @@
 
-function buildCompactDeviceDirective(caps) {
+function buildCompactDeviceDirective(caps, deviceContext = '') {
   if (!caps || typeof caps !== 'object' || !caps.online) return '';
   const p = caps.perms || {};
   const granted = Object.keys(p).filter(k => p[k] === 1 || p[k] === true).join(',') || 'none';
-  const missing = Object.keys(p).filter(k => p[k] === 0 || p[k] === false).join(',') || 'none';
-  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a short natural confirmation.\nCRITICAL RULES:\n- If user says call someone AND tell/talk/explain/ask them anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): pass integer 0-100 (e.g. 80, NOT "10%").\n- schedule_job(time24h, jobType, contact, brief): pass 24h HH:mm (e.g. "19:00", "21:00") and jobType "TUTOR_AND_CALL" or "AUTONOMOUS_CALL".\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().`;
+  const missing = Object.keys(p).filter(k => k[k] === 0 || p[k] === false).join(',') || 'none';
+  const ctxBlock = deviceContext ? `\n\n[LIVE_DEVICE_DATA_FETCHED]\n${String(deviceContext).slice(0, 4200)}` : '';
+  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has a local file snippet, explain or summarize it directly right now (do NOT call slow external sandbox tools).\n- If user asks to research/create a document and send it to a contact, emit save_file(name, content) FIRST and THEN whatsapp_send(contact, message, filePath). Never send an empty message without saving the document first.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
 }
 
 import { verifyAndLimit } from './auth.js';
@@ -1413,7 +1414,7 @@ Output strictly JSON:
 
         // APPEND ZERO-TRAINING & ZERO-KNOWLEDGE PRIVACY DIRECTIVE
         systemPrompt = PrivacyEngine.injectAntiTrainingDirectives(systemPrompt);
-        systemPrompt += buildCompactDeviceDirective(body?.deviceCapabilities);
+        systemPrompt += buildCompactDeviceDirective(body?.deviceCapabilities, body?.deviceContext);
         telemetry.inputTokens = Math.ceil((systemPrompt.length + userQuery.length) / 4);
 
         // INJECT TIMESTAMP TO THE ACTUAL FINAL USER COMMAND

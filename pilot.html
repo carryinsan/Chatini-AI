@@ -1801,6 +1801,8 @@
               <button class="mini-btn" onclick="document.getElementById('pilot-file-input').click()" title="Attach images, PDFs, audio, video, spreadsheets, or code">
                 <i class="ph-bold ph-paperclip"></i> Attach
               </button>
+              <button type="button" class="mini-btn" onclick="window.openArixOpsPanel('scheduled')" title="Scheduled Tasks"><i class="ph-bold ph-clock"></i> Scheduled</button>
+              <button type="button" class="mini-btn" onclick="window.openArixOpsPanel('phone')" title="Connected Phone & Receipts"><i class="ph-bold ph-device-mobile"></i> Phone</button>
               <select id="pilot-focus" class="select-pill" title="Focus mode">
                 <option value="auto">Adaptive (Auto)</option>
                 <option value="oracle">Oracle 11.0 Research</option>
@@ -3617,6 +3619,64 @@
       renderSidebar();
     })();
   </script>
+
+<div id="arix-ops-drawer" style="display:none;position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,0.52);backdrop-filter:blur(4px);align-items:flex-end;justify-content:center;">
+  <div style="width:100%;max-width:540px;max-height:78vh;overflow-y:auto;background:#ffffff;color:#0f172a;border-radius:20px 20px 0 0;padding:18px 20px 26px;box-shadow:0 -12px 36px rgba(0,0,0,0.2);">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+      <strong id="arix-ops-title" style="font-size:16px;">Scheduled &amp; Phone</strong>
+      <button type="button" onclick="document.getElementById('arix-ops-drawer').style.display='none'" style="border:none;background:#f1f5f9;color:#334155;border-radius:10px;padding:6px 12px;font-weight:600;cursor:pointer;">Close</button>
+    </div>
+    <div id="arix-ops-body" style="font-size:13px;line-height:1.5;color:#334155;">Loading…</div>
+  </div>
+</div>
+<script>
+window.openArixOpsPanel = async function(tab) {
+  const drawer = document.getElementById('arix-ops-drawer');
+  const title = document.getElementById('arix-ops-title');
+  const body = document.getElementById('arix-ops-body');
+  if (!drawer || !body) return;
+  drawer.style.display = 'flex';
+  title.textContent = tab === 'phone' ? 'Connected Phone & Receipts' : 'Scheduled Tasks';
+  body.textContent = 'Loading…';
+  try {
+    const res = await fetch('/api/pilot', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: tab === 'phone' ? 'devices_list' : 'workflows_list' })
+    });
+    const data = await res.json();
+    if (tab === 'phone') {
+      const devs = data.devices || [];
+      const rcpts = data.receipts || [];
+      const devHtml = devs.length
+        ? devs.map(d => `<div style="padding:10px;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:8px;"><strong>${d.name}</strong> · <span style="color:${d.status==='online'?'#059669':'#d97706'};font-weight:700;">${d.status}</span></div>`).join('')
+        : '<div style="padding:10px;background:#f8fafc;border-radius:10px;margin-bottom:10px;">Open Arix inside the Android APK to connect your phone automatically.</div>';
+      const rcptHtml = rcpts.length
+        ? '<div style="margin-top:12px;font-weight:700;margin-bottom:6px;">Recent Verified Actions</div>' + rcpts.slice(0,8).map(r => `<div style="padding:8px 10px;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:6px;">${r.ok ? '✓' : '⚠'} <strong>${r.action}</strong> — ${r.message}</div>`).join('')
+        : '';
+      body.innerHTML = devHtml + rcptHtml;
+    } else {
+      const wfs = data.workflows || [];
+      body.innerHTML = wfs.length
+        ? wfs.map(w => `<div style="padding:12px;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:8px;"><div style="font-weight:700;">${w.objective}</div><div style="font-size:12px;color:#64748b;margin-top:4px;">Status: <strong>${w.status}</strong> · Time: ${new Date(w.nextRunAt).toLocaleString()}${w.requiresPhysicalDevice ? ' · 📱 Phone-on reminder 15m prior' : ' · ☁️ Runs in cloud'}</div><div style="margin-top:8px;display:flex;gap:8px;"><button onclick="window.updateArixWorkflow('${w.id}','paused')" style="border:none;background:#fef3c7;color:#92400e;border-radius:8px;padding:4px 10px;font-size:12px;font-weight:600;">Pause</button><button onclick="window.updateArixWorkflow('${w.id}','cancelled')" style="border:none;background:#fee2e2;color:#991b1b;border-radius:8px;padding:4px 10px;font-size:12px;font-weight:600;">Cancel</button></div></div>`).join('')
+        : '<div style="padding:12px;background:#f8fafc;border-radius:10px;">No scheduled tasks yet. Try saying: "Research AI trends, create a deck, and send it at 7 PM."</div>';
+    }
+  } catch (e) {
+    body.textContent = 'Could not load status right now.';
+  }
+};
+window.updateArixWorkflow = async function(id, status) {
+  await fetch('/api/pilot', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'workflow_update', workflowId: id, patch: { status } })
+  });
+  window.openArixOpsPanel('scheduled');
+};
+</script>
+
 <script src="/lib/arix-klyq-bridge.js"></script>
 </body>
 </html>
