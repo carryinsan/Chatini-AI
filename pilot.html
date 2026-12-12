@@ -1674,6 +1674,19 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     .all-source-snippet { font-size: 12.5px; color: var(--ink-muted); line-height: 1.45; }
+  
+    /* Mobile & Android APK WebView Safe-Area & Full-Screen Layout Fixes */
+    html, body { height: 100dvh; max-width: 100vw; overflow-x: hidden; -webkit-tap-highlight-color: transparent; }
+    .app-shell, .pilot-shell { height: 100dvh !important; min-height: 0; }
+    .composer-wrap { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+    @media (max-width: 720px) {
+      .composer-bar { flex-wrap: wrap; gap: 8px; }
+      .composer-controls { flex-wrap: wrap; gap: 6px; width: 100%; }
+      #pilot-send-btn { width: 100%; justify-content: center; min-height: 44px; font-size: 14px; }
+      .select-pill, .mini-btn { min-height: 36px; font-size: 12px; }
+      .composer-textarea { font-size: 15px; }
+    }
+
   </style>
 </head>
 <body>
@@ -1755,9 +1768,10 @@
               </button>
               <select id="pilot-focus" class="select-pill" title="Focus mode">
                 <option value="auto">Adaptive (Auto)</option>
+                <option value="oracle">Oracle 11.0 Research</option>
                 <option value="research">Deep Research</option>
                 <option value="coder">Codebase &amp; ZIP</option>
-                <option value="ppt">Presentation Deck</option>
+                <option value="ppt">Arix Slides Studio (.PPTX)</option>
                 <option value="study">Study Masterpack</option>
                 <option value="compute">Data &amp; Calculations</option>
               </select>
@@ -2282,15 +2296,38 @@
         <div class="pdf-meta">Prepared with Arix Pilot · ${new Date().toLocaleDateString()}</div>
         ${rendered}${sourcesHtml}
         <script>window.onload=function(){setTimeout(function(){window.print();},350);};<\/script>
-      <script src="/lib/arix-klyq-bridge.js"></script>
 </body></html>`);
       win.document.close();
     }
 
     async function exportPptxDeck(deck, filename) {
-      if (!deck || !Array.isArray(deck.slides) || !window.PptxGenJS) {
+      if (!deck || !Array.isArray(deck.slides)) {
         alert('Presentation export is not ready.');
         return;
+      }
+      if (!window.PptxGenJS) {
+        try {
+          const resp = await fetch('/api/pptx-export', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(deck)
+          });
+          if (!resp.ok) throw new Error('Server PPTX export failed');
+          const blob = await resp.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename || 'arix-slides.pptx';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          return;
+        } catch (err) {
+          alert('Could not export PPTX: ' + (err?.message || err));
+          return;
+        }
       }
       const pptx = new PptxGenJS();
       pptx.layout = 'LAYOUT_16x9';
@@ -3205,6 +3242,7 @@
       handleSubmit();
     };
 
+    window.handleSubmit = handleSubmit;
     window.stopCurrentRun = function () {
       stopRequested = true;
       document.getElementById('steer-status-text').textContent = 'Wrapping up and saving completed work…';

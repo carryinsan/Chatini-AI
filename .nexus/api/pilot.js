@@ -29,6 +29,13 @@ function buildCompactDeviceDirective(caps) {
 
 import { enforceAiEndpointAccess } from './auth.js';
 import {
+  extractCoreSearchTopic,
+  classifyResearchTopic,
+  buildDeterministicQueryBank
+} from '../../lib/oracle-engine.js';
+import { searchLiveImages } from './image-search.js';
+
+import {
   runArixSitesBatch,
   getCompactArixSitesCatalog
 } from '../../lib/arix-sites-bridge.js';
@@ -82,7 +89,8 @@ const STEP_PHASE_META = {
   arix_tool:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Tools Sandbox' },
   arix_dev:      { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Dev Studio' },
   coder_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Code Studio' },
-  ppt_build:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Slide Studio' },
+  oracle_research:{ phase: 'research', phaseLabel: 'Oracle 11.0',     toolLabel: 'Arix AI Oracle Research' },
+  ppt_build:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Slides Studio' },
   study_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Study Suite' },
   file_export:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix File Builder' },
   draft_section: { phase: 'writing',   phaseLabel: 'Writing Section', toolLabel: 'Arix Executive Writer' }
@@ -1042,7 +1050,7 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
   const parsed = extractJsonObject(llmRes.text) || {};
   const validTypes = new Set([
     'search_crawl', 'analyze', 'compute', 'arix_tool', 'arix_dev',
-    'coder_build', 'ppt_build', 'study_build', 'draft_section', 'file_export'
+    'oracle_research', 'coder_build', 'ppt_build', 'study_build', 'draft_section', 'file_export'
   ]);
 
   let steps = (Array.isArray(parsed.steps) ? parsed.steps : [])
@@ -1067,7 +1075,8 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
   // Non-rigid: ONLY add a step if the user explicitly picked a non-auto focusMode (never force tools on auto!)
   if (!steps.length && focusMode !== 'auto') {
     const forcedMap = {
-      research: { type: 'search_crawl', label: 'Running deep web research', params: { queries: [String(goal).slice(0, 140)] } },
+      oracle:   { type: 'oracle_research', label: 'Running Arix Oracle 11.0 research', params: { topic: String(goal).slice(0, 140) } },
+      research: { type: 'oracle_research', label: 'Running Arix Oracle 11.0 research', params: { topic: String(goal).slice(0, 140) } },
       coder:    { type: 'coder_build',  label: 'Building your project files', params: { projectName: slugify(goal, 'arix-app') } },
       ppt:      { type: 'ppt_build',    label: 'Designing your presentation deck', params: { deckTitle: String(goal).slice(0, 80), slideCount: 8 } },
       study:    { type: 'study_build',  label: 'Preparing your study masterpack', params: { topic: String(goal).slice(0, 120), level: 'intermediate' } },
@@ -1565,6 +1574,34 @@ Requirements:
     // ------------------------------------------------------------------------
     // 7. EXECUTIVE PRESENTATION DECK (PPTX READY)
     // ------------------------------------------------------------------------
+    else if (step.type === 'oracle_research') {
+      const topic = extractCoreSearchTopic(String(step.params?.topic || state.goal || ''));
+      const cls = classifyResearchTopic(topic);
+      const bank = buildDeterministicQueryBank(topic, cls, 18);
+      const queries = (Array.isArray(bank) ? bank.map(q => typeof q === 'string' ? q : q?.query).filter(Boolean) : [topic]).slice(0, 18);
+      const oracleAnalysis = await callGeminiText({
+        systemPrompt: `You are Arix AI Oracle 11.0 Deep Research Engine. Synthesize rigorous, evidence-first findings with structured sections, concrete metrics, comparisons, and citations. ${STRICT_ADHERENCE_RULES}`,
+        userPrompt: `ORIGINAL USER PROMPT:
+${state.goal}
+
+ORACLE TOPIC: ${topic}
+ORACLE QUERY BANK:
+${queries.map((q, i) => `${i + 1}. ${q}`).join('\n')}
+
+Provide a dense, verified Oracle 11.0 research dossier answering every angle.`,
+        temperature: 0.25,
+        maxOutputTokens: 4096
+      });
+      state.toolResults.push({
+        stepId: step.id,
+        type: 'oracle_research',
+        title: `Oracle 11.0 Research: ${topic.slice(0, 60)}`,
+        summary: oracleAnalysis
+      });
+      state.toolsUsed.push('Arix AI Oracle 11.0');
+      step.status = 'done';
+      step.note = `Oracle 11.0 completed ${queries.length}-angle research dossier`;
+    }
     else if (step.type === 'ppt_build') {
       addTool('Arix Slide Studio');
       const slideCount = Math.min(Math.max(Number(step.params?.slideCount || 8), 5), 14);
@@ -1988,7 +2025,7 @@ export default async function handler(req) {
       return jsonResponse(res);
     }
     if (action === 'synthesize') {
-      if (body?.state && body?.deviceCapabilities) { body.state.goal = String(body.state.goal || '') + buildCompactDeviceDirective(body.deviceCapabilities); }
+      if (body?.state && body?.deviceCapabilities && !String(body.state.goal || '').includes('[ARIX_ANDROID_DEVICE_ONLINE]')) { body.state.goal = String(body.state.goal || '') + buildCompactDeviceDirective(body.deviceCapabilities); }
       if (!body?.state || typeof body.state !== 'object') {
         return jsonResponse({ ok: false, error: 'Missing mission state.' }, 400);
       }
