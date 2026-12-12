@@ -2937,6 +2937,72 @@ export default async function handler(req) {
         });
       }
 
+      // FAST-PATH A2: Integrated ArixChat & Autonomous ArixCall by ArixID (ARX-...)
+      const arixIdMatch = String(goal || '').match(/\b(ARX-[A-F0-9]{32})\b/i);
+      const goalLowerAc = String(goal || '').toLowerCase();
+      const mentionsArixChat = /\b(arix\s*chat|arix\s*call|arixid|arix\s+id)\b/.test(goalLowerAc) || Boolean(arixIdMatch);
+      if (mentionsArixChat) {
+        const targetArixId = arixIdMatch ? arixIdMatch[1].toUpperCase() : '';
+        const wantsOpenOnly = /\b(open|launch|show)\s+(?:my\s+)?arix\s*chat\b/.test(goalLowerAc) && !/\b(call|ring|dial|video|tell|talk|ask)\b/.test(goalLowerAc);
+        if (wantsOpenOnly) {
+          return jsonResponse({
+            ok: true,
+            action: 'plan',
+            done: true,
+            scheduledOnly: true,
+            arixCallPayload: { openPanel: true, tab: 'rooms' },
+            title: 'ArixChat Opened',
+            markdown: 'Opening **ArixChat** inside Arix Klyq.',
+            state: { title: 'ArixChat', planSummary: 'Opened integrated ArixChat panel.', steps: [], toolsUsed: ['ArixChat'] }
+          });
+        }
+        const wantsSaveOnly = Boolean(targetArixId) && /\b(save|add|store|remember)\b/.test(goalLowerAc) && !/\b(call|ring|dial|video|voice|tell|talk|ask|say)\b/.test(goalLowerAc);
+        if (wantsSaveOnly) {
+          const saveNameMatch = String(goal || '').match(/\b(?:save|add|store|remember)\s+([a-zA-Z][a-zA-Z0-9._-]{1,28})\b/i);
+          const saveNm = saveNameMatch && saveNameMatch[1] && !/^(this|my|the|arixid|arix|id|contact)$/i.test(saveNameMatch[1]) ? saveNameMatch[1].trim() : 'ArixChat User';
+          return jsonResponse({
+            ok: true,
+            action: 'plan',
+            done: true,
+            scheduledOnly: true,
+            arixCallPayload: { targetArixId, targetName: saveNm, saveContact: true, saveOnly: true },
+            title: `Saved ArixID: ${saveNm}`,
+            markdown: `Saved **${saveNm}** (\`${targetArixId}\`) to your Arix Klyq ArixID directory. You can now say *"call ${saveNm} on arixchat"* anytime.`,
+            state: { title: 'Saved ArixID', planSummary: `Saved ${saveNm} ArixID.`, steps: [], toolsUsed: ['ArixChat'] }
+          });
+        }
+        const wantsCall = Boolean(targetArixId) || /\b(call|ring|dial|video\s+call|voice\s+call)\b/.test(goalLowerAc);
+        if (wantsCall) {
+          const isVideo = /\b(video\s+call|video)\b/.test(goalLowerAc);
+          const briefMatch = String(goal || '').match(/\b(?:and\s+)?(?:tell(?:\s+(?:him|her|them))?|say(?:\s+to\s+(?:him|her|them))?|ask(?:\s+(?:him|her|them))?|inform(?:\s+(?:him|her|them))?|remind(?:\s+(?:him|her|them))?|let\s+(?:him|her|them)\s+know|talk\s+to\s+(?:him|her|them)\s+(?:about|and\s+(?:say|tell|ask))|convey(?:\s+that)?)\s+(?:that\s+)?(.{2,300})$/i);
+          const brief = briefMatch && briefMatch[1] ? briefMatch[1].trim() : '';
+          const autonomous = (Boolean(brief) || /\b(talk\s+(?:to\s+(?:him|her|them)\s+)?(?:on\s+your\s+own|by\s+yourself|autonomously)|ai\s+call)\b/.test(goalLowerAc)) && !isVideo;
+          const nameMatch = String(goal || '').match(/\b(?:call|ring|dial)\s+([a-zA-Z][a-zA-Z0-9._-]{1,28})(?:\s+on\s+arix\s*chat)?/i);
+          const rawNm = nameMatch && nameMatch[1] && !/^arx-/i.test(nameMatch[1]) && !/^(him|her|them|on|via|by|using|arixchat|arixcall|video|voice)$/i.test(nameMatch[1]) ? nameMatch[1].trim() : '';
+          const arixCallPayload = {
+            targetArixId,
+            targetName: rawNm,
+            mediaType: isVideo ? 'video' : 'audio',
+            autonomous,
+            brief,
+            handoverToUser: /\b(i\s+will\s+speak|route\s+to\s+me|hand\s*over)\b/.test(goalLowerAc),
+            saveContact: Boolean(targetArixId && rawNm)
+          };
+          const modeLabel = autonomous ? 'Autonomous AI Voice Call' : (isVideo ? 'ArixCall Video' : 'ArixCall Voice');
+          const targetLabel = targetArixId ? `\`${targetArixId}\`` : (rawNm || 'ArixChat user');
+          return jsonResponse({
+            ok: true,
+            action: 'plan',
+            done: true,
+            scheduledOnly: true,
+            arixCallPayload,
+            title: `${modeLabel}: ${rawNm || targetArixId || 'ArixChat'}`,
+            markdown: `### ${modeLabel} Initiated\n\n- **Target:** ${targetLabel}${brief ? `\n- **AI Speech Brief:** *"${brief}"*` : ''}\n- **Status:** Connecting via ArixCall WebRTC signaling right inside Arix Klyq.`,
+            state: { title: modeLabel, planSummary: `Starting ${modeLabel} on ArixChat.`, steps: [], toolsUsed: ['ArixChat', 'ArixCall'] }
+          });
+        }
+      }
+
       // FAST-PATH A: AI-Compiled Flexible Custom Rules (Recurring OR One-Time, any natural phrasing!)
       const condRule = await compileCustomRuleWithAI(goal, runLLM);
       if (condRule) {

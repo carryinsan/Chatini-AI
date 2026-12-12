@@ -1777,6 +1777,9 @@
         <button class="btn-primary" onclick="startNewMission()">
           <i class="ph-bold ph-plus"></i> New Klyq Mission
         </button>
+        <button type="button" class="btn-secondary" onclick="window.ArixKlyqCallEngine && window.ArixKlyqCallEngine.openPanel('call')">
+          <i class="ph-bold ph-phone-call"></i> ArixChat &amp; Calls
+        </button>
         <a href="./app.html" class="btn-secondary">
           <i class="ph-bold ph-chat-circle-text"></i> Back to Arix Chat
         </a>
@@ -3567,6 +3570,9 @@
               } catch {}
             }
           }
+          if (planRes.arixCallPayload && window.ArixKlyqCallEngine && typeof window.ArixKlyqCallEngine.handlePlanPayload === 'function') {
+            try { window.ArixKlyqCallEngine.handlePlanPayload(planRes.arixCallPayload); } catch {}
+          }
           if (planRes.cancelTimerPayload && typeof window.ArixCancelLocalTimers === 'function') {
             try { window.ArixCancelLocalTimers(planRes.cancelTimerPayload); } catch {}
           }
@@ -4307,5 +4313,6 @@ window.clearArixReminders = async function() {
 </script>
 
 <script src="/lib/arix-klyq-bridge.js"></script>
+<script src="/lib/arix-klyq-arixchat.js"></script>
 </body>
 </html>
