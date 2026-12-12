@@ -3017,6 +3017,47 @@
       openModal(`All Verified Sources (${sources.length})`, `${summaryHtml}<div class="all-sources-list">${listHtml}</div>`);
     };
 
+    window.ArixKlyqAppendCallTranscript = function(record) {
+      if (!record || !Array.isArray(record.transcript) || !record.transcript.length) return;
+      try {
+        let mission = getActiveMission();
+        if (!mission && typeof createNewMission === 'function') {
+          mission = createNewMission('Call Transcript: ' + (record.peerName || 'Call'));
+        }
+        if (!mission) return;
+        const modeMap = { inform: 'Inform & Clarify', gather: 'Gather Info / Screening', two_way: 'Two-Way Conversation' };
+        const modeLabel = modeMap[record.intentMode] || 'Voice Conversation';
+        const dur = record.durationSec ? `${record.durationSec}s` : 'Completed';
+        const mdLines = [
+          `### Call Transcript — ${record.peerName || 'Contact'} (${dur})`,
+          `- **Mode:** ${modeLabel}`,
+          record.summary ? `- **Summary:** ${record.summary}` : '',
+          '',
+          '**Exact Transcript:**',
+          ...record.transcript.map((ln) => `- ${ln}`)
+        ].filter((x) => x !== '');
+        mission.messages = Array.isArray(mission.messages) ? mission.messages : [];
+        mission.messages.push({
+          id: 'call_tx_' + Date.now(),
+          role: 'assistant',
+          content: mdLines.join('\n'),
+          timestamp: Date.now(),
+          pilotPayload: {
+            isLive: false,
+            markdown: mdLines.join('\n'),
+            title: `Call Transcript: ${record.peerName || 'Contact'}`
+          }
+        });
+        mission.updatedAt = Date.now();
+        if (typeof saveMissions === 'function') saveMissions();
+        renderActiveMission();
+        const streamEl = document.getElementById('stream-wrap') || document.getElementById('stream-inner');
+        if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+      } catch (err) {
+        console.warn('[Klyq] Could not append call transcript:', err);
+      }
+    };
+
     function renderActiveMission() {
       const mission = getActiveMission();
       const titleEl = document.getElementById('active-title');
