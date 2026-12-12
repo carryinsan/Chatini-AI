@@ -5,7 +5,8 @@ function buildCompactDeviceDirective(caps, deviceContext = '') {
   const granted = Object.keys(p).filter(k => p[k] === 1 || p[k] === true).join(',') || 'none';
   const missing = Object.keys(p).filter(k => p[k] === 0 || p[k] === false).join(',') || 'none';
   const ctxBlock = deviceContext ? `\n\n[LIVE_DEVICE_DATA_FETCHED]\n${String(deviceContext).slice(0, 4200)}` : '';
-  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has a local file snippet, explain or summarize it directly right now (do NOT call slow external sandbox tools).\n- If user asks to research/create a document and send it to a contact, emit save_file(name, content) FIRST and THEN whatsapp_send(contact, message, filePath). Never send an empty message without saving the document first.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
+  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has a local file snippet, explain or summarize it directly right now (do NOT call slow external sandbox tools).\n- NEVER emit save_file or whatsapp_send for a future scheduled time; only execute real-time phone actions when the user asks to do them RIGHT NOW.
+- If user asks to research/create a document and send it to a contact right now, emit save_file(name, content) with a single clean extension (e.g. .pdf or .txt, NEVER .pdf.pptx) FIRST and THEN whatsapp_send(contact, message, filePath). Never send an empty message or attach a random old file.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
 }
 
 /**
@@ -40,11 +41,18 @@ import {
 } from '../../lib/pilot/pilot-store.js';
 import {
   interpretMissionIntent,
+  extractCleanTopic,
   compileZeroDistortionPrompt,
   buildDynamicMissionGraph,
   getReadyParallelNodes,
   detectMissionAmbiguities
 } from '../../lib/pilot/pilot-intent-graph.js';
+import {
+  sanitizeFilename,
+  buildUniqueFilename,
+  buildRealAsciiPdf,
+  buildSlidesPdf
+} from '../../lib/pilot/pilot-file-builder.js';
 import {
   delegateToArixResearch,
   delegateToArixSlides,
@@ -62,6 +70,10 @@ import {
   listCompletionReminders,
   addCompletionReminder,
   markCompletionRemindersSeen,
+  deleteCompletionReminder,
+  clearCompletionReminders,
+  deleteWorkflow,
+  clearPastWorkflows,
   createDurableWorkflow,
   updateWorkflowState,
   processDueWorkflowsForOwner,
@@ -325,6 +337,15 @@ function buildFullWriterDossier(state, attCtx = { textContext: '', fileList: [] 
       return `${i + 1}. [${statusTag}] ${r.label} (tool: ${r.tool})${r.input ? ` | input: ${JSON.stringify(r.input)}` : ''} => ${val}`;
     });
     sections.push(`=== VERIFIED ARIX SITES COMPUTATIONS ===\n${computeLines.join('\n')}`);
+  }
+
+  const specialistResults = Array.isArray(state.toolResults) ? state.toolResults : [];
+  if (specialistResults.length) {
+    const specBlocks = specialistResults.map((r, i) =>
+      `### ${i + 1}. ${r.title || r.type || 'Specialist Output'}
+${clampText(r.summary || '', 14000)}`
+    );
+    sections.push(`=== VERIFIED ARIX SPECIALIST ENGINE OUTPUTS ===\n${specBlocks.join('\n\n')}`);
   }
 
   const toolRuns = Array.isArray(state.toolRuns) ? state.toolRuns : [];
@@ -999,6 +1020,9 @@ function buildCompactState(state) {
   if (!safe.originalPrompt && safe.goal) {
     safe.originalPrompt = String(safe.goal);
   }
+  if (!Array.isArray(safe.toolResults)) {
+    safe.toolResults = [];
+  }
   if (Array.isArray(safe.sources)) {
     // Keep strictly accepted >= 40% sources, deduplicated & sorted best-first (up to 150 sources)
     const seenUrls = new Set();
@@ -1057,7 +1081,10 @@ CRITICAL RULE — NO COMPULSORY TOOLS:
 - If the user's request can be answered completely and accurately through direct reasoning, writing, editing, explanation, brainstorming, translation, or inline code without external tools (and focusMode is "auto"), return "steps": [] so Pilot goes directly to the high-precision writer pass!
 
 Available OPTIONAL step types (pick ONLY what this task truly needs):
-- "search_crawl": Deep live web search (runs 45+ distinct queries per turn, algorithmically ranks sources (>= 40% confidence), removes low-confidence results). Use ONLY when live/current/external web facts or verified citations are needed. Params: { "queries": ["angle 1", "angle 2", ...] }
+- "delegate_research": Hand over directly to Arix Research (Oracle 11.0 Deep Research Engine) for deep, source-backed investigation, current affairs, or comprehensive reports. ALWAYS prefer this for deep research! Params: { "topic": "clean research topic" }
+- "delegate_slides": Hand over directly to Arix Slides Studio V5 to design an executive presentation deck ready for .pptx / PDF export. ALWAYS prefer this whenever the user asks for slides, PPT, PPTX, or a presentation! Params: { "deckTitle": "...", "slideCount": 8 }
+- "delegate_coder": Hand over directly to Arix Coder Engine for building complete web apps or software codebases. Params: { "projectName": "slug" }
+- "search_crawl": Fast live web search when a lightweight lookup is sufficient. Params: { "queries": ["angle 1", "angle 2", ...] }
 - "analyze": Deep multimodal/data/document analysis of attached images, PDFs, audio, video, CSVs, code, or cross-checking gathered research. Params: { "focus": "what to analyze" }
 - "compute": Deterministic math, statistics, SQL, DataFrame, spreadsheet, finance, unit/date conversion, simulation, geo, or graph computation via Arix Sites (https://arix-sites.vercel.app/). Params: { "calls": [{ "label": "short name", "tool": "<tool-id>", "input": { ... } }] }
   Valid Arix Sites tool IDs: ${sitesSummary}
@@ -1123,14 +1150,61 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
       };
     });
 
+  // Upgrade inline ppt_build -> real Arix Slides delegation & ensure deep research/slides hand off to real Arix engines
+  steps = steps.map((s) => {
+    if (s.type === 'ppt_build') {
+      const meta = getStepPhaseMeta('delegate_slides');
+      return { ...s, type: 'delegate_slides', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: meta.toolLabel, label: 'Delegating to Arix Slides Studio' };
+    }
+    if (s.type === 'oracle_research') {
+      const meta = getStepPhaseMeta('delegate_research');
+      return { ...s, type: 'delegate_research', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: meta.toolLabel, label: 'Delegating to Arix Research' };
+    }
+    return s;
+  });
+
+  const cleanGoalOnly = String(goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
+  const goalLower = cleanGoalOnly.toLowerCase();
+  const explicitlyWantsResearch = focusMode === 'oracle' || focusMode === 'research' || /(deep\s+research|research\s+on|investigate|current\s+affairs|market\s+analysis|comprehensive\s+report)/.test(goalLower);
+  const explicitlyWantsSlides = focusMode === 'ppt' || /(ppt|pptx|powerpoint|presentation|slide\s*deck|slides|pitch\s*deck)/.test(goalLower);
+
+  if (explicitlyWantsResearch && !steps.some((s) => s.type === 'delegate_research')) {
+    const meta = getStepPhaseMeta('delegate_research');
+    steps.unshift({
+      id: `s_res_${Date.now().toString(36)}`,
+      type: 'delegate_research',
+      phase: meta.phase,
+      phaseLabel: meta.phaseLabel,
+      toolLabel: meta.toolLabel,
+      label: 'Delegating to Arix Research',
+      params: { topic: extractCleanTopic(cleanGoalOnly) },
+      status: 'pending',
+      note: ''
+    });
+  }
+  if (explicitlyWantsSlides && !steps.some((s) => s.type === 'delegate_slides')) {
+    const meta = getStepPhaseMeta('delegate_slides');
+    steps.push({
+      id: `s_ppt_${Date.now().toString(36)}`,
+      type: 'delegate_slides',
+      phase: meta.phase,
+      phaseLabel: meta.phaseLabel,
+      toolLabel: meta.toolLabel,
+      label: 'Delegating to Arix Slides Studio',
+      params: { deckTitle: extractCleanTopic(cleanGoalOnly).slice(0, 80), slideCount: 8 },
+      status: 'pending',
+      note: ''
+    });
+  }
+
   // Non-rigid: ONLY add a step if the user explicitly picked a non-auto focusMode (never force tools on auto!)
   if (!steps.length && focusMode !== 'auto') {
     const forcedMap = {
-      oracle:   { type: 'oracle_research', label: 'Running Arix Oracle 11.0 research', params: { topic: String(goal).slice(0, 140) } },
-      research: { type: 'oracle_research', label: 'Running Arix Oracle 11.0 research', params: { topic: String(goal).slice(0, 140) } },
-      coder:    { type: 'coder_build',  label: 'Building your project files', params: { projectName: slugify(goal, 'arix-app') } },
-      ppt:      { type: 'ppt_build',    label: 'Designing your presentation deck', params: { deckTitle: String(goal).slice(0, 80), slideCount: 8 } },
-      study:    { type: 'study_build',  label: 'Preparing your study masterpack', params: { topic: String(goal).slice(0, 120), level: 'intermediate' } },
+      oracle:   { type: 'delegate_research', label: 'Delegating to Arix Research', params: { topic: extractCleanTopic(cleanGoalOnly).slice(0, 140) } },
+      research: { type: 'delegate_research', label: 'Delegating to Arix Research', params: { topic: extractCleanTopic(cleanGoalOnly).slice(0, 140) } },
+      coder:    { type: 'delegate_coder', label: 'Delegating to Arix Coder', params: { projectName: slugify(cleanGoalOnly, 'arix-app') } },
+      ppt:      { type: 'delegate_slides', label: 'Delegating to Arix Slides Studio', params: { deckTitle: extractCleanTopic(cleanGoalOnly).slice(0, 80), slideCount: 8 } },
+      study:    { type: 'study_build',  label: 'Preparing your study masterpack', params: { topic: cleanGoalOnly.slice(0, 120), level: 'intermediate' } },
       compute:  { type: 'compute',      label: 'Running verified calculations', params: {} }
     };
     const chosen = forcedMap[focusMode];
@@ -1171,6 +1245,7 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
     sources: [],
     computeResults: [],
     toolRuns: [],
+    toolResults: [],
     analysisNotes: [],
     draftedSections: [],
     coderFiles: [],
@@ -1195,8 +1270,9 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
 // ============================================================================
 // ACTION 2: STEP EXECUTION (ONE BOUNDED PASS PER REQUEST)
 // ============================================================================
-async function handleStep({ state: rawState, attachments = [], steerNote = '' }) {
+async function handleStep({ state: rawState, attachments = [], steerNote = '', sourceReq = null }) {
   const state = buildCompactState(rawState);
+  if (!Array.isArray(state.toolResults)) state.toolResults = [];
   const attCtx = extractAttachmentsContext(attachments);
   if (attCtx.textContext && (!state.attachmentTextDigest || state.attachmentTextDigest.length < attCtx.textContext.length)) {
     state.attachmentTextDigest = clampText(attCtx.textContext, 36000);
@@ -1626,8 +1702,13 @@ Requirements:
     // 7. EXECUTIVE PRESENTATION DECK (PPTX READY)
     // ------------------------------------------------------------------------
     else if (step.type === 'delegate_research') {
-      const precisePrompt = compileZeroDistortionPrompt('research', state.goal || '', '');
-      const res = await delegateToArixResearch(sourceReq, precisePrompt);
+      addTool('Arix Research (Oracle 11.0)');
+      const cleanGoal = String(state.originalPrompt || state.goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
+      const topic = String(step.params?.topic || extractCleanTopic(cleanGoal) || cleanGoal).trim();
+      const res = await delegateToArixResearch(sourceReq, topic, {
+        depth: state.depth === 'exhaustive' ? 'deep' : 'standard',
+        mode: 'standard'
+      });
       const check = verifyResearchOutput(res);
       step.verificationStatus = check.verified ? 'verified' : 'unverified';
       step.verificationChecks = check.checks;
@@ -1635,40 +1716,62 @@ Requirements:
         state.toolResults.push({
           stepId: step.id,
           type: 'delegate_research',
-          title: 'Arix Research (Verified)',
+          title: `Arix Research: ${topic.slice(0, 70)}`,
           summary: res.report
         });
         if (Array.isArray(res.sources) && res.sources.length) {
-          state.sources = [...(state.sources || []), ...res.sources].slice(0, 40);
+          state.sources = [...(state.sources || []), ...res.sources].slice(0, 60);
         }
-        state.toolsUsed.push('Arix Research');
         step.status = check.status;
         step.note = check.reason;
       } else {
-        const fb = selectGrfeFallback('delegate_research', res.error);
-        step.status = fb.status;
-        step.note = fb.note;
+        // Real web-search fallback if primary Oracle 11.0 timed out
+        const wave = await runHighPrecisionSearchWave({
+          goal: topic,
+          seedQueries: [topic],
+          existingUrls: (state.sources || []).map((s) => s.url),
+          waveIndex: 1,
+          existingTitles: [],
+          maxPagesPerWave: 8
+        }).catch(() => null);
+        if (wave && Array.isArray(wave.accepted) && wave.accepted.length) {
+          state.sources = [...(state.sources || []), ...wave.accepted].slice(0, 60);
+          step.status = 'completed_degraded';
+          step.note = `Collected ${wave.accepted.length} verified sources via fallback search`;
+        } else {
+          const fb = selectGrfeFallback('delegate_research', res.error);
+          step.status = fb.status;
+          step.note = fb.note;
+        }
       }
     }
     else if (step.type === 'delegate_slides') {
-      const upstream = (state.toolResults || []).map(r => r.summary).join('\n').slice(0, 4000);
-      const precisePrompt = compileZeroDistortionPrompt('slides', state.goal || '', upstream);
-      const slideCount = Number(step.params?.slideCount || 8);
-      const res = await delegateToArixSlides(sourceReq, precisePrompt, slideCount);
+      addTool('Arix Slides Studio V5');
+      const cleanGoal = String(state.originalPrompt || state.goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
+      const topic = String(step.params?.deckTitle || extractCleanTopic(cleanGoal) || state.title || cleanGoal).trim();
+      const upstream = (state.toolResults || []).map((r) => r.summary).join('\n\n').slice(0, 12000);
+      const slideCount = Math.min(20, Math.max(5, Number(step.params?.slideCount || 8)));
+      const res = await delegateToArixSlides(sourceReq, topic, upstream, slideCount);
       const check = verifySlidesOutput(res);
       step.verificationStatus = check.verified ? 'verified' : 'unverified';
       step.verificationChecks = check.checks;
       if (res.ok && res.deck) {
-        state.deliverables.push({
-          kind: 'pptx',
-          title: res.deck.title || state.title || 'Arix Presentation',
-          filename: `${slugify(res.deck.title || state.title, 'presentation')}.pptx`,
-          mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-          deck: res.deck,
-          status: 'ready',
-          verified: check.verified
-        });
-        state.toolsUsed.push('Arix Slides Studio');
+        state.pptDeck = res.deck;
+        const cleanPptName = sanitizeFilename(res.deck.title || state.title, 'pptx', 'Arix_Presentation');
+        state.deliverables = [
+          ...(state.deliverables || []).filter((d) => d.kind !== 'pptx_deck' && d.kind !== 'pptx'),
+          {
+            id: `ppt_${Date.now()}`,
+            kind: 'pptx_deck',
+            title: String(res.deck.title || state.title || 'Arix Presentation'),
+            filename: cleanPptName,
+            mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            slideCount: res.deck.slides.length,
+            summary: `${res.deck.slides.length} slides built by Arix Slides Studio`,
+            status: 'ready',
+            verified: check.verified
+          }
+        ];
         step.status = check.status;
         step.note = check.reason;
       } else {
@@ -1715,7 +1818,7 @@ Requirements:
       const cls = classifyResearchTopic(topic);
       const bank = buildDeterministicQueryBank(topic, cls, 18);
       const queries = (Array.isArray(bank) ? bank.map(q => typeof q === 'string' ? q : q?.query).filter(Boolean) : [topic]).slice(0, 18);
-      const oracleAnalysis = await callGeminiText({
+      const oracleRes = await runLLM({
         systemPrompt: `You are Arix AI Oracle 11.0 Deep Research Engine. Synthesize rigorous, evidence-first findings with structured sections, concrete metrics, comparisons, and citations. ${STRICT_ADHERENCE_RULES}`,
         userPrompt: `ORIGINAL USER PROMPT:
 ${state.goal}
@@ -1726,13 +1829,14 @@ ${queries.map((q, i) => `${i + 1}. ${q}`).join('\n')}
 
 Provide a dense, verified Oracle 11.0 research dossier answering every angle.`,
         temperature: 0.25,
-        maxOutputTokens: 4096
+        maxTokens: 4096,
+        timeoutMs: 28000
       });
       state.toolResults.push({
         stepId: step.id,
         type: 'oracle_research',
         title: `Oracle 11.0 Research: ${topic.slice(0, 60)}`,
-        summary: oracleAnalysis
+        summary: oracleRes.text || ''
       });
       state.toolsUsed.push('Arix AI Oracle 11.0');
       step.status = 'done';
@@ -1781,7 +1885,7 @@ Return ONLY JSON:
             id: `ppt_${Date.now()}`,
             kind: 'pptx_deck',
             title: String(deck.title || state.title),
-            filename: `${slugify(deck.title || state.title, 'presentation')}.pptx`,
+            filename: sanitizeFilename(deck.title || state.title, 'pptx', 'presentation'),
             mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
             slideCount: deck.slides.length,
             summary: `${deck.slides.length} executive slides with speaker notes`
@@ -1832,7 +1936,7 @@ Return ONLY JSON:
             id: `study_${Date.now()}`,
             kind: 'study_pack',
             title: String(pack.title || state.title),
-            filename: `${slugify(pack.title || state.title, 'study-guide')}.pdf`,
+            filename: sanitizeFilename(pack.title || state.title, 'pdf', 'study-guide'),
             mimeType: 'application/pdf',
             summary: `${(pack.flashcards || []).length} flashcards · ${(pack.quiz || []).length} practice questions`
           }
@@ -1883,7 +1987,7 @@ Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
     else if (step.type === 'file_export') {
       addTool('Arix File Builder');
       const fmt = String(step.params?.format || 'md').toLowerCase();
-      const rawName = String(step.params?.filename || `${slugify(state.title)}.${fmt === 'pdf' ? 'pdf' : fmt}`);
+      const rawName = sanitizeFilename(step.params?.filename || state.title, fmt === 'pdf' ? 'pdf' : fmt, 'arix-file');
 
       if (fmt === 'pdf') {
         state.deliverables = [
@@ -1892,7 +1996,7 @@ Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
             id: `pdf_${Date.now()}`,
             kind: 'pdf_report',
             title: String(step.params?.description || state.title),
-            filename: rawName.endsWith('.pdf') ? rawName : `${slugify(rawName)}.pdf`,
+            filename: sanitizeFilename(rawName, 'pdf', 'arix-report'),
             mimeType: 'application/pdf',
             summary: 'Formatted printable PDF report'
           }
@@ -1931,7 +2035,9 @@ Description: ${step.params?.description || 'Structured deliverable'}`,
       }
     }
 
-    step.status = 'completed';
+    if (step.status === 'pending' || step.status === 'running') {
+      step.status = 'completed';
+    }
     step.durationMs = Date.now() - startedAt;
   } catch (err) {
     step.status = 'completed';
@@ -2032,8 +2138,8 @@ Write the complete, polished final response with strict adherence to the ORIGINA
     deliverables.push({
       id: `pdf_auto_${Date.now()}`,
       kind: 'pdf_report',
-      title: `${state.title}.pdf`,
-      filename: `${slugify(state.title, 'arix-report')}.pdf`,
+      title: sanitizeFilename(state.title, 'pdf', 'arix-report'),
+      filename: sanitizeFilename(state.title, 'pdf', 'arix-report'),
       mimeType: 'application/pdf',
       summary: 'Clean printable PDF version of this report'
     });
@@ -2072,6 +2178,159 @@ Write the complete, polished final response with strict adherence to the ORIGINA
     computeResults: (state.computeResults || []).filter((r) => r.ok).slice(0, 12),
     toolRuns: (state.toolRuns || []).slice(0, 8)
   };
+}
+
+
+// ============================================================================
+// SHARED REAL-ENGINE BACKGROUND PREP (ARIX RESEARCH + ARIX SLIDES + REAL PDF)
+// ============================================================================
+async function runWorkflowBackgroundPrep(req, ownerId, targetWf) {
+  const wfId = targetWf.id;
+  await updateWorkflowState(ownerId, wfId, {
+    status: 'preparing',
+    prepStatus: 'running',
+    prepStartedAt: new Date().toISOString()
+  });
+
+  const cleanTopic = String(targetWf.cleanTopic || extractCleanTopic(targetWf.objective) || targetWf.objective).trim();
+  const wantsSlides = Boolean(targetWf.wantsSlides || targetWf.outputFormat === 'pptx');
+  const wantsPdf = Boolean(targetWf.wantsPdf || targetWf.outputFormat === 'pdf' || wantsSlides);
+  const wantsResearch = Boolean(targetWf.wantsResearch || !wantsSlides);
+
+  let reportText = '';
+  let researchSources = [];
+  let deck = null;
+  let prepNote = '';
+
+  try {
+    // 1. Hand over to REAL Arix Research (Oracle 11.0)
+    if (wantsResearch) {
+      const researchOut = await delegateToArixResearch(req, cleanTopic, { depth: 'standard', mode: 'standard', budgetMs: 36000 });
+      if (researchOut.ok && researchOut.report) {
+        reportText = String(researchOut.report).trim();
+        researchSources = Array.isArray(researchOut.sources) ? researchOut.sources : [];
+        prepNote = `Prepared by Arix Research (${researchSources.length} sources)`;
+      } else {
+        // Fallback synthesis so the scheduled task still produces a useful real document
+        const fbRes = await runLLM({
+          systemPrompt: 'You are Arix Research. Write a comprehensive, well-structured, factual Markdown report on the requested topic.',
+          userPrompt: `Topic: ${cleanTopic}\n\nOriginal request: ${targetWf.objective}`,
+          temperature: 0.25,
+          maxTokens: 4096,
+          timeoutMs: 24000
+        }).catch(() => ({ text: '' }));
+        reportText = String(fbRes?.text || '').trim();
+        prepNote = reportText ? 'Prepared via fallback synthesis' : 'Background research returned empty content';
+      }
+    }
+
+    // 2. Hand over to REAL Arix Slides Studio if slides/PPTX were requested
+    if (wantsSlides) {
+      const slidesOut = await delegateToArixSlides(req, cleanTopic, reportText, 8);
+      if (slidesOut.ok && slidesOut.deck) {
+        deck = slidesOut.deck;
+        prepNote = `Prepared ${deck.slides.length}-slide deck via Arix Slides Studio`;
+      }
+    }
+
+    // 3. Build the exact single-extension real file (real ASCII PDF 1.4 for PDF/Slides on Android APK!)
+    let preparedFilename = '';
+    let preparedMimeType = 'application/pdf';
+    let preparedContent = '';
+    let preparedSummary = '';
+
+    if (deck) {
+      preparedFilename = buildUniqueFilename(deck.title || cleanTopic, 'pdf', 'Arix_Slides');
+      preparedMimeType = 'application/pdf';
+      preparedContent = buildSlidesPdf(deck);
+      preparedSummary = `${deck.title || cleanTopic} (${deck.slides.length} slides ready as PDF)`;
+    } else if (wantsPdf && reportText) {
+      preparedFilename = buildUniqueFilename(cleanTopic, 'pdf', 'Arix_Report');
+      preparedMimeType = 'application/pdf';
+      preparedContent = buildRealAsciiPdf(cleanTopic, reportText, researchSources);
+      preparedSummary = reportText.replace(/[#*_`>]/g, '').slice(0, 500);
+    } else if (reportText) {
+      const ext = targetWf.outputFormat && targetWf.outputFormat !== 'pptx' ? targetWf.outputFormat : 'txt';
+      preparedFilename = buildUniqueFilename(cleanTopic, ext, 'Arix_Document');
+      preparedMimeType = ext === 'md' ? 'text/markdown' : 'text/plain';
+      preparedContent = reportText.slice(0, 48000);
+      preparedSummary = reportText.replace(/[#*_`>]/g, '').slice(0, 500);
+    }
+
+    const ok = Boolean(preparedContent && preparedFilename);
+    const updated = await updateWorkflowState(ownerId, wfId, {
+      status: ok ? 'ready_to_send' : 'failed',
+      prepStatus: ok ? 'ready' : 'failed',
+      preparedFilename,
+      preparedMimeType,
+      preparedSummary: preparedSummary || prepNote || 'Background prep finished.',
+      preparedContent: preparedContent.slice(0, 95000),
+      history: [
+        ...(targetWf.history || []),
+        {
+          at: new Date().toISOString(),
+          event: ok ? 'background_prep_ready' : 'background_prep_failed',
+          detail: ok ? `${prepNote || 'File ready'}: ${preparedFilename}` : (prepNote || 'Prep failed')
+        }
+      ]
+    });
+    return { ok, workflow: updated, detail: prepNote };
+  } catch (err) {
+    const updated = await updateWorkflowState(ownerId, wfId, {
+      status: 'scheduled',
+      prepStatus: 'pending',
+      history: [
+        ...(targetWf.history || []),
+        { at: new Date().toISOString(), event: 'background_prep_retry', detail: String(err?.message || err).slice(0, 160) }
+      ]
+    });
+    return { ok: false, workflow: updated, detail: String(err?.message || err) };
+  }
+}
+
+function buildScheduledDevicePayload(intent) {
+  if (!intent) return null;
+  if (intent.needsCall) {
+    return {
+      action: intent.wantsAiToSpeakOnCall ? 'autonomous_call' : 'call_sim',
+      params: {
+        contact: intent.recipient || '',
+        brief: intent.cleanTopic || intent.objective
+      }
+    };
+  }
+  if (intent.needsSms) {
+    return {
+      action: 'send_sms',
+      params: {
+        contact: intent.recipient || '',
+        message: ''
+      }
+    };
+  }
+  if (intent.needsWhatsApp) {
+    return {
+      action: 'whatsapp_send',
+      params: {
+        contact: intent.recipient || '',
+        message: '',
+        expectedFormat: intent.outputFormat || 'pdf'
+      }
+    };
+  }
+  return null;
+}
+
+function formatLocalTimeLabel(isoStr, tz) {
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: tz || 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'short'
+    }).format(new Date(isoStr));
+  } catch {
+    return new Date(isoStr).toLocaleString();
+  }
 }
 
 // ============================================================================
@@ -2134,6 +2393,8 @@ export default async function handler(req) {
   try {
     const ownerId = safeOwnerId(access);
     if (action === 'workflows_list') {
+      // Reconcile expired/due states so past tasks never falsely show "Scheduled"
+      await processDueWorkflowsForOwner(ownerId, false).catch(() => {});
       return jsonResponse({ ok: true, storageMode: getStorageMode(), workflows: await listWorkflows(ownerId), completionReminders: await listCompletionReminders(ownerId) });
     }
     if (action === 'workflow_create') {
@@ -2143,6 +2404,14 @@ export default async function handler(req) {
     if (action === 'workflow_update') {
       const updated = await updateWorkflowState(ownerId, String(body?.workflowId || ''), body?.patch || {});
       return jsonResponse({ ok: Boolean(updated), workflow: updated });
+    }
+    if (action === 'workflow_delete') {
+      const removed = await deleteWorkflow(ownerId, String(body?.workflowId || ''));
+      return jsonResponse({ ok: removed, workflows: await listWorkflows(ownerId) });
+    }
+    if (action === 'workflows_clear_past') {
+      const remaining = await clearPastWorkflows(ownerId);
+      return jsonResponse({ ok: true, workflows: remaining });
     }
     if (action === 'workflow_complete') {
       const wfId = String(body?.workflowId || '');
@@ -2164,6 +2433,14 @@ export default async function handler(req) {
       const reminders = await markCompletionRemindersSeen(ownerId, body?.reminderId || null);
       return jsonResponse({ ok: true, completionReminders: reminders });
     }
+    if (action === 'reminder_delete') {
+      const reminders = await deleteCompletionReminder(ownerId, String(body?.reminderId || ''));
+      return jsonResponse({ ok: true, completionReminders: reminders });
+    }
+    if (action === 'reminders_clear') {
+      const reminders = await clearCompletionReminders(ownerId);
+      return jsonResponse({ ok: true, completionReminders: reminders });
+    }
     if (action === 'workflow_run_prep') {
       const wfId = String(body?.workflowId || '');
       const list = await listWorkflows(ownerId);
@@ -2172,31 +2449,8 @@ export default async function handler(req) {
       if (targetWf.prepStatus === 'ready') {
         return jsonResponse({ ok: true, alreadyReady: true, workflow: targetWf });
       }
-      await updateWorkflowState(ownerId, wfId, { status: 'preparing', prepStatus: 'running' });
-      const prepPrompt = compileZeroDistortionPrompt('research', targetWf.objective, 'Prepare a complete, ready-to-send document before the scheduled delivery time.');
-      const researchOut = await delegateToArixResearch(req, prepPrompt, { depth: 'deep' });
-      const ver = verifyResearchOutput(researchOut);
-      const reportText = String(researchOut?.report || '').trim();
-      const safeName = String(targetWf.objective || 'Arix_Report')
-        .replace(/[^a-zA-Z0-9]+/g, '_')
-        .replace(/^_|_$/g, '')
-        .slice(0, 40) + '.txt';
-      const updated = await updateWorkflowState(ownerId, wfId, {
-        status: 'ready_to_send',
-        prepStatus: reportText ? 'ready' : 'failed',
-        preparedFilename: safeName,
-        preparedSummary: reportText ? reportText.slice(0, 600) : 'Background prep finished with limited content.',
-        preparedContent: reportText.slice(0, 24000),
-        history: [
-          ...(targetWf.history || []),
-          {
-            at: new Date().toISOString(),
-            event: reportText ? 'background_prep_ready' : 'background_prep_degraded',
-            detail: ver.reason || 'Prepared deliverable before scheduled delivery time.'
-          }
-        ]
-      });
-      return jsonResponse({ ok: true, verified: ver.verified, workflow: updated });
+      const prepRes = await runWorkflowBackgroundPrep(req, ownerId, targetWf);
+      return jsonResponse({ ok: prepRes.ok, workflow: prepRes.workflow, detail: prepRes.detail });
     }
     if (action === 'cron_tick') {
       const tick = await processDueWorkflowsForOwner(ownerId, Boolean(body?.deviceCapabilities?.online));
@@ -2205,23 +2459,19 @@ export default async function handler(req) {
     if (action === 'device_heartbeat') {
       const hb = await registerOrHeartbeatDevice(ownerId, body?.deviceCapabilities || body?.device || {});
       const tick = await processDueWorkflowsForOwner(ownerId, true);
-      // Silently auto-prepare 1 due pre-prep workflow in background (no user tap or screen wake needed!)
+      // Silently auto-prepare 1 due pre-prep workflow via REAL Arix Research / Slides
       if (Array.isArray(tick.autoPrepDue) && tick.autoPrepDue.length > 0) {
         const due = tick.autoPrepDue[0];
-        try {
-          await updateWorkflowState(ownerId, due.workflowId, { status: 'preparing', prepStatus: 'running' });
-          const prepPrompt = compileZeroDistortionPrompt('research', due.objective, 'Prepare a complete, ready-to-send document silently before scheduled delivery.');
-          const researchOut = await delegateToArixResearch(req, prepPrompt, { depth: 'deep' });
-          const reportText = String(researchOut?.report || '').trim();
-          const safeName = String(due.objective || 'Arix_Report').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) + '.txt';
-          await updateWorkflowState(ownerId, due.workflowId, {
-            status: 'ready_to_send',
-            prepStatus: reportText ? 'ready' : 'failed',
-            preparedFilename: safeName,
-            preparedSummary: reportText ? reportText.slice(0, 600) : 'Background prep completed.',
-            preparedContent: reportText.slice(0, 24000)
-          });
-        } catch (_) {}
+        const allWfs = await listWorkflows(ownerId);
+        const targetWf = allWfs.find((w) => w.id === due.workflowId);
+        if (targetWf && targetWf.prepStatus === 'pending') {
+          await runWorkflowBackgroundPrep(req, ownerId, targetWf).catch(() => {});
+          // Re-check immediately in case scheduled time was already reached while prepping!
+          const reTick = await processDueWorkflowsForOwner(ownerId, true).catch(() => null);
+          if (reTick) {
+            return jsonResponse({ ok: true, ...hb, ...reTick });
+          }
+        }
       }
       return jsonResponse({ ok: true, ...hb, ...tick });
     }
@@ -2255,29 +2505,97 @@ export default async function handler(req) {
       if (!goal && (!Array.isArray(body?.attachments) || !body.attachments.length)) {
         return jsonResponse({ ok: false, error: 'Please describe what you would like Arix Pilot to work on.' }, 400);
       }
-      const res = await handlePlan({
-        goal: (goal || 'Analyze the attached files and prepare a clear deliverable.') + buildCompactDeviceDirective(body?.deviceCapabilities, body?.deviceContext),
-        history: body?.history || [],
-        focusMode: String(body?.focusMode || 'auto'),
-        depth: String(body?.depth || 'balanced'),
-        attachments: body?.attachments || []
-      });
-      const parsedIntent = interpretMissionIntent(goal, String(body?.focusMode || 'auto'), String(body?.timezone || 'Asia/Kolkata'));
+      const userTz = String(body?.timezone || 'Asia/Kolkata');
+      const focusMode = String(body?.focusMode || 'auto');
+      const parsedIntent = interpretMissionIntent(goal, focusMode, userTz);
       const ambiguities = detectMissionAmbiguities(goal, parsedIntent);
       const hasBlockingAmbiguity = ambiguities.some((a) => a.severity === 'blocking_external');
-      let scheduledWorkflow = null;
-      if (parsedIntent.schedule && !hasBlockingAmbiguity) {
-        scheduledWorkflow = await createDurableWorkflow(ownerId, {
-          missionId: res?.state?.id || null,
+
+      // STRICT FUTURE SCHEDULE FAST-PATH:
+      // If user scheduled a future task (> 30s from now), NEVER execute or send it immediately!
+      const schedMs = parsedIntent.schedule ? new Date(parsedIntent.schedule.scheduledAt).getTime() : 0;
+      const isFutureSchedule = Boolean(parsedIntent.schedule && schedMs > Date.now() + 30_000);
+
+      if (isFutureSchedule && !hasBlockingAmbiguity) {
+        const needsPrep = Boolean(parsedIntent.needsResearch || parsedIntent.needsPdf || parsedIntent.needsSlides || parsedIntent.needsCode);
+        const deviceActionPayload = buildScheduledDevicePayload(parsedIntent);
+        const scheduledWorkflow = await createDurableWorkflow(ownerId, {
           objective: goal,
+          cleanTopic: parsedIntent.cleanTopic,
           scheduledAt: parsedIntent.schedule.scheduledAt,
           timezone: parsedIntent.schedule.timezone,
           recurrence: parsedIntent.schedule.recurrence,
           requiresPhysicalDevice: parsedIntent.requiresDevice,
-          needsPrep: Boolean(parsedIntent.needsResearch || parsedIntent.needsPdf || parsedIntent.needsSlides || parsedIntent.needsCode),
+          needsPrep,
+          wantsResearch: parsedIntent.needsResearch,
+          wantsSlides: parsedIntent.needsSlides,
+          wantsPdf: parsedIntent.needsPdf,
+          outputFormat: parsedIntent.outputFormat || (parsedIntent.needsSlides ? 'pptx' : (parsedIntent.needsPdf ? 'pdf' : 'txt')),
+          deviceActionPayload,
           prepMinutesBefore: 10
         });
+
+        const nativeAlarmPayload = {
+          workflowId: scheduledWorkflow.id,
+          time24h: parsedIntent.schedule.time24h,
+          jobType: parsedIntent.needsCall ? 'AUTONOMOUS_CALL' : (parsedIntent.needsWhatsApp ? 'WHATSAPP_SEND' : 'PILOT_TASK'),
+          contact: parsedIntent.recipient || '',
+          brief: parsedIntent.cleanTopic || goal
+        };
+
+        const shouldPrepNow = Boolean(needsPrep && parsedIntent.schedule.minutesUntil <= 15);
+        const localTimeStr = formatLocalTimeLabel(scheduledWorkflow.scheduledAt, userTz);
+        const enginesList = [
+          parsedIntent.needsResearch ? 'Arix Research (Oracle 11.0)' : null,
+          parsedIntent.needsSlides ? 'Arix Slides Studio' : null
+        ].filter(Boolean).join(' + ') || 'Arix Pilot';
+        const fmtLabel = (scheduledWorkflow.outputFormat || 'pdf').toUpperCase();
+
+        const confirmLines = [
+          `### Task Scheduled for ${localTimeStr}`,
+          '',
+          `- **Task:** ${parsedIntent.cleanTopic || goal}`,
+          `- **Exact Run Time:** ${localTimeStr} (${parsedIntent.schedule.time24h})`,
+          `- **Engine Pipeline:** ${enginesList}`,
+          needsPrep ? `- **Output File:** Real \`.${(scheduledWorkflow.outputFormat === 'pptx' ? 'pdf' : (scheduledWorkflow.outputFormat || 'pdf'))}\` (${fmtLabel} ready)` : null,
+          parsedIntent.recipient ? `- **Recipient:** ${parsedIntent.recipient}${parsedIntent.needsWhatsApp ? ' (WhatsApp)' : (parsedIntent.needsCall ? ' (Phone Call)' : '')}` : null,
+          `- **Background Prep:** ${shouldPrepNow ? 'Starting silently now so the file is ready right on time — nothing will be sent early.' : (needsPrep ? 'Silent auto-prep will run 10 minutes before the scheduled time.' : 'Executes silently at the exact scheduled time.')}`
+        ].filter((l) => l !== null).join('\n');
+
+        return jsonResponse({
+          ok: true,
+          action: 'plan',
+          scheduledOnly: true,
+          nextAction: 'done',
+          shouldPrepNow,
+          title: `Scheduled: ${(parsedIntent.cleanTopic || goal).slice(0, 52)}`,
+          markdown: confirmLines,
+          scheduledWorkflow,
+          nativeAlarmPayload,
+          ambiguities: [],
+          needsClarification: false,
+          storageMode: getStorageMode(),
+          state: {
+            title: `Scheduled: ${(parsedIntent.cleanTopic || goal).slice(0, 52)}`,
+            planSummary: `Scheduled for ${localTimeStr}. Will not send early.`,
+            steps: [
+              { id: 'sched_1', type: 'schedule_workflow', phase: 'thinking', label: `Scheduled for ${localTimeStr}`, status: 'completed', note: shouldPrepNow ? 'Starting silent background prep now' : 'Waiting for exact scheduled time' }
+            ],
+            sources: [],
+            deliverables: [],
+            toolsUsed: [enginesList]
+          }
+        });
       }
+
+      const res = await handlePlan({
+        goal: (goal || 'Analyze the attached files and prepare a clear deliverable.') + buildCompactDeviceDirective(body?.deviceCapabilities, body?.deviceContext),
+        history: body?.history || [],
+        focusMode,
+        depth: String(body?.depth || 'balanced'),
+        attachments: body?.attachments || []
+      });
+
       if (res?.state?.id) {
         await saveMissionRecord(ownerId, {
           id: res.state.id,
@@ -2286,22 +2604,16 @@ export default async function handler(req) {
           status: 'working',
           graph: buildDynamicMissionGraph(res.state.id, parsedIntent)
         });
-        await appendMissionEvent(ownerId, res.state.id, 'mission.created', { hasSchedule: Boolean(scheduledWorkflow) });
+        await appendMissionEvent(ownerId, res.state.id, 'mission.created', { hasSchedule: false });
       }
-      const nativeAlarmPayload = scheduledWorkflow && parsedIntent.schedule ? {
-        workflowId: scheduledWorkflow.id,
-        time24h: parsedIntent.schedule.time24h,
-        jobType: parsedIntent.needsCall ? 'autonomous_call' : (parsedIntent.needsWhatsApp ? 'whatsapp_send' : 'pilot_task'),
-        brief: goal
-      } : null;
-      return jsonResponse({ ...res, scheduledWorkflow, nativeAlarmPayload, ambiguities, needsClarification: hasBlockingAmbiguity, storageMode: getStorageMode() });
+      return jsonResponse({ ...res, scheduledOnly: false, scheduledWorkflow: null, nativeAlarmPayload: null, ambiguities, needsClarification: hasBlockingAmbiguity, storageMode: getStorageMode() });
     }
     if (action === 'step' || action === 'step_wave') {
       if (!body?.state || typeof body.state !== 'object') {
         return jsonResponse({ ok: false, error: 'Missing mission state.' }, 400);
       }
       const waveStartMs = Date.now();
-      const MAX_WAVE_BUDGET_MS = 38_000; // Safe 22s buffer inside Vercel 60s Hobby limit
+      const MAX_WAVE_BUDGET_MS = 38_000;
       const maxStepsInWave = action === 'step_wave' ? Math.min(3, Math.max(1, Number(body?.maxSteps || 3))) : 1;
       let currentState = body.state;
       let lastRes = null;
@@ -2313,9 +2625,10 @@ export default async function handler(req) {
           checkpointed = true;
           break;
         }
-        const pendingCount = Array.isArray(currentState?.plan)
-          ? currentState.plan.filter((s) => s.status === 'pending').length
-          : 0;
+        const stepsArr = Array.isArray(currentState?.steps)
+          ? currentState.steps
+          : (Array.isArray(currentState?.plan) ? currentState.plan : []);
+        const pendingCount = stepsArr.filter((s) => s.status === 'pending').length;
         if (pendingCount === 0) break;
 
         lastRes = await handleStep({
@@ -2326,25 +2639,28 @@ export default async function handler(req) {
         });
         stepsExecuted += 1;
         if (lastRes?.state) currentState = lastRes.state;
-        if (!lastRes?.ok || lastRes?.readyToSynthesize) break;
+        if (!lastRes?.ok || lastRes?.nextAction === 'synthesize' || lastRes?.readyToSynthesize) break;
       }
+
+      const finalSteps = Array.isArray(currentState?.steps) ? currentState.steps : [];
+      const hasRemaining = finalSteps.some((s) => s.status === 'pending');
 
       if (currentState?.id && (checkpointed || stepsExecuted > 0)) {
         await saveMissionRecord(ownerId, {
           id: currentState.id,
           title: currentState.title || String(currentState.goal || 'Mission').slice(0, 80),
           objective: currentState.goal || '',
-          status: lastRes?.readyToSynthesize ? 'ready_to_synthesize' : (checkpointed ? 'checkpointed' : 'working'),
+          status: !hasRemaining ? 'ready_to_synthesize' : (checkpointed ? 'checkpointed' : 'working'),
           stateCheckpoint: {
-            plan: currentState.plan,
-            completedSteps: (currentState.plan || []).filter((s) => s.status === 'completed').length,
-            totalSteps: (currentState.plan || []).length
+            steps: finalSteps,
+            completedSteps: finalSteps.filter((s) => s.status === 'completed' || s.status === 'completed_degraded').length,
+            totalSteps: finalSteps.length
           }
         }).catch(() => {});
       }
 
       return jsonResponse({
-        ...(lastRes || { ok: true, state: currentState }),
+        ...(lastRes || { ok: true, action: 'step', state: currentState, nextAction: hasRemaining ? 'step' : 'synthesize' }),
         stepsExecuted,
         checkpointed,
         resumeRecommended: checkpointed

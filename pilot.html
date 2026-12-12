@@ -2337,11 +2337,20 @@
       win.document.close();
     }
 
+    function sanitizeDownloadFilename(rawName, ext = 'pptx') {
+      const cleanExt = String(ext || 'pptx').toLowerCase().replace(/^\.+/, '').replace(/[^a-z0-9]/g, '') || 'pptx';
+      let stem = String(rawName || '').split(/[\\/]/).pop() || '';
+      stem = stem.replace(/(?:\.(?:pdf|pptx|ppt|docx|doc|xlsx|xls|csv|tsv|json|html|htm|md|txt|zip|bin))+$/i, '').trim();
+      stem = stem.replace(/[^a-zA-Z0-9\s_-]+/g, ' ').replace(/\s+/g, '_').replace(/_+/g, '_').replace(/^[_-]+|[_-]+$/g, '').slice(0, 52);
+      return `${stem || 'Arix_File'}.${cleanExt}`;
+    }
+
     async function exportPptxDeck(deck, filename) {
       if (!deck || !Array.isArray(deck.slides)) {
         alert('Presentation export is not ready.');
         return;
       }
+      const cleanPptxName = sanitizeDownloadFilename(filename || deck.title || 'arix-presentation', 'pptx');
       if (!window.PptxGenJS) {
         try {
           const resp = await fetch('/api/pptx-export', {
@@ -2355,7 +2364,7 @@
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = filename || 'arix-slides.pptx';
+          a.download = cleanPptxName;
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -2414,7 +2423,7 @@
         if (s.speakerNotes) slide.addNotes(String(s.speakerNotes));
       });
 
-      await pptx.writeFile({ fileName: filename || 'arix-presentation.pptx' });
+      await pptx.writeFile({ fileName: cleanPptxName });
     }
 
     function openModal(title, htmlContent) {
@@ -3018,9 +3027,10 @@
         }
         return;
       }
-      if (d.kind === 'pptx_deck') {
-        if (mode === 'preview') openPptPreview(payload.pptDeck);
-        else await exportPptxDeck(payload.pptDeck, d.filename || 'presentation.pptx');
+      if (d.kind === 'pptx_deck' || d.kind === 'pptx') {
+        const deckObj = payload.pptDeck || d.deck;
+        if (mode === 'preview') openPptPreview(deckObj);
+        else await exportPptxDeck(deckObj, sanitizeDownloadFilename(d.filename || deckObj?.title || 'presentation', 'pptx'));
         return;
       }
       if (d.kind === 'study_pack') {
@@ -3429,14 +3439,55 @@
 
       try {
         // PASS 1: PLAN
+        let userTimezone = 'Asia/Kolkata';
+        try { userTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'; } catch {}
         const planRes = await callPilotApi({
           action: 'plan',
           goal: text || 'Analyze the attached files and prepare a complete deliverable.',
           history: historySnapshot,
           focusMode,
           depth,
+          timezone: userTimezone,
           attachments: attachmentsToSend
         });
+
+        // SCHEDULED-ONLY FAST PATH: Do NOT execute or send early!
+        if (planRes.scheduledOnly) {
+          if (planRes.title && mission.messages.length <= 2) {
+            mission.title = planRes.title;
+          }
+          if (planRes.nativeAlarmPayload && typeof window.ArixRegisterNativeAlarm === 'function') {
+            try { window.ArixRegisterNativeAlarm(planRes.nativeAlarmPayload); } catch {}
+          }
+          if (planRes.shouldPrepNow && planRes.scheduledWorkflow && planRes.scheduledWorkflow.id) {
+            fetch('/api/pilot', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'workflow_run_prep', workflowId: planRes.scheduledWorkflow.id })
+            }).catch(() => {});
+          }
+          liveMsg.content = planRes.markdown || 'Task scheduled successfully.';
+          liveMsg.updatedAt = new Date().toISOString();
+          liveMsg.pilotPayload = {
+            version: 2,
+            isLive: false,
+            hasError: false,
+            summary: planRes.state?.planSummary || 'Scheduled task queued.',
+            steps: planRes.state?.steps || [],
+            toolsUsed: planRes.state?.toolsUsed || [],
+            sources: [],
+            deliverables: []
+          };
+          mission.date = Date.now();
+          mission.updatedAt = new Date().toISOString();
+          writeLocalSessions(allSessions);
+          setRunningUI(false);
+          renderSidebar();
+          renderActiveMission();
+          await syncMissionToCloud(mission);
+          return;
+        }
 
         let state = planRes.state;
         if (state.title && mission.messages.length <= 2) {
@@ -3750,40 +3801,68 @@ window.openArixOpsPanel = async function(tab) {
         const wfs = data.workflows || [];
         const rems = data.completionReminders || [];
         const activeSet = new Set(['scheduled', 'preparing', 'ready_to_send', 'waiting_for_device', 'dispatched']);
+        const nowMs = Date.now();
+        const formatRel = (iso) => {
+          const diffMin = Math.round((new Date(iso).getTime() - nowMs) / 60000);
+          if (diffMin > 60) return `in ${Math.floor(diffMin / 60)}h ${diffMin % 60}m`;
+          if (diffMin > 0) return `in ${diffMin}m`;
+          if (diffMin >= -1) return 'Due now';
+          return `${Math.abs(diffMin)}m ago`;
+        };
         const statusLabel = (w) => {
+          const isPast = new Date(w.nextRunAt).getTime() < nowMs - 60000;
           if (w.status === 'completed') return '<span style="color:#059669;font-weight:700;">✓ Completed</span>';
           if (w.status === 'failed') return '<span style="color:#dc2626;font-weight:700;">⚠ Failed</span>';
+          if (w.status === 'expired') return '<span style="color:#64748b;font-weight:700;">⏱ Time Passed (Expired)</span>';
           if (w.status === 'paused') return '<span style="color:#d97706;font-weight:700;">⏸ Paused</span>';
           if (w.status === 'cancelled') return '<span style="color:#64748b;font-weight:700;">Cancelled</span>';
-          if (w.status === 'preparing') return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Preparing silently in background…</span>';
-          if (w.status === 'ready_to_send') return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Ready · Sending silently at scheduled time…</span>';
-          if (w.status === 'waiting_for_device') return '<span style="color:#d97706;font-weight:700;"><span class="arix-wf-spinner"></span>Syncing with background phone…</span>';
-          return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Scheduled · Runs silently with screen off</span>';
+          if (w.status === 'preparing') return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Preparing via Arix Research / Slides…</span>';
+          if (w.status === 'ready_to_send') return '<span style="color:#059669;font-weight:700;">✓ File Ready · Waiting for exact scheduled time</span>';
+          if (w.status === 'dispatched') return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Sending silently on phone now…</span>';
+          if (w.status === 'waiting_for_device') return '<span style="color:#d97706;font-weight:700;"><span class="arix-wf-spinner"></span>Due · Waiting for phone connection…</span>';
+          if (isPast) return '<span style="color:#d97706;font-weight:700;">⏱ Scheduled time passed · Syncing…</span>';
+          return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Scheduled · Runs silently at exact time</span>';
         };
+        const hasPastWfs = wfs.some(w => !activeSet.has(w.status));
+        const wfHeader = wfs.length ? `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <strong style="font-size:13px;">Scheduled Tasks (${wfs.length})</strong>
+          ${hasPastWfs ? `<button onclick="window.clearPastArixWorkflows()" style="border:none;background:#f1f5f9;color:#475569;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;">Clear Past</button>` : ''}
+        </div>` : '';
         const wfHtml = wfs.length
-          ? wfs.map(w => {
+          ? wfHeader + wfs.map(w => {
               const isActive = activeSet.has(w.status);
-              const prepNote = w.prepStatus === 'ready' ? ' · ✓ File ready' : (w.needsPrep ? ' · 🔬 Silent auto-prep 10m before' : '');
+              const prepNote = w.prepStatus === 'ready'
+                ? ` · ✓ ${w.preparedFilename || 'File ready'}`
+                : (w.needsPrep ? ' · 🔬 Silent auto-prep 10m before' : '');
+              const relStr = isActive ? ` (${formatRel(w.nextRunAt)})` : '';
               return `<div style="padding:12px;border:1px solid ${isActive ? '#bfdbfe' : '#e2e8f0'};background:${isActive ? '#f8fbff' : '#ffffff'};border-radius:12px;margin-bottom:8px;">
-                <div style="font-weight:700;font-size:13.5px;">${w.objective}</div>
+                <div style="font-weight:700;font-size:13.5px;">${escapeHtml(w.objective)}</div>
                 <div style="font-size:12px;color:#475569;margin-top:5px;">${statusLabel(w)}</div>
-                <div style="font-size:11.5px;color:#64748b;margin-top:3px;">Time: ${new Date(w.nextRunAt).toLocaleString()}${prepNote}</div>
-                ${isActive ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
-                  <button onclick="window.updateArixWorkflow('${w.id}','paused')" style="border:none;background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">Pause</button>
-                  <button onclick="window.updateArixWorkflow('${w.id}','cancelled')" style="border:none;background:#fee2e2;color:#991b1b;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">Cancel</button>
-                </div>` : ''}
+                <div style="font-size:11.5px;color:#64748b;margin-top:3px;">Time: ${new Date(w.nextRunAt).toLocaleString()}${relStr}${escapeHtml(prepNote)}</div>
+                <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+                  ${isActive ? `<button onclick="window.updateArixWorkflow('${w.id}','paused')" style="border:none;background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">Pause</button>
+                  <button onclick="window.updateArixWorkflow('${w.id}','cancelled')" style="border:none;background:#fee2e2;color:#991b1b;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">Cancel</button>` : ''}
+                  ${w.status === 'paused' ? `<button onclick="window.updateArixWorkflow('${w.id}','scheduled')" style="border:none;background:#dcfce7;color:#166534;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">Resume</button>` : ''}
+                  <button onclick="window.deleteArixWorkflow('${w.id}')" style="border:none;background:#f1f5f9;color:#475569;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">Delete</button>
+                </div>
               </div>`;
             }).join('')
-          : '<div style="padding:12px;background:#f8fafc;border-radius:10px;font-size:13px;">No scheduled tasks yet. Try: "Research stars and send the PDF to Allen at 7 PM."</div>';
+          : '<div style="padding:12px;background:#f8fafc;border-radius:10px;font-size:13px;color:#475569;">No scheduled tasks yet. Type any task with a time (e.g. "At 6:30 PM do deep research on AI trends and create a PDF").</div>';
 
         const unseenCount = rems.filter(r => !r.seen).length;
         const remHtml = rems.length
-          ? `<div style="margin-top:14px;display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          ? `<div style="margin-top:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
               <strong style="font-size:13px;">✓ Completed Task Reminders (${rems.length})</strong>
-              ${unseenCount > 0 ? `<button onclick="window.ackArixReminders()" style="border:none;background:#e0f2fe;color:#0369a1;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;">Mark All Read</button>` : ''}
-            </div>` + rems.slice(0, 12).map(r => `<div style="padding:10px;border:1px solid ${r.seen ? '#e2e8f0' : '#86efac'};background:${r.seen ? '#ffffff' : '#f0fdf4'};border-radius:10px;margin-bottom:6px;font-size:12.5px;">
-              <div style="font-weight:700;color:#065f46;">✓ ${r.objective}</div>
-              <div style="color:#475569;margin-top:2px;">${r.detail}${r.filename ? ` · 📄 ${r.filename}` : ''}</div>
+              <div style="display:flex;gap:6px;">
+                ${unseenCount > 0 ? `<button onclick="window.ackArixReminders()" style="border:none;background:#e0f2fe;color:#0369a1;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;">Mark All Read</button>` : ''}
+                <button onclick="window.clearArixReminders()" style="border:none;background:#fee2e2;color:#991b1b;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;">Clear All</button>
+              </div>
+            </div>` + rems.slice(0, 12).map(r => `<div style="padding:10px;border:1px solid ${r.seen ? '#e2e8f0' : '#86efac'};background:${r.seen ? '#ffffff' : '#f0fdf4'};border-radius:10px;margin-bottom:6px;font-size:12.5px;position:relative;">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <div style="font-weight:700;color:#065f46;">✓ ${escapeHtml(r.objective)}</div>
+                <button onclick="window.deleteArixReminder('${r.id}')" title="Remove" style="border:none;background:transparent;color:#94a3b8;font-size:15px;line-height:1;cursor:pointer;padding:0 4px;">×</button>
+              </div>
+              <div style="color:#475569;margin-top:2px;">${escapeHtml(r.detail)}${r.filename ? ` · 📄 ${escapeHtml(r.filename)}` : ''}</div>
               <div style="font-size:11px;color:#64748b;margin-top:2px;">Done: ${new Date(r.completedAt).toLocaleString()}</div>
             </div>`).join('')
           : '';
@@ -3917,6 +3996,42 @@ window.updateArixWorkflow = async function(id, status) {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'workflow_update', workflowId: id, patch: { status } })
+  });
+  window.openArixOpsPanel('scheduled');
+};
+window.deleteArixWorkflow = async function(id) {
+  await fetch('/api/pilot', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'workflow_delete', workflowId: id })
+  });
+  window.openArixOpsPanel('scheduled');
+};
+window.clearPastArixWorkflows = async function() {
+  await fetch('/api/pilot', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'workflows_clear_past' })
+  });
+  window.openArixOpsPanel('scheduled');
+};
+window.deleteArixReminder = async function(id) {
+  await fetch('/api/pilot', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'reminder_delete', reminderId: id })
+  });
+  window.openArixOpsPanel('scheduled');
+};
+window.clearArixReminders = async function() {
+  await fetch('/api/pilot', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'reminders_clear' })
   });
   window.openArixOpsPanel('scheduled');
 };
