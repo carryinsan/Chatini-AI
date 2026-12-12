@@ -3553,6 +3553,16 @@
           }
           if (planRes.smartRule && typeof window.ArixSyncSmartRules === 'function') {
             try { window.ArixSyncSmartRules([planRes.smartRule]); } catch {}
+            if (planRes.smartRule.verifyContactNow && planRes.smartRule.contact && typeof window.ArixVerifyRuleContact === 'function') {
+              try {
+                const vc = window.ArixVerifyRuleContact(planRes.smartRule.contact);
+                if (vc && vc.ok && vc.matched) {
+                  planRes.markdown = String(planRes.markdown || '') + `\n\n> **Verified Phone Contact:** ${vc.matched}\n> Reply **"Yes"** if this is the right contact, or tell me the exact name/number to update it.`;
+                } else if (vc && !vc.ok) {
+                  planRes.markdown = String(planRes.markdown || '') + `\n\n> **Contact Lookup:** Could not find "${planRes.smartRule.contact}" automatically — please check the exact spelling saved in your phone contacts.`;
+                }
+              } catch {}
+            }
           }
           if (planRes.localTimerPayload && typeof window.ArixArmLocalTimer === 'function') {
             try { window.ArixArmLocalTimer(planRes.localTimerPayload); } catch {}

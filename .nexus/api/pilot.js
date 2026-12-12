@@ -33,7 +33,7 @@ import {
   storeSetJson
 } from '../../lib/pilot/pilot-store.js';
 import { buildFailsafePptxBuffer } from './pptx-export.js';
-import { parseConditionalRule, detectBuiltinRoutine, listSmartRules, createSmartRule, completeSmartRule, deleteSmartRule, updateSmartRuleStatus, BUILTIN_ROUTINES } from '../../lib/pilot/pilot-smart-automation.js';
+import { parseConditionalRule, compileCustomRuleWithAI, detectBuiltinRoutine, listSmartRules, createSmartRule, completeSmartRule, deleteSmartRule, updateSmartRuleStatus, BUILTIN_ROUTINES } from '../../lib/pilot/pilot-smart-automation.js';
 import {
   interpretMissionIntent,
   parseReminderAlarmTimer,
@@ -1230,7 +1230,7 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
   const cleanGoalOnly = String(goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
   const goalLower = cleanGoalOnly.toLowerCase();
   const isLocalPhoneOnlyTask =
-    /\b(flashlight|torch|brightness|volume|dnd|do\s+not\s+disturb|battery|my\s+location|where\s+am\s+i|read\s+(?:my\s+)?notifications?|open\s+(?:app|whatsapp|youtube|instagram|chrome|camera|settings|spotify|maps)|call\s+\w+|dial\s+\w+|send\s+(?:a\s+)?(?:whatsapp|sms|message|text)|bluetooth|from\s+my\s+phone|on\s+my\s+phone|in\s+my\s+phone)\b/.test(goalLower) &&
+    /\b(flashlight|torch|brightness|volume|ringer\s+mode|silent\s+mode|vibrate\s+mode|speakerphone|dnd|do\s+not\s+disturb|battery|my\s+location|where\s+am\s+i|read\s+(?:my\s+)?(?:notifications?|sms|messages?|call\s+log|calendar|screen)|missed\s+calls?|call\s+log|call\s+history|add\s+(?:to\s+)?(?:my\s+)?calendar|calendar\s+event|bluetooth|network\s+status|wifi\s+status|answer\s+(?:the\s+)?call|pick\s+up\s+(?:the\s+)?call|decline\s+(?:the\s+)?call|reject\s+(?:the\s+)?call|end\s+(?:the\s+)?call|hang\s*up|take\s+(?:a\s+)?screenshot|screenshot|lock\s+(?:the\s+)?screen|click\s+(?:on\s+)?|tap\s+on|go\s+home|go\s+back|recent\s+apps|open\s+(?:app|whatsapp|youtube|instagram|chrome|camera|settings|spotify|maps|bluetooth)|call\s+\w+|dial\s+\w+|send\s+(?:a\s+)?(?:whatsapp|sms|message|text)|find\s+[\w\s]{1,25}\s+contact|from\s+my\s+phone|on\s+my\s+phone|in\s+my\s+phone)\b/.test(goalLower) &&
     !/\b(latest\s+news|news|research|weather|stock\s+price|gold\s+rate|search\s+online|find\s+online|ppt|slides)\b/.test(goalLower);
   const explicitlyWantsResearch = /\b(deep\s+research|research\s+on|research\s+about|do\s+research|investigate|market\s+analysis|comprehensive\s+report|detailed\s+report|pdf\s+report|in-depth\s+analysis)\b/.test(goalLower);
   const explicitlyWantsSlides = /\b(ppt|pptx|powerpoint|presentation|slide\s*deck|slides|pitch\s*deck)\b/.test(goalLower);
@@ -2844,13 +2844,21 @@ export default async function handler(req) {
           contact: '',
           brief: `${kindCap}: ${rat.label}`
         };
+        const [hhStr, mmStr] = String(rat.time24h || '07:00').split(':');
+        const nativeClockAction = rat.kind === 'timer'
+          ? { action: 'set_timer', params: { seconds: Number(rat.durationSec || 60), durationSec: Number(rat.durationSec || 60), label: rat.label } }
+          : (rat.kind === 'alarm'
+            ? { action: 'set_alarm', params: { hour: parseInt(hhStr, 10) || 7, minute: parseInt(mmStr, 10) || 0, time24h: rat.time24h, label: rat.label } }
+            : null);
         const localTimerPayload = {
           id: ratWf.id,
           kind: rat.kind,
           label: rat.label,
           triggerAtMs: rat.triggerAtMs,
           time24h: rat.time24h,
-          recurrence: rat.recurrence || null
+          durationSec: rat.durationSec || null,
+          recurrence: rat.recurrence || null,
+          nativeClockAction
         };
         const durLabel = rat.kind === 'timer'
           ? (rat.durationSec >= 3600 ? `${Math.floor(rat.durationSec / 3600)}h ${Math.floor((rat.durationSec % 3600) / 60)}m` : (rat.durationSec >= 60 ? `${Math.round(rat.durationSec / 60)} min` : `${rat.durationSec} sec`))
@@ -2862,6 +2870,7 @@ export default async function handler(req) {
           scheduledOnly: true,
           scheduledWorkflow: compactWorkflowForList(ratWf),
           nativeAlarmPayload,
+          nativeClockAction,
           localTimerPayload,
           title: `${kindCap}: ${rat.label.slice(0, 48)}`,
           markdown: `### ${kindCap} Set\n\n- **${kindCap}:** ${rat.label}\n- **Time:** ${durLabel} (${rat.time24h})${rat.recurrence ? `\n- **Repeats:** ${rat.recurrence}` : ''}\n- **Alert:** Rings & speaks automatically (even with screen off via native alarm)`,
@@ -2869,27 +2878,40 @@ export default async function handler(req) {
         });
       }
 
-      // FAST-PATH A: Conditional Smart Rules ("If Allen calls me, tell him I am outside...")
-      const condRule = parseConditionalRule(goal);
+      // FAST-PATH A: AI-Compiled Flexible Custom Rules (Recurring OR One-Time, any natural phrasing!)
+      const condRule = await compileCustomRuleWithAI(goal, runLLM);
       if (condRule) {
         const savedRule = await createSmartRule(ownerId, condRule);
-        const modeTxt = savedRule.oneTime ? 'One-time (auto-clears after completion)' : 'Recurring (active every time)';
-        const triggerTxt = savedRule.triggerType === 'incoming_call'
-          ? `When **${savedRule.contact}** calls -> Klyq speaks: *"${savedRule.message}"* and verifies call end`
-          : savedRule.triggerType === 'incoming_message'
-            ? `When **${savedRule.contact}** messages -> Klyq replies: *"${savedRule.message}"*`
-            : savedRule.triggerType === 'notification_keyword'
-              ? `When a notification mentions **${savedRule.keyword}** -> forwards to **${savedRule.contact}**`
-              : `When battery drops below **${savedRule.threshold}%** -> activates Battery Saver`;
+        const modeTxt = savedRule.oneTime
+          ? 'One-time (strictly remembered until executed once, then auto-cleared)'
+          : 'Recurring (permanently remembered & strictly followed every single time)';
+        const actionSummary = savedRule.strictInstructions
+          || (savedRule.triggerType === 'incoming_call'
+            ? (savedRule.handoverToUser
+              ? `Pick up **${savedRule.contact}**'s call immediately on speakerphone, say *"${savedRule.spokenScript || savedRule.message}"*, then stay silent and hand over to you (no hang-up).`
+              : `Answer **${savedRule.contact}**'s call, say *"${savedRule.spokenScript || savedRule.message}"*, and verify call end.`)
+            : savedRule.triggerType === 'incoming_message'
+              ? `When **${savedRule.contact}** messages -> reply: *"${savedRule.message}"*`
+              : savedRule.triggerType === 'incoming_sms'
+                ? `When SMS matches **${savedRule.contact || savedRule.keyword}** -> execute compiled action`
+                : savedRule.triggerType === 'notification_keyword'
+                  ? `When a notification mentions **${savedRule.keyword}** -> forward to **${savedRule.contact}**`
+                  : `When battery drops below **${savedRule.threshold}%** -> run compiled device actions`);
+        const stepChips = Array.isArray(savedRule.actions) && savedRule.actions.length
+          ? `\n- **Compiled Actions:** ${savedRule.actions.map((a) => `\`${a.action}\``).join(' → ')}`
+          : '';
+        const contactNote = savedRule.verifyContactNow && savedRule.contact
+          ? `\n- **Contact Check:** Looking up **${savedRule.contact}** in your phone contacts now so you can confirm.`
+          : '';
         return jsonResponse({
           ok: true,
           action: 'plan',
           done: true,
           scheduledOnly: true,
           smartRule: savedRule,
-          title: savedRule.contact ? `Rule: ${savedRule.contact}` : 'Smart Rule Active',
-          markdown: `### Smart Rule Saved\n\n- **Trigger:** ${triggerTxt}\n- **Memory:** ${modeTxt}\n- **Status:** Active (monitors even when screen is off)`,
-          state: { title: 'Smart Rule Active', planSummary: 'Smart rule armed.', steps: [], toolsUsed: ['Smart Automation'] }
+          title: savedRule.name || (savedRule.contact ? `Rule: ${savedRule.contact}` : 'Custom Rule Active'),
+          markdown: `### Custom Rule Saved & Armed\n\n- **Rule:** ${savedRule.name}\n- **Strict Behavior:** ${actionSummary}${stepChips}\n- **Memory:** ${modeTxt}${contactNote}\n- **Status:** Active & persisted in cloud + on-device memory`,
+          state: { title: savedRule.name || 'Custom Rule Active', planSummary: 'AI-compiled custom rule armed.', steps: [], toolsUsed: ['Smart Rule Engine'] }
         });
       }
 
