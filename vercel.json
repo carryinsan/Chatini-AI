@@ -67,24 +67,6 @@
           "value": "no-cache"
         }
       ]
-    },
-    {
-      "source": "/nexus",
-      "headers": [
-        {
-          "key": "Permissions-Policy",
-          "value": "microphone=(self), camera=(self), autoplay=(self)"
-        }
-      ]
-    },
-    {
-      "source": "/nexus.html",
-      "headers": [
-        {
-          "key": "Permissions-Policy",
-          "value": "microphone=(self), camera=(self), autoplay=(self)"
-        }
-      ]
     }
   ],
   "functions": {
@@ -100,10 +82,6 @@
     },
     {
       "source": "/lib/arix-sites-bridge.js",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/.nexus/(.*)",
       "destination": "/api/_blocked"
     },
     {
@@ -149,10 +127,6 @@
     {
       "source": "/reality",
       "destination": "/reality.html"
-    },
-    {
-      "source": "/nexus",
-      "destination": "/nexus.html"
     },
     {
       "source": "/pilot",

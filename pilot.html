@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Arix Pilot — Autonomous Workspace</title>
+  <title>Arix</title>
   <link rel="icon" type="image/png" href="./favicon.png" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1684,7 +1684,7 @@
         <a href="./pilot.html" class="brand-lockup">
           <div class="brand-mark"><i class="ph-bold ph-compass"></i></div>
           <div>
-            <div class="brand-title">Arix Pilot</div>
+            <div class="brand-title">Arix</div>
             <div class="brand-sub">Autonomous Workspace</div>
           </div>
         </a>
@@ -2282,7 +2282,8 @@
         <div class="pdf-meta">Prepared with Arix Pilot · ${new Date().toLocaleDateString()}</div>
         ${rendered}${sourcesHtml}
         <script>window.onload=function(){setTimeout(function(){window.print();},350);};<\/script>
-      </body></html>`);
+      <script src="/lib/arix-klyq-bridge.js"></script>
+</body></html>`);
       win.document.close();
     }
 
@@ -2464,7 +2465,7 @@
       const inner = document.getElementById('stream-inner');
       inner.innerHTML = `
         <div class="welcome-card">
-          <div class="welcome-eyebrow"><i class="ph-bold ph-compass"></i> Arix Pilot</div>
+          <div class="welcome-eyebrow"><i class="ph-bold ph-sparkle"></i> Arix</div>
           <h1 class="welcome-heading">Hand off the whole job.<br/>Get back finished work.</h1>
           <p class="welcome-lead">Describe your goal or attach images, PDFs, audio, or data files. Arix Pilot plans the steps, checks live sources, runs verified calculations, builds complete codebases or decks, and packages ready-to-use files while you watch.</p>
           <div class="starter-grid">
@@ -2727,7 +2728,7 @@
       const tools = Array.isArray(payload.toolsUsed) ? payload.toolsUsed.slice(0, 3) : [];
       return `<div class="output-header-bar">
         <div class="output-meta-group">
-          <span class="output-brand-pill"><i class="ph-bold ph-sparkle"></i> Arix Pilot Result</span>
+          <span class="output-brand-pill"><i class="ph-bold ph-sparkle"></i> Arix</span>
           <span class="output-stat-pill"><i class="ph-bold ph-book-open"></i> ${readMin} min read</span>
           ${tools.map((t) => `<span class="output-stat-pill">${escapeHtml(t)}</span>`).join('')}
         </div>
@@ -3543,5 +3544,6 @@
       renderSidebar();
     })();
   </script>
+<script src="/lib/arix-klyq-bridge.js"></script>
 </body>
 </html>

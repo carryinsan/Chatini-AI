@@ -63,7 +63,6 @@ const MODULES = {
   'twin': () => import('../.nexus/api/twin.js'),
   'workspace': () => import('../.nexus/api/workspace.js'),
   '3d-assets': () => import('../lib/3d-assets.js'),
-  'nexus': () => import('../.nexus/api/nexus.js'),
   'updates': () => import('../.nexus/api/updates.js'),
   'public-config': () => import('../.nexus/api/public-config.js'),
   'agent': () => import('../.nexus/api/agent.js'),

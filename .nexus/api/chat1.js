@@ -1,3 +1,12 @@
+
+function buildCompactDeviceDirective(caps) {
+  if (!caps || typeof caps !== 'object' || !caps.online) return '';
+  const p = caps.perms || {};
+  const granted = Object.keys(p).filter(k => p[k] === 1 || p[k] === true).join(',') || 'none';
+  const missing = Object.keys(p).filter(k => p[k] === 0 || p[k] === false).join(',') || 'none';
+  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have direct native control of the user's Android phone.\nGranted: ${granted} | Missing: ${missing}\nTo execute ANY phone task immediately, emit one or more tags: <arix_action>{"action":"ACTION","params":{...}}</arix_action>\nActions: search_file(query), read_file(path), save_file(name,content), whatsapp_send(contact,message,filePath), call_sim(contact), autonomous_call(contact,brief), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().\nIf asked whether permissions are granted, report exact Granted vs Missing lists above and offer request_permission for any missing item. Never say you cannot access the device.`;
+}
+
 import { verifyAndLimit } from './auth.js';
 import { PrivacyEngine } from '../../lib/privacyEngine.js';
 import { processTask } from '../../features/tasks.js';
@@ -1404,6 +1413,7 @@ Output strictly JSON:
 
         // APPEND ZERO-TRAINING & ZERO-KNOWLEDGE PRIVACY DIRECTIVE
         systemPrompt = PrivacyEngine.injectAntiTrainingDirectives(systemPrompt);
+        systemPrompt += buildCompactDeviceDirective(body?.deviceCapabilities);
         telemetry.inputTokens = Math.ceil((systemPrompt.length + userQuery.length) / 4);
 
         // INJECT TIMESTAMP TO THE ACTUAL FINAL USER COMMAND

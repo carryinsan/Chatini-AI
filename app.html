@@ -1733,7 +1733,6 @@ main > header {
             </div>
             <div id="adv-int-content" class="hidden space-y-0.5 pl-2 border-l-2 border-gray-100 ml-3 py-1">
                 <button onclick="if(window.innerWidth < 1024) toggleSidebar(); openPulseModal();" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-cyan-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-lightning text-sm text-cyan-500 group-hover:scale-110 transition-transform"></i> Your Tasks</button>
-                <a href="./nexus.html" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-slate-100 text-gray-700 py-2 rounded-xl text-xs font-bold transition-colors group"><i class="ph-bold ph-orbit text-sm text-slate-900 group-hover:scale-110 transition-transform"></i> ARIXAI NEXUS</a>
                 <button onclick="window.ArixV5Bridge && window.ArixV5Bridge.openGraph('graph')" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-sky-50 text-sky-700 py-2 rounded-xl text-xs font-bold transition-colors group"><i class="ph-bold ph-circles-three-plus text-sm text-sky-600 group-hover:scale-110 transition-transform"></i> Context Graph</button>
                 <a href="./arixchat.html" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-emerald-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-chats-circle text-sm text-emerald-600 group-hover:scale-110 transition-transform"></i> ArixChat</a>
                 <button onclick="openExtModal()" class="w-full flex items-center justify-start px-3 gap-2.5 hover:bg-purple-50 text-gray-600 py-2 rounded-xl text-xs font-medium transition-colors group"><i class="ph-bold ph-brain text-sm text-purple-500 group-hover:scale-110 transition-transform"></i> Manage Extensions</button>
@@ -6342,6 +6341,7 @@ ${'<' + '/script>'}
 <body>
   <div id="arix-canvas-root">${body}</div>
   ${'<' + 'script>'}setTimeout(__arixSendHeight, 55);${'<' + '/script>'}
+<script src="/lib/arix-klyq-bridge.js"></script>
 </body>
 </html>`;
             }
@@ -16107,5 +16107,6 @@ function showMemoryCapturedToast(item, profileRef) {
     } catch {}
 }
 </script>
+<script src="/lib/arix-klyq-bridge.js"></script>
 </body>
 </html>
