@@ -1780,6 +1780,9 @@
         <a href="./app.html" class="btn-secondary">
           <i class="ph-bold ph-chat-circle-text"></i> Back to Arix Chat
         </a>
+        <div style="text-align:center;margin-top:6px;">
+          <a href="./userprivacy.html" style="font-size:11px;color:var(--ink-muted);text-decoration:none;">View your <span style="color:var(--accent);font-weight:700;text-decoration:underline;text-underline-offset:2px;">privacy</span></a>
+        </div>
       </div>
 
       <div class="sidebar-section-label">
@@ -3563,6 +3566,9 @@
                 }
               } catch {}
             }
+          }
+          if (planRes.cancelTimerPayload && typeof window.ArixCancelLocalTimers === 'function') {
+            try { window.ArixCancelLocalTimers(planRes.cancelTimerPayload); } catch {}
           }
           if (planRes.localTimerPayload && typeof window.ArixArmLocalTimer === 'function') {
             try { window.ArixArmLocalTimer(planRes.localTimerPayload); } catch {}
