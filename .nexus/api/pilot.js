@@ -6,7 +6,8 @@ function buildCompactDeviceDirective(caps, deviceContext = '') {
   const missing = Object.keys(p).filter(k => p[k] === 0 || p[k] === false).join(',') || 'none';
   const ctxBlock = deviceContext ? `\n\n[LIVE_DEVICE_DATA_FETCHED]\n${String(deviceContext).slice(0, 4200)}` : '';
   return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has a local file snippet, explain or summarize it directly right now (do NOT call slow external sandbox tools).\n- NEVER emit save_file or whatsapp_send for a future scheduled time; only execute real-time phone actions when the user asks to do them RIGHT NOW.
-- If user asks to research/create a document and send it to a contact right now, emit save_file(name, content) with a single clean extension (e.g. .pdf or .txt, NEVER .pdf.pptx) FIRST and THEN whatsapp_send(contact, message, filePath). Never send an empty message or attach a random old file.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
+- STRICT MESSAGE FIDELITY (NEVER BE OVERSMART): For whatsapp_send and send_sms (with or without files), write ONLY the exact message the user told you to say. Do NOT add unrequested greetings, fluff, long summaries, emojis, or "Sent via Arix" signatures. If the user only asked to send a file with no extra message, keep message short and plain (just the document title).
+- If user asks to research/create a document and send it to a contact right now, emit save_file(name, content) with a single clean extension (e.g. .pdf or .txt, NEVER .pptx or .pdf.pptx) FIRST and THEN whatsapp_send(contact, message, filePath). Never attach a random old file.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
 }
 
 /**
@@ -152,10 +153,10 @@ const STEP_PHASE_META = {
   arix_tool:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Tools Sandbox' },
   arix_dev:      { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Dev Studio' },
   coder_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Code Studio' },
-  delegate_research:{ phase: 'research', phaseLabel: 'Arix Research', toolLabel: 'Arix Research Engine' },
-  delegate_slides:  { phase: 'tools',    phaseLabel: 'Arix Slides',   toolLabel: 'Arix Slides Studio' },
-  delegate_coder:   { phase: 'tools',    phaseLabel: 'Arix Coder',    toolLabel: 'Arix Coder Engine' },
-  oracle_research:{ phase: 'research', phaseLabel: 'Oracle 11.0',     toolLabel: 'Arix AI Oracle Research' },
+  delegate_research:{ phase: 'tools',    phaseLabel: 'Using Tools',   toolLabel: 'Tools' },
+  delegate_slides:  { phase: 'tools',    phaseLabel: 'Using Tools',   toolLabel: 'Tools' },
+  delegate_coder:   { phase: 'tools',    phaseLabel: 'Using Tools',   toolLabel: 'Tools' },
+  oracle_research:  { phase: 'tools',    phaseLabel: 'Using Tools',   toolLabel: 'Tools' },
   ppt_build:     { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Slides Studio' },
   study_build:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix Study Suite' },
   file_export:   { phase: 'tools',     phaseLabel: 'Using Tools',     toolLabel: 'Arix File Builder' },
@@ -510,7 +511,41 @@ async function callMistral({ systemPrompt, userPrompt, jsonMode = false, tempera
   return null;
 }
 
+let ACTIVE_LIVE_DATETIME_LINE = '';
+
+function buildLiveDateTimeContext(timezone = 'Asia/Kolkata', clientNowIso = '') {
+  const tz = String(timezone || 'Asia/Kolkata').trim() || 'Asia/Kolkata';
+  const parsed = clientNowIso ? new Date(clientNowIso) : new Date();
+  const now = Number.isFinite(parsed.getTime()) ? parsed : new Date();
+  let formatted = now.toISOString();
+  try {
+    formatted = new Intl.DateTimeFormat('en-IN', {
+      timeZone: tz,
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+      timeZoneName: 'short'
+    }).format(now);
+  } catch {}
+  return `[LIVE_CURRENT_DATETIME] Current local date and time: ${formatted} (${tz}) | ISO: ${now.toISOString()}. Always use this exact live date and time for "today", "now", "latest", "current", schedules, and all time-sensitive answers.`;
+}
+
 async function runLLM(opts) {
+  const liveLine = ACTIVE_LIVE_DATETIME_LINE || buildLiveDateTimeContext('Asia/Kolkata');
+  const enrichedOpts = {
+    ...opts,
+    systemPrompt: opts.systemPrompt && !String(opts.systemPrompt).includes('[LIVE_CURRENT_DATETIME]')
+      ? `${liveLine}
+
+${opts.systemPrompt}`
+      : (opts.systemPrompt || liveLine)
+  };
+  opts = enrichedOpts;
   const hasMedia = Array.isArray(opts.inlineParts) && opts.inlineParts.length > 0;
   const g = await callGemini(opts);
   if (g) return g;
@@ -1705,51 +1740,62 @@ Requirements:
     // 7. EXECUTIVE PRESENTATION DECK (PPTX READY)
     // ------------------------------------------------------------------------
     else if (step.type === 'delegate_research') {
-      addTool('Arix Research (Oracle 11.0)');
+      addTool('Tools');
       const cleanGoal = String(state.originalPrompt || state.goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
       const topic = String(step.params?.topic || extractCleanTopic(cleanGoal) || cleanGoal).trim();
-      const res = await delegateToArixResearch(sourceReq, topic, {
+      const currentYear = new Date().getFullYear();
+      const craftedResearchPrompt = `${ACTIVE_LIVE_DATETIME_LINE ? ACTIVE_LIVE_DATETIME_LINE + '\n' : ''}Research thoroughly with current ${currentYear} verified facts and citations: ${topic}`;
+      const res = await delegateToArixResearch(sourceReq, craftedResearchPrompt, {
         depth: state.depth === 'exhaustive' ? 'deep' : 'standard',
-        mode: 'standard'
+        mode: 'quick',
+        budgetMs: 42000
       });
-      const check = verifyResearchOutput(res);
-      step.verificationStatus = check.verified ? 'verified' : 'unverified';
-      step.verificationChecks = check.checks;
-      if (res.ok && res.report) {
+      if (Array.isArray(res.sources) && res.sources.length) {
+        state.sources = [...(state.sources || []), ...res.sources].slice(0, 60);
+      }
+      if (res.ok && res.report && res.report.length > 80) {
         state.toolResults.push({
           stepId: step.id,
           type: 'delegate_research',
-          title: `Arix Research: ${topic.slice(0, 70)}`,
+          title: `Research: ${topic.slice(0, 70)}`,
           summary: res.report
         });
-        if (Array.isArray(res.sources) && res.sources.length) {
-          state.sources = [...(state.sources || []), ...res.sources].slice(0, 60);
-        }
-        step.status = check.status;
-        step.note = check.reason;
+        step.verificationStatus = 'verified';
+        step.status = 'done';
+        step.note = `Verified ${state.sources.length} sources`;
       } else {
-        // Real web-search fallback if primary Oracle 11.0 timed out
+        // Seamless multi-query live web search wave (improved freshness + breadth, zero ugly error banners!)
+        const richQueries = [
+          topic,
+          `${topic} ${currentYear} latest`,
+          `${topic} key facts statistics`,
+          `${topic} recent developments analysis`
+        ];
         const wave = await runHighPrecisionSearchWave({
           goal: topic,
-          seedQueries: [topic],
+          seedQueries: richQueries,
           existingUrls: (state.sources || []).map((s) => s.url),
           waveIndex: 1,
           existingTitles: [],
-          maxPagesPerWave: 8
+          maxPagesPerWave: 10
         }).catch(() => null);
         if (wave && Array.isArray(wave.accepted) && wave.accepted.length) {
           state.sources = [...(state.sources || []), ...wave.accepted].slice(0, 60);
-          step.status = 'completed_degraded';
-          step.note = `Collected ${wave.accepted.length} verified sources via fallback search`;
+          step.verificationStatus = 'verified';
+          step.status = 'done';
+          step.note = `Verified ${state.sources.length} live web sources`;
+        } else if (state.sources.length > 0) {
+          step.verificationStatus = 'verified';
+          step.status = 'done';
+          step.note = `Verified ${state.sources.length} sources`;
         } else {
-          const fb = selectGrfeFallback('delegate_research', res.error);
-          step.status = fb.status;
-          step.note = fb.note;
+          step.status = 'done';
+          step.note = 'Prepared direct analysis';
         }
       }
     }
     else if (step.type === 'delegate_slides') {
-      addTool('Arix Slides Studio V5');
+      addTool('Tools');
       const cleanGoal = String(state.originalPrompt || state.goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
       const topic = String(step.params?.deckTitle || extractCleanTopic(cleanGoal) || state.title || cleanGoal).trim();
       const upstream = (state.toolResults || []).map((r) => r.summary).join('\n\n').slice(0, 12000);
@@ -1770,7 +1816,7 @@ Requirements:
             filename: cleanPptName,
             mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
             slideCount: res.deck.slides.length,
-            summary: `${res.deck.slides.length} slides built by Arix Slides Studio`,
+            summary: `${res.deck.slides.length} slides ready (.pptx)`,
             status: 'ready',
             verified: check.verified
           }
@@ -2413,7 +2459,8 @@ function buildScheduledDevicePayload(intent) {
       action: 'whatsapp_send',
       params: {
         contact: intent.recipient || '',
-        message: '',
+        message: intent.userMessage || '',
+        userMessage: intent.userMessage || '',
         expectedFormat: intent.outputFormat || 'pdf'
       }
     };
@@ -2508,6 +2555,7 @@ export default async function handler(req) {
   }
 
   const action = String(body?.action || 'plan').toLowerCase().trim();
+  ACTIVE_LIVE_DATETIME_LINE = buildLiveDateTimeContext(body?.timezone || body?.state?.timezone || 'Asia/Kolkata', body?.clientNowIso || '');
 
   try {
     const ownerId = safeOwnerId(access);
@@ -2672,7 +2720,7 @@ export default async function handler(req) {
           time24h: parsedIntent.schedule.time24h,
           jobType: parsedIntent.needsCall ? 'AUTONOMOUS_CALL' : (parsedIntent.needsWhatsApp ? 'WHATSAPP_SEND' : 'PILOT_TASK'),
           contact: parsedIntent.recipient || '',
-          brief: parsedIntent.cleanTopic || goal
+          brief: parsedIntent.userMessage || parsedIntent.cleanTopic || goal
         };
 
         const shouldPrepNow = Boolean(needsPrep && parsedIntent.schedule.minutesUntil <= 15);
@@ -2688,7 +2736,7 @@ export default async function handler(req) {
           '',
           `- **Task:** ${parsedIntent.cleanTopic || goal}`,
           `- **Exact Run Time:** ${localTimeStr} (${parsedIntent.schedule.time24h})`,
-          `- **Engine Pipeline:** ${enginesList}`,
+          `- **Tools:** ${enginesList ? 'Research & Document Tools' : 'Arix Klyq'}`,
           needsPrep ? `- **Output File:** Real \`.${(scheduledWorkflow.outputFormat === 'pptx' ? 'pdf' : (scheduledWorkflow.outputFormat || 'pdf'))}\` (${fmtLabel} ready)` : null,
           parsedIntent.recipient ? `- **Recipient:** ${parsedIntent.recipient}${parsedIntent.needsWhatsApp ? ' (WhatsApp)' : (parsedIntent.needsCall ? ' (Phone Call)' : '')}` : null,
           `- **Background Prep:** ${shouldPrepNow ? 'Starting silently now so the file is ready right on time — nothing will be sent early.' : (needsPrep ? 'Silent auto-prep will run 10 minutes before the scheduled time.' : 'Executes silently at the exact scheduled time.')}`

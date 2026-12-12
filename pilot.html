@@ -2728,7 +2728,7 @@
       const t = String(step?.type || '');
       if (t === 'search_crawl') return 'searching';
       if (t === 'analyze') return 'analyzing';
-      if (t === 'compute' || t === 'arix_tool' || t === 'arix_dev' || t === 'coder_build' || t === 'ppt_build' || t === 'study_build' || t === 'file_export') return 'tools';
+      if (t === 'compute' || t === 'arix_tool' || t === 'arix_dev' || t === 'coder_build' || t === 'ppt_build' || t === 'study_build' || t === 'file_export' || t === 'delegate_research' || t === 'delegate_slides' || t === 'delegate_coder' || t === 'oracle_research') return 'tools';
       if (t === 'draft_section' || t === 'synthesize') return 'writing';
       return 'thinking';
     }
@@ -3402,7 +3402,7 @@
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify({ ...payload, clientNowIso: new Date().toISOString(), timezone: (Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata') })
         });
       } catch (networkErr) {
         if (attempt < 1) {
@@ -3897,6 +3897,8 @@ window._arixOpenWhatsAppShareModal = function(kind) {
         <label style="font-size:12.5px;font-weight:700;color:#334155;">WhatsApp Contact Name (optional — leave blank to pick in WhatsApp)</label>
         <input id="arix-wa-share-contact" type="text" placeholder="e.g. Allen, Mom, Rahul…" style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:15px;" />
       ` : ''}
+      <label style="font-size:12.5px;font-weight:700;color:#334155;">Message (optional — sent exactly as you type)</label>
+      <input id="arix-wa-share-msg" type="text" placeholder="Leave blank to send just the file link…" style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:15px;" />
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <button id="arix-wa-share-go" type="button" onclick="window._arixExecuteWhatsAppShare('${isPptx ? 'pptx' : 'pdf'}')" style="border:none;background:#059669;color:#fff;border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:700;cursor:pointer;">Send ${isPptx ? 'PPTX' : 'PDF'} on WhatsApp</button>
         <span id="arix-wa-share-status" style="font-size:12.5px;color:#475569;font-weight:600;"></span>
@@ -3912,6 +3914,8 @@ window._arixExecuteWhatsAppShare = async function(kind) {
   const btn = document.getElementById('arix-wa-share-go');
   const contactInput = document.getElementById('arix-wa-share-contact');
   const contact = contactInput ? contactInput.value.trim() : '';
+  const msgInput = document.getElementById('arix-wa-share-msg');
+  const customMessage = msgInput ? msgInput.value.trim() : '';
   if (!item) return;
   if (btn) btn.disabled = true;
   if (statusEl) { statusEl.style.color = '#2563eb'; statusEl.textContent = 'Preparing real file…'; }
@@ -3920,8 +3924,8 @@ window._arixExecuteWhatsAppShare = async function(kind) {
       throw new Error('WhatsApp share bridge unavailable.');
     }
     const res = await window.ArixShareArtifactOnWhatsApp(isPptx
-      ? { kind: 'pptx', title: item.title || 'Arix Klyq Presentation', filename: item.title || 'Arix_Klyq_Deck', deck: item, contact }
-      : { kind: 'pdf', title: item.title || 'Arix Klyq Report', filename: item.filename || 'Arix_Klyq_Report.pdf', markdown: item.markdown || '', sources: item.sources || [], contact }
+      ? { kind: 'pptx', title: item.title || 'Arix Klyq Presentation', filename: item.title || 'Arix_Klyq_Deck', deck: item, contact, customMessage }
+      : { kind: 'pdf', title: item.title || 'Arix Klyq Report', filename: item.filename || 'Arix_Klyq_Report.pdf', markdown: item.markdown || '', sources: item.sources || [], contact, customMessage }
     );
     if (res && res.ok) {
       if (statusEl) {

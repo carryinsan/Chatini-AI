@@ -312,63 +312,8 @@ function buildNativeTableXml(id, x, y, cx, cy, headers, rows, pal) {
  * so slides inherit it permanently via showMasterSp="1" and users cannot accidentally
  * click, move, or delete it on normal slides.
  */
-function buildMasterWatermarkShapesXml(pal) {
-  const W = 12192000;
-  const H = 6858000;
-  const markColor = pal.isLight ? '64748B' : '94A3B8';
-  const pillFill = pal.isLight ? 'F1F5F9' : '111A2E';
-  const pillBorder = pal.isLight ? 'CBD5E1' : '334155';
-  const lockAttrs = 'noGrp="1" noRot="1" noChangeAspect="1" noMove="1" noResize="1" noEditPoints="1" noAdjustHandles="1" noChangeArrowheads="1" noChangeShapeType="1" noTextEdit="1" noSelect="1"';
-
-  // 1. Subtle locked bottom-left ArixAI brand badge (non-removable on every slide)
-  const badge = `<p:sp>
-    <p:nvSpPr>
-      <p:cNvPr id="901" name="ArixAI_Locked_Watermark_Badge"/>
-      <p:cNvSpPr txBox="1"><a:spLocks ${lockAttrs}/></p:cNvSpPr>
-      <p:nvPr userDrawn="1"/>
-    </p:nvSpPr>
-    <p:spPr>
-      <a:xfrm><a:off x="480000" y="${H - 395000}"/><a:ext cx="1920000" cy="255000"/></a:xfrm>
-      <a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom>
-      <a:solidFill><a:srgbClr val="${pillFill}"><a:alpha val="82000"/></a:srgbClr></a:solidFill>
-      <a:ln w="6350"><a:solidFill><a:srgbClr val="${pillBorder}"><a:alpha val="75000"/></a:srgbClr></a:solidFill></a:ln>
-    </p:spPr>
-    <p:txBody>
-      <a:bodyPr wrap="none" lIns="91440" tIns="22860" rIns="91440" bIns="22860" anchor="ctr"/>
-      <a:lstStyle/>
-      <a:p>
-        <a:pPr algn="l"><a:buNone/></a:pPr>
-        <a:r><a:rPr lang="en-US" sz="900" b="1" dirty="0"><a:solidFill><a:srgbClr val="${pal.accent}"/></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>◆ </a:t></a:r>
-        <a:r><a:rPr lang="en-US" sz="900" b="1" dirty="0"><a:solidFill><a:srgbClr val="${markColor}"/></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>ArixAI</a:t></a:r>
-        <a:r><a:rPr lang="en-US" sz="800" dirty="0"><a:solidFill><a:srgbClr val="${markColor}"><a:alpha val="72000"/></a:srgbClr></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>  •  Studio</a:t></a:r>
-      </a:p>
-    </p:txBody>
-  </p:sp>`;
-
-  // 2. Whisper-subtle diagonal locked ArixAI master imprint (6% opacity, non-intrusive)
-  const imprint = `<p:sp>
-    <p:nvSpPr>
-      <p:cNvPr id="902" name="ArixAI_Locked_Watermark_Imprint"/>
-      <p:cNvSpPr txBox="1"><a:spLocks ${lockAttrs}/></p:cNvSpPr>
-      <p:nvPr userDrawn="1"/>
-    </p:nvSpPr>
-    <p:spPr>
-      <a:xfrm rot="-1500000"><a:off x="${Math.round(W * 0.25)}" y="${Math.round(H * 0.36)}"/><a:ext cx="${Math.round(W * 0.50)}" cy="1600000"/></a:xfrm>
-      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-      <a:noFill/>
-      <a:ln><a:noFill/></a:ln>
-    </p:spPr>
-    <p:txBody>
-      <a:bodyPr wrap="none" anchor="ctr"/>
-      <a:lstStyle/>
-      <a:p>
-        <a:pPr algn="ctr"><a:buNone/></a:pPr>
-        <a:r><a:rPr lang="en-US" sz="6400" b="1" spc="400" dirty="0"><a:solidFill><a:srgbClr val="${markColor}"><a:alpha val="5500"/></a:srgbClr></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>ArixAI</a:t></a:r>
-      </a:p>
-    </p:txBody>
-  </p:sp>`;
-
-  return `${imprint}\n${badge}`;
+function buildMasterWatermarkShapesXml() {
+  return '';
 }
 
 function parseDataUriImage(dataUri) {
@@ -974,7 +919,7 @@ export default async function handler(req, res) {
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
     res.setHeader('Content-Disposition', `attachment; filename="${safeName}.pptx"`);
-    res.setHeader('X-Arix-Export-Path', 'server-failsafe-ooxml-v10-16x9-watermarked');
+    res.setHeader('X-Arix-Export-Path', 'server-failsafe-ooxml-v10-16x9-clean');
     res.end(pptxBuf);
   } catch (err) {
     res.statusCode = 500;

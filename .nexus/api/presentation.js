@@ -1905,8 +1905,8 @@ Use clean Unicode math/scientific notation (e.g. "2.0 × 10³⁰ kg") rather tha
             themeId: theme.id,
             themeName: theme.name,
             palette: theme,
-            watermark: 'ArixAI',
-            watermarkLocked: true,
+            watermark: null,
+            watermarkLocked: false,
             createdAt: new Date().toISOString()
           },
           slides
