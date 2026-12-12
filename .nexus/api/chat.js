@@ -1321,10 +1321,10 @@ export default async function handler(req) {
         const hasAttachments = messages.some(m => Array.isArray(m?.attachments) && m.attachments.length > 0);
 
         const arixChatGuestId = await getArixChatGuestSessionId(req);
-      const auth = arixChatGuestId
-        ? { allowed: true, user: { id: `guest:${arixChatGuestId}`, isGuest: true } }
-        : await verifyAndLimit(req, modelId, 'none');
-        if (!auth?.authorized && !auth?.isCreator) {
+        const auth = arixChatGuestId
+          ? { authorized: true, allowed: true, isCreator: false, isGuest: true, user: { id: `guest:${arixChatGuestId}`, isGuest: true } }
+          : await verifyAndLimit(req, modelId, 'none');
+        if (!auth?.authorized && !auth?.allowed && !auth?.isCreator) {
           telemetry.success = false; telemetry.errorReason = auth?.error || 'Authorization failed';
           sendError(auth?.error || 'Authorization failed.'); return;
         }

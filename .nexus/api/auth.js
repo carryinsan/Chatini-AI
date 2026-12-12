@@ -33,13 +33,18 @@ function isVerifiedExtensionClient(req) {
 }
 
 export function isVerifiedWebAppOrigin(req) {
+    const secFetchSite = String(req.headers.get('sec-fetch-site') || '').trim().toLowerCase();
     const rawOrigin = String(req.headers.get('origin') || req.headers.get('referer') || '').trim();
-    if (!rawOrigin) return false;
+    if (!rawOrigin) {
+        return secFetchSite === 'same-origin';
+    }
     try {
         const parsed = new URL(rawOrigin);
         if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
         const host = parsed.hostname.toLowerCase();
         if (ALLOWED_HOSTNAMES.has(host) || host.endsWith('.arix.ai')) return true;
+        const reqHost = String(req.headers.get('x-forwarded-host') || req.headers.get('host') || '').split(',')[0].trim().toLowerCase().split(':')[0];
+        if (reqHost && host === reqHost) return true;
         if (req.url) {
             try {
                 if (parsed.origin === new URL(req.url).origin) return true;
@@ -182,7 +187,17 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         // 1. SPARK BYPASS (Always 100% Free & Unlimited for Everyone)
         if (requestedModel === 'spark') return { authorized: true, isCreator: false };
 
-        const isWebAppOrigin = isVerifiedWebAppOrigin(req) || isVerifiedExtensionClient(req);
+        let hasArixSession = false;
+        let isWebAppOrigin = isVerifiedWebAppOrigin(req) || isVerifiedExtensionClient(req);
+        if (!isWebAppOrigin) {
+            try {
+                const sess = await authenticateArixSession(req);
+                if (sess?.authenticated && sess?.user?.id) {
+                    hasArixSession = true;
+                    isWebAppOrigin = true;
+                }
+            } catch { /* ignore */ }
+        }
         const today = new Date().toISOString().split('T')[0];
 
         // ====================================================================

@@ -843,6 +843,169 @@ function mapDatabaseError(error) {
   return { status: 502, message: 'Chat storage is temporarily unavailable. Please retry.' };
 }
 
+
+// ---- ArixCall Real Voice TTS & STT Helpers (Edge-safe) ----
+function uint8ToBase64Edge(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Edge(b64) {
+  const clean = String(b64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function splitTtsText(text, maxLen = 175) {
+  const clean = String(text || '').replace(/[#*_`>~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 900);
+  if (!clean) return [];
+  const chunks = [];
+  let rest = clean;
+  while (rest.length > maxLen) {
+    let cut = rest.lastIndexOf('. ', maxLen);
+    if (cut < 40) cut = rest.lastIndexOf('? ', maxLen);
+    if (cut < 40) cut = rest.lastIndexOf('! ', maxLen);
+    if (cut < 40) cut = rest.lastIndexOf(', ', maxLen);
+    if (cut < 40) cut = rest.lastIndexOf(' ', maxLen);
+    if (cut < 20) cut = maxLen;
+    chunks.push(rest.slice(0, cut + 1).trim());
+    rest = rest.slice(cut + 1).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks.filter(Boolean).slice(0, 6);
+}
+
+async function synthesizeCallTts(text) {
+  const clean = String(text || '').replace(/[#*_`>~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 900);
+  if (!clean) throw callFail('Text is required for speech.', 400);
+
+  // 1. Primary: Groq PlayAI TTS (natural WAV audio) if configured
+  const groqKeys = [
+    process.env.GROQ_API_KEY,
+    process.env.GROQ_API_KEY_1,
+    process.env.GROQ_API_KEY_2,
+    process.env.GROQ_API_KEY_3
+  ].map(k => String(k || '').trim()).filter(Boolean);
+
+  for (const gk of groqKeys.slice(0, 2)) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${gk}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: 'playai-tts',
+          voice: 'Fritz-PlayAI',
+          input: clean,
+          response_format: 'wav'
+        })
+      });
+      if (res.ok) {
+        const arr = new Uint8Array(await res.arrayBuffer());
+        if (arr.byteLength > 256) {
+          return { mimeType: 'audio/wav', chunks: [uint8ToBase64Edge(arr)], provider: 'groq' };
+        }
+      }
+    } catch { /* fall through to Google TTS */ }
+  }
+
+  // 2. Reliable universal fallback: Google Translate TTS MP3 chunks
+  const hasDevanagari = /[\u0900-\u097F]/.test(clean);
+  const tl = hasDevanagari ? 'hi' : 'en';
+  const parts = splitTtsText(clean, 175);
+  const b64Chunks = [];
+  for (const part of parts) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${encodeURIComponent(part)}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Referer': 'https://translate.google.com/'
+      }
+    });
+    if (!res.ok) continue;
+    const arr = new Uint8Array(await res.arrayBuffer());
+    if (arr.byteLength > 100) b64Chunks.push(uint8ToBase64Edge(arr));
+  }
+  if (!b64Chunks.length) throw callFail('Could not synthesize speech audio.', 502);
+  return { mimeType: 'audio/mpeg', chunks: b64Chunks, provider: 'gtts' };
+}
+
+async function transcribeCallStt(audioBase64, mimeType = 'audio/webm') {
+  const bytes = base64ToUint8Edge(audioBase64);
+  if (!bytes || bytes.byteLength < 200) return { text: '', provider: 'empty' };
+  const safeMime = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+  const ext = safeMime.includes('mp4') ? 'm4a' : (safeMime.includes('ogg') ? 'ogg' : (safeMime.includes('wav') ? 'wav' : 'webm'));
+
+  // 1. Primary: Groq Whisper Large V3 Turbo (ultra-fast ~250ms STT)
+  const groqKeys = [
+    process.env.GROQ_API_KEY,
+    process.env.GROQ_API_KEY_1,
+    process.env.GROQ_API_KEY_2,
+    process.env.GROQ_API_KEY_3
+  ].map(k => String(k || '').trim()).filter(Boolean);
+
+  for (const gk of groqKeys.slice(0, 2)) {
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([bytes], { type: safeMime }), `peer.${ext}`);
+      form.append('model', 'whisper-large-v3-turbo');
+      form.append('response_format', 'json');
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${gk}` },
+        body: form
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const txt = String(data?.text || '').trim();
+        return { text: txt, provider: 'groq-whisper' };
+      }
+    } catch { /* try Gemini fallback */ }
+  }
+
+  // 2. Fallback: Gemini 2.5 Flash audio transcription
+  const geminiKeys = [
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_1,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3
+  ].map(k => String(k || '').trim()).filter(Boolean);
+
+  const cleanB64 = String(audioBase64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  for (const mk of geminiKeys.slice(0, 2)) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${mk}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{
+            role: 'user',
+            parts: [
+              { text: 'Transcribe the exact spoken words from this live phone call audio. Return ONLY the spoken words with no quotes or commentary. If silent or noise only, return empty string.' },
+              { inlineData: { mimeType: safeMime, data: cleanB64 } }
+            ]
+          }],
+          generationConfig: { temperature: 0, maxOutputTokens: 200, thinkingConfig: { thinkingBudget: 0 } }
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const txt = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        return { text: txt, provider: 'gemini-stt' };
+      }
+    } catch { /* ignore */ }
+  }
+  return { text: '', provider: 'none' };
+}
+
 export default async function handler(req) {
   const origin = req.headers.get('origin');
   if (origin) {
@@ -873,7 +1036,7 @@ export default async function handler(req) {
   } catch { return json({ success: false, error: 'Invalid JSON body.' }, 400); }
 
   const action = String(input.action || '');
-  if (!['session', 'logout', 'create_room', 'join_room', 'send', 'poll', 'history', 'attachment_prepare', 'attachment_complete', 'call_presence', 'call_lookup', 'call_invite', 'call_signal'].includes(action)) {
+  if (!['session', 'logout', 'create_room', 'join_room', 'send', 'poll', 'history', 'attachment_prepare', 'attachment_complete', 'call_presence', 'call_lookup', 'call_invite', 'call_signal', 'call_tts', 'call_stt'].includes(action)) {
     return json({ success: false, error: 'Invalid action.' }, 400);
   }
   const cfg = runtimeEnv();
@@ -909,6 +1072,24 @@ export default async function handler(req) {
         return json(await finalizeDirectAttachment(cfg, user, nickname, input, uploadRoomId), 200, {}, cookies);
       } catch (error) {
         return json({ success: false, error: error.message || 'Attachment upload failed.' }, error.status || 503, {}, cookies);
+      }
+    }
+
+    if (action === 'call_tts') {
+      try {
+        const out = await synthesizeCallTts(input.text);
+        return json({ success: true, ...out }, 200, {}, cookies);
+      } catch (error) {
+        return json({ success: false, error: error.message || 'TTS failed.' }, error.status || 502, {}, cookies);
+      }
+    }
+
+    if (action === 'call_stt') {
+      try {
+        const out = await transcribeCallStt(input.audioBase64, input.mimeType);
+        return json({ success: true, ...out }, 200, {}, cookies);
+      } catch (error) {
+        return json({ success: false, error: error.message || 'STT failed.' }, error.status || 502, {}, cookies);
       }
     }
 
