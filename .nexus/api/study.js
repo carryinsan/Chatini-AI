@@ -27,7 +27,7 @@
 export const config = { runtime: 'edge' };
 export const maxDuration = 300;
 
-import chatHandler from './chat1.js';
+import chatHandler from './chat.js';
 import researchHandler from './research.js';
 import presentationHandler from './presentation.js';
 import { POST as visualPost } from './image.js';

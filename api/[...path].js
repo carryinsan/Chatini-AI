@@ -33,7 +33,7 @@ const MODULES = {
   // Note: .nexus/api/safe.js is an internal safety/helper library, intentionally not a public HTTP route.
   'brain-map': () => import('../.nexus/api/brain-map.js'),
   'chat': () => import('../.nexus/api/chat.js'),
-  'chat1': () => import('../.nexus/api/chat1.js'),
+  'chat1': () => import('../.nexus/api/chat.js'), // legacy alias -> chat.js
   'chatshare': () => import('../.nexus/api/chatshare.js'),
   'drive': () => import('../.nexus/api/drive.js'),
   'image': () => import('../.nexus/api/image.js'),

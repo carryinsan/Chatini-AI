@@ -1,15 +1,4 @@
-
-function buildCompactDeviceDirective(caps, deviceContext = '') {
-  if (!caps || typeof caps !== 'object' || !caps.online) return '';
-  const p = caps.perms || {};
-  const granted = Object.keys(p).filter(k => p[k] === 1 || p[k] === true).join(',') || 'none';
-  const missing = Object.keys(p).filter(k => p[k] === 0 || p[k] === false).join(',') || 'none';
-  const ctxBlock = deviceContext ? `\n\n[LIVE_DEVICE_DATA_FETCHED]\n${String(deviceContext).slice(0, 4200)}` : '';
-  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has LOCAL_FILE_CONTENT, read and summarize/explain/answer directly from that content right now (NEVER say you only found the file; do NOT call slow external sandbox tools).
-- After any autonomous_call or call_sim, Klyq automatically verifies that the call has ended and cleans up audio/mic.\n- NEVER emit save_file or whatsapp_send for a future scheduled time; only execute real-time phone actions when the user asks to do them RIGHT NOW.
-- STRICT MESSAGE FIDELITY (NEVER BE OVERSMART): For whatsapp_send and send_sms (with or without files), write ONLY the exact message the user told you to say. Do NOT add unrequested greetings, fluff, long summaries, emojis, or "Sent via Arix" signatures. If the user only asked to send a file with no extra message, keep message short and plain (just the document title).
-- If user asks to research/create a document and send it to a contact right now, emit save_file(name, content) with a single clean extension (e.g. .pdf or .txt, NEVER .pptx or .pdf.pptx) FIRST and THEN whatsapp_send(contact, message, filePath). Never attach a random old file.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
-}
+import { buildCompactDeviceDirective, ARIX_TOOL_SELECTION_GUIDE, ARIX_ANDROID_PERMISSION_CATALOG } from '../../lib/arix-android-capabilities.js';
 
 /**
  * Arix Pilot — Adaptive Multi-Pass Autonomous Task Engine (.nexus/api/pilot.js)
@@ -944,13 +933,40 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 10) {
     .map((s) => s.value);
 }
 
-async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls = [], waveIndex = 1, existingTitles = [], maxPagesPerWave = 10 }) {
-  const queries = await generateDistinctQueries(goal, seedQueries, waveIndex, existingTitles);
+function buildSmartSearchQueries(goal, todayIso) {
+  const clean = String(goal || '')
+    .split('[ARIX_ANDROID_DEVICE_ONLINE]')[0]
+    .replace(/\b(please|can you|could you|tell me|find me|find|give me|show me|get me|check|search for|look up|google)\b/gi, ' ')
+    .replace(/[^\w\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = clean || String(goal || '').slice(0, 80).trim();
+  const year = String(todayIso || new Date().toISOString().slice(0, 10)).slice(0, 4);
+  const monthYear = new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const isNews = /\b(news|headlines|breaking|current affairs|trending|today|latest)\b/i.test(goal || '');
+  const out = [];
+  if (base) out.push(base);
+  if (isNews) {
+    out.push(`${base} ${todayIso || year}`.trim());
+    out.push(`${base} latest updates ${monthYear}`.trim());
+    out.push(`top breaking ${base} today ${year}`.trim());
+  } else {
+    out.push(`${base} ${year}`.trim());
+    out.push(`${base} latest official`.trim());
+  }
+  return Array.from(new Set(out.map(q => q.replace(/\s+/g, ' ').trim()).filter(Boolean))).slice(0, 5);
+}
+
+async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls = [], waveIndex = 1, existingTitles = [], maxPagesPerWave = 10, lightweight = false }) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const queries = lightweight
+    ? Array.from(new Set([...(Array.isArray(seedQueries) ? seedQueries : []), ...buildSmartSearchQueries(goal, todayIso)].map(q => String(q || '').trim()).filter(Boolean))).slice(0, 6)
+    : await generateDistinctQueries(goal, seedQueries, waveIndex, existingTitles);
   const existingSet = new Set((existingUrls || []).map(normalizeUrlKey));
   const promptSignals = extractPromptSignals(goal);
 
-  // Run all 45-50 distinct queries concurrently in bounded batches of 15
-  const batches = await runWithConcurrency(queries, 15, (q) => discoverUrlsViaArixCrawler(q, 8));
+  // Fast lightweight wave (4-6 queries) vs Deep Research wave (30-50 queries)
+  const batches = await runWithConcurrency(queries, lightweight ? 6 : 15, (q) => discoverUrlsViaArixCrawler(q, lightweight ? 6 : 8));
 
   const candidateMap = new Map();
   let rawCandidates = 0;
@@ -1116,11 +1132,14 @@ async function handlePlan({ goal, history = [], focusMode = 'auto', depth = 'bal
 
   const todayIso = new Date().toISOString().slice(0, 10);
 
+  const hasAndroidDevice = String(goal || '').includes('[ARIX_ANDROID_DEVICE_ONLINE]');
   const systemPrompt = `You are the balanced, adaptive planning engine for Arix Klyq (today is ${todayIso}).
-CRITICAL RULE — LIGHTEST BEST PATHWAY FIRST (NEVER OVER-USE HEAVY RESEARCH!):
-- DEFAULT to "steps": [] (0-step instant direct answer) for ALL simple or everyday tasks: greetings, quick questions, concept explanations, homework help, rewriting, translating, drafting emails/messages, brainstorming, simple math, advice, summaries of pasted text, or direct phone commands!
-- Use "search_crawl" (fast 1-step web check) ONLY when a quick live fact is needed (today's weather, score, price, or a single recent event).
-- Use "delegate_research" ONLY when the user explicitly asks for deep research, a comprehensive multi-source report, a research PDF, or deep market/comparative analysis. NEVER send simple questions to "delegate_research"!
+${ARIX_TOOL_SELECTION_GUIDE}
+${hasAndroidDevice ? `\nANDROID PHONE BRIDGE IS LIVE:\n${ARIX_ANDROID_PERMISSION_CATALOG}\nFor pure phone actions (calls, WhatsApp, SMS, flashlight, brightness, volume, DND, battery, location, contacts, notifications, local files, open app, timers/alarms/reminders), return "steps": [] so the phone bridge executes immediately with ZERO wasted web search!` : ''}
+CRITICAL RULE — EXACT RIGHT TOOL AT THE EXACT RIGHT TIME:
+- ALWAYS use "search_crawl" (fast 1-step live web search with params: { "queries": [...], "lightweight": true }) whenever the user asks for latest news, headlines, today's updates, current events, weather, live prices/stocks/gold/crypto, match scores, recent releases, or anything that requires fresh web facts! NEVER answer live news/current-event queries from stale memory with "steps": []!
+- DEFAULT to "steps": [] (0-step instant direct answer) for timeless/offline tasks: greetings, concept explanations, homework help, rewriting, translating, drafting emails/messages, brainstorming, simple math, advice, summaries of pasted text, or direct Android phone commands!
+- Use "delegate_research" ONLY when the user explicitly asks for deep research, a comprehensive multi-source report, a research PDF, or deep market/comparative analysis. NEVER send simple news or quick questions to "delegate_research"!
 - Use "delegate_slides" ONLY when the user explicitly asks for a PPT, PPTX, slides, or presentation deck.
 - Use "coder_build" ONLY when the user explicitly asks for a full codebase or downloadable project ZIP.
 
@@ -1210,27 +1229,48 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
 
   const cleanGoalOnly = String(goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
   const goalLower = cleanGoalOnly.toLowerCase();
-  const explicitlyWantsResearch = /(deep\s+research|research\s+on|research\s+about|do\s+research|investigate|current\s+affairs|market\s+analysis|comprehensive\s+report|detailed\s+report|pdf\s+report|in-depth\s+analysis)/.test(goalLower);
-  const explicitlyWantsSlides = /(ppt|pptx|powerpoint|presentation|slide\s*deck|slides|pitch\s*deck)/.test(goalLower);
-  const needsFreshWebFact = /(latest|today|yesterday|this\s+week|current\s+price|stock\s+price|weather|score|news|2026|2027|who\s+won|release\s+date|live)/.test(goalLower);
+  const isLocalPhoneOnlyTask =
+    /\b(flashlight|torch|brightness|volume|dnd|do\s+not\s+disturb|battery|my\s+location|where\s+am\s+i|read\s+(?:my\s+)?notifications?|open\s+(?:app|whatsapp|youtube|instagram|chrome|camera|settings|spotify|maps)|call\s+\w+|dial\s+\w+|send\s+(?:a\s+)?(?:whatsapp|sms|message|text)|bluetooth|from\s+my\s+phone|on\s+my\s+phone|in\s+my\s+phone)\b/.test(goalLower) &&
+    !/\b(latest\s+news|news|research|weather|stock\s+price|gold\s+rate|search\s+online|find\s+online|ppt|slides)\b/.test(goalLower);
+  const explicitlyWantsResearch = /\b(deep\s+research|research\s+on|research\s+about|do\s+research|investigate|market\s+analysis|comprehensive\s+report|detailed\s+report|pdf\s+report|in-depth\s+analysis)\b/.test(goalLower);
+  const explicitlyWantsSlides = /\b(ppt|pptx|powerpoint|presentation|slide\s*deck|slides|pitch\s*deck)\b/.test(goalLower);
+  const needsFreshWebFact = !isLocalPhoneOnlyTask && /\b(latest|news|headlines?|breaking|trending|current\s+affairs|current\s+events?|what(?:'s| is)\s+happening|what\s+happened|today(?:'s)?|yesterday|this\s+week|this\s+month|recent(?:ly)?|right\s+now|currently|current\s+price|stock\s+price|share\s+price|gold\s+(?:rate|price)|bitcoin|crypto\s+price|exchange\s+rate|weather|forecast|score|match\s+result|standings|who\s+won|release\s+date|election|live\s+updates?|search\s+(?:the\s+web|online|for)|look\s+up|find\s+online|check\s+online|google|2026|2027)\b/.test(goalLower);
   const isSimpleDirectTask =
-    !explicitlyWantsResearch &&
-    !explicitlyWantsSlides &&
-    !needsFreshWebFact &&
-    !attachments.length &&
-    cleanGoalOnly.length < 220 &&
-    !/(zip|codebase|web\s+app|website|study\s+pack|flashcards|excel|xlsx|docx|word\s+doc)/.test(goalLower);
+    isLocalPhoneOnlyTask || (
+      !explicitlyWantsResearch &&
+      !explicitlyWantsSlides &&
+      !needsFreshWebFact &&
+      !attachments.length &&
+      cleanGoalOnly.length < 220 &&
+      !/\b(zip|codebase|web\s+app|website|study\s+pack|flashcards|excel|xlsx|docx|word\s+doc)\b/.test(goalLower)
+    );
 
-  // SMART BALANCED GUARD: Never route simple everyday tasks to heavy research!
+  // SMART BALANCED GUARD:
+  // 1) Never route simple everyday or local-phone tasks to web search or heavy research.
+  // 2) Downgrade unrequested heavy delegate_research to fast lightweight search_crawl.
+  // 3) MANDATORY LIVE SEARCH GUARD: Whenever the user asks for latest news / live facts, ALWAYS run fast search_crawl!
   if (isSimpleDirectTask) {
     steps = steps.filter((s) => s.type !== 'delegate_research' && s.type !== 'oracle_research' && s.type !== 'search_crawl');
   } else if (!explicitlyWantsResearch && steps.some((s) => s.type === 'delegate_research')) {
-    // Downgrade unrequested heavy delegate_research to lightweight 1-step search_crawl!
     const scMeta = getStepPhaseMeta('search_crawl');
     steps = steps.map((s) => s.type === 'delegate_research'
-      ? { ...s, type: 'search_crawl', phase: scMeta.phase, phaseLabel: scMeta.phaseLabel, toolLabel: scMeta.toolLabel, label: 'Checking live sources', params: { queries: [extractCleanTopic(cleanGoalOnly)] } }
+      ? { ...s, type: 'search_crawl', phase: scMeta.phase, phaseLabel: scMeta.phaseLabel, toolLabel: scMeta.toolLabel, label: 'Searching latest live sources', params: { queries: buildSmartSearchQueries(cleanGoalOnly, todayIso), lightweight: true } }
       : s
     );
+  }
+  if (needsFreshWebFact && !explicitlyWantsResearch && !steps.some((s) => s.type === 'search_crawl' || s.type === 'delegate_research')) {
+    const scMeta = getStepPhaseMeta('search_crawl');
+    steps.unshift({
+      id: `s_web_${Date.now().toString(36)}`,
+      type: 'search_crawl',
+      phase: scMeta.phase,
+      phaseLabel: scMeta.phaseLabel,
+      toolLabel: scMeta.toolLabel,
+      label: 'Searching latest live sources',
+      params: { queries: buildSmartSearchQueries(cleanGoalOnly, todayIso), lightweight: true },
+      status: 'pending',
+      note: ''
+    });
   }
 
   if (explicitlyWantsResearch && !steps.some((s) => s.type === 'delegate_research')) {
@@ -1378,7 +1418,8 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '', s
         const seedQueries = Array.isArray(step.params?.queries) ? step.params.queries : [];
         const existingUrls = (state.sources || []).map((s) => s.url);
         const existingTitles = (state.sources || []).map((s) => s.title).filter(Boolean);
-        const maxPages = state.depth === 'exhaustive' ? 12 : (state.depth === 'deep' ? 10 : 8);
+        const isLightweightSearch = Boolean(step.params?.lightweight);
+        const maxPages = isLightweightSearch ? 6 : (state.depth === 'exhaustive' ? 12 : (state.depth === 'deep' ? 10 : 8));
 
         const wave = await runHighPrecisionSearchWave({
           goal: state.originalPrompt || state.goal,
@@ -1386,7 +1427,8 @@ async function handleStep({ state: rawState, attachments = [], steerNote = '', s
           existingUrls,
           waveIndex: currentWave,
           existingTitles,
-          maxPagesPerWave: maxPages
+          maxPagesPerWave: maxPages,
+          lightweight: isLightweightSearch
         });
 
         state.crawlWaves = currentWave;

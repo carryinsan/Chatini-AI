@@ -5319,39 +5319,10 @@ function parseRichText(content, isStreaming = false, msgId = null) {
         }
     }
 
-    // 4. Render completed thinking blocks into collapsible details menus
-    cleanText = cleanText.replace(/<think_s>([\s\S]*?)<think_e>/gi, (match, innerContent) => {
-        return `\n\n<details class="group my-3 w-full bg-gray-50/50 rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
-<summary class="flex items-center justify-between cursor-pointer list-none outline-none p-3 px-4 hover:bg-gray-100 transition-colors select-none">
-<div class="flex items-center gap-2.5">
-<i class="ph-bold ph-brain text-gray-400"></i>
-<span class="text-[13px] font-semibold text-gray-500">Thinking...</span>
-</div>
-<i class="ph-bold ph-caret-down text-gray-400 text-xs group-open:rotate-180 transition-transform"></i>
-</summary>
-<div class="p-4 pt-2 text-[13px] text-gray-500 font-mono leading-relaxed bg-white/50 border-t border-gray-100">
-${marked.parse(innerContent.trim())}
-</div>
-</details>\n\n`;
-    });
-
-    // 5. Active streaming state
+    // 4. Legacy Thinking blocks removed — replaced by PRISM/CLAMP/ESCR/LATCH/AIRLOCK/PULSE. Strip any stray tags silently.
+    cleanText = cleanText.replace(/<think_s>[\s\S]*?<think_e>/gi, '');
     if (isStreaming && cleanText.includes('<think_s>')) {
-        const parts = cleanText.split('<think_s>');
-        const beforeContent = parts[0];
-        const unclosedContent = parts.slice(1).join('<think_s>');
-
-        cleanText = beforeContent + `\n\n<div class="my-3 w-full bg-gray-50/50 rounded-2xl border border-gray-200 shadow-sm overflow-hidden animate-pulse">
-<div class="flex items-center justify-between p-3 px-4 select-none">
-<div class="flex items-center gap-2.5">
-<i class="ph-bold ph-brain text-gray-400 animate-pulse"></i>
-<span class="text-[13px] font-semibold text-gray-500">Thinking...</span>
-</div>
-</div>
-<div class="p-4 pt-2 text-[13px] text-gray-400 font-mono leading-relaxed bg-white/50 border-t border-gray-100">
-${marked.parse(unclosedContent.trim())}
-</div>
-</div>\n\n`;
+        cleanText = cleanText.split('<think_s>')[0];
     }
 
     markdownContent = cleanText;
@@ -9471,7 +9442,7 @@ if (
         if (oracleAborted) {
             return;
         }
-        // Never fall through from Research mode into normal chat (/api/chat1)
+        // Never fall through from Research mode into normal chat (/api/chat)
         return;
     }
     
@@ -9590,7 +9561,7 @@ if (
             window.ArixV5Bridge.hideWelcomeWidgets();
         }
 
-        const response = await fetch('/api/chat1', {
+        const response = await fetch('/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: originAbortController.signal,
@@ -15853,7 +15824,7 @@ window.downloadWorkspaceZip = async function() {
     }
 
     async function executeWorkflowStepViaApi(stepPrompt) {
-        const res = await fetch('/api/chat1', {
+        const res = await fetch('/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

@@ -28,7 +28,7 @@
 export const config = { runtime: 'edge' };
 export const maxDuration = 300;
 
-import chatHandler from './chat1.js';
+import chatHandler from './chat.js';
 import researchHandler from './research.js';
 import appBuilderHandler from './app-builder.js';
 import { verifyAndLimit } from './auth.js';
