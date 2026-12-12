@@ -1798,7 +1798,7 @@
           <div class="composer-bar">
             <div class="composer-controls">
               <input type="file" id="pilot-file-input" multiple style="display:none;" accept="image/*,application/pdf,audio/*,video/*,.txt,.md,.csv,.tsv,.json,.xml,.xlsx,.docx,.pptx,.js,.mjs,.ts,.tsx,.jsx,.py,.html,.css,.sql,.yml,.yaml,.sh,.log,.toml" />
-              <button class="mini-btn" onclick="document.getElementById('pilot-file-input').click()" title="Attach images, PDFs, audio, video, spreadsheets, or code">
+              <button type="button" class="mini-btn" onclick="window.arixOpenAttachPicker()" title="Attach images, PDFs, audio, video, spreadsheets, or code">
                 <i class="ph-bold ph-paperclip"></i> Attach
               </button>
               <button type="button" class="mini-btn" onclick="window.openArixOpsPanel('scheduled')" title="Scheduled Tasks"><i class="ph-bold ph-clock"></i> Scheduled</button>
@@ -3130,6 +3130,19 @@
       e.target.value = '';
     });
 
+    // Native Android APK Attachment Bridge (works even when Android WebView blocks <input type="file">)
+    window.arixAttachNativeFile = function(fileObj) {
+      if (!fileObj || !fileObj.name) return false;
+      pendingAttachments.push({
+        name: String(fileObj.name),
+        type: String(fileObj.type || 'text/plain'),
+        size: Number(fileObj.size || 0),
+        base64: String(fileObj.base64 || '')
+      });
+      renderAttachmentChips();
+      return true;
+    };
+
     // Drag & drop + Clipboard image paste for seamless multimodality
     const composerCardEl = document.getElementById('composer-card');
     if (composerCardEl) {
@@ -3629,43 +3642,275 @@
     <div id="arix-ops-body" style="font-size:13px;line-height:1.5;color:#334155;">Loading…</div>
   </div>
 </div>
+<style>
+@keyframes arixSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.arix-wf-spinner {
+  display: inline-block; width: 12px; height: 12px;
+  border: 2px solid #cbd5e1; border-top-color: #2563eb;
+  border-radius: 50%; animation: arixSpin 0.8s linear infinite;
+  vertical-align: -2px; margin-right: 6px;
+}
+
+/* Ultra Mobile-Adaptive Layout for Android WebView & Small Screens */
+@media (max-width: 640px) {
+  html, body { height: 100dvh; overflow-x: hidden; -webkit-text-size-adjust: 100%; }
+  .pilot-shell, .pilot-main { height: 100dvh; max-height: 100dvh; }
+  .topbar { padding: 10px 12px !important; gap: 8px !important; }
+  .stream-scroll { padding: 12px 10px 16px !important; }
+  .msg-assistant, .msg-user { padding: 14px 13px !important; border-radius: 16px !important; font-size: 14.5px !important; }
+  .composer-wrap {
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .composer-card { border-radius: 18px !important; padding: 10px !important; }
+  #pilot-input, .composer-textarea {
+    font-size: 16px !important;
+    min-height: 44px !important;
+    max-height: 120px !important;
+  }
+  .composer-bar, .composer-footer {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+  }
+  .composer-controls, .composer-tools-left, .composer-actions-left {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px !important;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .composer-controls::-webkit-scrollbar, .composer-tools-left::-webkit-scrollbar, .composer-actions-left::-webkit-scrollbar { display: none; }
+  .mini-btn, .select-pill {
+    flex: 0 0 auto !important;
+    min-height: 36px !important;
+    font-size: 12.5px !important;
+    padding: 6px 10px !important;
+    white-space: nowrap !important;
+  }
+  #pilot-send-btn {
+    width: 100% !important;
+    min-height: 44px !important;
+    justify-content: center !important;
+    font-size: 14.5px !important;
+    border-radius: 12px !important;
+  }
+  #arix-ops-drawer {
+    align-items: flex-end !important;
+    padding: 0 !important;
+  }
+  #arix-ops-drawer > div {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: 85dvh !important;
+    border-radius: 20px 20px 0 0 !important;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+</style>
 <script>
+let _arixOpsRefreshTimer = null;
 window.openArixOpsPanel = async function(tab) {
   const drawer = document.getElementById('arix-ops-drawer');
   const title = document.getElementById('arix-ops-title');
   const body = document.getElementById('arix-ops-body');
   if (!drawer || !body) return;
   drawer.style.display = 'flex';
-  title.textContent = tab === 'phone' ? 'Connected Phone & Receipts' : 'Scheduled Tasks';
-  body.textContent = 'Loading…';
-  try {
-    const res = await fetch('/api/pilot', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: tab === 'phone' ? 'devices_list' : 'workflows_list' })
-    });
-    const data = await res.json();
-    if (tab === 'phone') {
-      const devs = data.devices || [];
-      const rcpts = data.receipts || [];
-      const devHtml = devs.length
-        ? devs.map(d => `<div style="padding:10px;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:8px;"><strong>${d.name}</strong> · <span style="color:${d.status==='online'?'#059669':'#d97706'};font-weight:700;">${d.status}</span></div>`).join('')
-        : '<div style="padding:10px;background:#f8fafc;border-radius:10px;margin-bottom:10px;">Open Arix inside the Android APK to connect your phone automatically.</div>';
-      const rcptHtml = rcpts.length
-        ? '<div style="margin-top:12px;font-weight:700;margin-bottom:6px;">Recent Verified Actions</div>' + rcpts.slice(0,8).map(r => `<div style="padding:8px 10px;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:6px;">${r.ok ? '✓' : '⚠'} <strong>${r.action}</strong> — ${r.message}</div>`).join('')
-        : '';
-      body.innerHTML = devHtml + rcptHtml;
-    } else {
-      const wfs = data.workflows || [];
-      body.innerHTML = wfs.length
-        ? wfs.map(w => `<div style="padding:12px;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:8px;"><div style="font-weight:700;">${w.objective}</div><div style="font-size:12px;color:#64748b;margin-top:4px;">Status: <strong>${w.status}</strong> · Time: ${new Date(w.nextRunAt).toLocaleString()}${w.requiresPhysicalDevice ? ' · 📱 Phone-on reminder 15m prior' : ' · ☁️ Runs in cloud'}</div><div style="margin-top:8px;display:flex;gap:8px;"><button onclick="window.updateArixWorkflow('${w.id}','paused')" style="border:none;background:#fef3c7;color:#92400e;border-radius:8px;padding:4px 10px;font-size:12px;font-weight:600;">Pause</button><button onclick="window.updateArixWorkflow('${w.id}','cancelled')" style="border:none;background:#fee2e2;color:#991b1b;border-radius:8px;padding:4px 10px;font-size:12px;font-weight:600;">Cancel</button></div></div>`).join('')
-        : '<div style="padding:12px;background:#f8fafc;border-radius:10px;">No scheduled tasks yet. Try saying: "Research AI trends, create a deck, and send it at 7 PM."</div>';
+  title.textContent = tab === 'phone' ? 'Connected Phone & Receipts' : 'Scheduled & Done Reminders';
+  if (!body.dataset.loaded) body.innerHTML = '<div style="padding:12px;"><span class="arix-wf-spinner"></span>Loading…</div>';
+  if (_arixOpsRefreshTimer) { clearInterval(_arixOpsRefreshTimer); _arixOpsRefreshTimer = null; }
+
+  const renderPanel = async () => {
+    if (drawer.style.display === 'none') {
+      if (_arixOpsRefreshTimer) { clearInterval(_arixOpsRefreshTimer); _arixOpsRefreshTimer = null; }
+      return;
     }
-  } catch (e) {
-    body.textContent = 'Could not load status right now.';
+    try {
+      const res = await fetch('/api/pilot', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: tab === 'phone' ? 'devices_list' : 'workflows_list' })
+      });
+      const data = await res.json();
+      body.dataset.loaded = '1';
+      if (tab === 'phone') {
+        const devs = data.devices || [];
+        const rcpts = data.receipts || [];
+        const devHtml = devs.length
+          ? devs.map(d => `<div style="padding:10px;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:8px;"><strong>${d.name}</strong> · <span style="color:${d.status==='online'?'#059669':'#d97706'};font-weight:700;">${d.status}</span></div>`).join('')
+          : '<div style="padding:10px;background:#f8fafc;border-radius:10px;margin-bottom:10px;">Open Arix inside the Android APK to connect your phone automatically.</div>';
+        const rcptHtml = rcpts.length
+          ? '<div style="margin-top:12px;font-weight:700;margin-bottom:6px;">Recent Verified Actions</div>' + rcpts.slice(0,10).map(r => `<div style="padding:8px 10px;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:6px;font-size:13px;">${r.ok ? '✓' : '⚠'} <strong>${r.action}</strong> — ${r.message}</div>`).join('')
+          : '';
+        body.innerHTML = devHtml + rcptHtml;
+      } else {
+        const wfs = data.workflows || [];
+        const rems = data.completionReminders || [];
+        const activeSet = new Set(['scheduled', 'preparing', 'ready_to_send', 'waiting_for_device', 'dispatched']);
+        const statusLabel = (w) => {
+          if (w.status === 'completed') return '<span style="color:#059669;font-weight:700;">✓ Completed</span>';
+          if (w.status === 'failed') return '<span style="color:#dc2626;font-weight:700;">⚠ Failed</span>';
+          if (w.status === 'paused') return '<span style="color:#d97706;font-weight:700;">⏸ Paused</span>';
+          if (w.status === 'cancelled') return '<span style="color:#64748b;font-weight:700;">Cancelled</span>';
+          if (w.status === 'preparing') return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Preparing silently in background…</span>';
+          if (w.status === 'ready_to_send') return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Ready · Sending silently at scheduled time…</span>';
+          if (w.status === 'waiting_for_device') return '<span style="color:#d97706;font-weight:700;"><span class="arix-wf-spinner"></span>Syncing with background phone…</span>';
+          return '<span style="color:#2563eb;font-weight:700;"><span class="arix-wf-spinner"></span>Scheduled · Runs silently with screen off</span>';
+        };
+        const wfHtml = wfs.length
+          ? wfs.map(w => {
+              const isActive = activeSet.has(w.status);
+              const prepNote = w.prepStatus === 'ready' ? ' · ✓ File ready' : (w.needsPrep ? ' · 🔬 Silent auto-prep 10m before' : '');
+              return `<div style="padding:12px;border:1px solid ${isActive ? '#bfdbfe' : '#e2e8f0'};background:${isActive ? '#f8fbff' : '#ffffff'};border-radius:12px;margin-bottom:8px;">
+                <div style="font-weight:700;font-size:13.5px;">${w.objective}</div>
+                <div style="font-size:12px;color:#475569;margin-top:5px;">${statusLabel(w)}</div>
+                <div style="font-size:11.5px;color:#64748b;margin-top:3px;">Time: ${new Date(w.nextRunAt).toLocaleString()}${prepNote}</div>
+                ${isActive ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+                  <button onclick="window.updateArixWorkflow('${w.id}','paused')" style="border:none;background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">Pause</button>
+                  <button onclick="window.updateArixWorkflow('${w.id}','cancelled')" style="border:none;background:#fee2e2;color:#991b1b;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">Cancel</button>
+                </div>` : ''}
+              </div>`;
+            }).join('')
+          : '<div style="padding:12px;background:#f8fafc;border-radius:10px;font-size:13px;">No scheduled tasks yet. Try: "Research stars and send the PDF to Allen at 7 PM."</div>';
+
+        const unseenCount = rems.filter(r => !r.seen).length;
+        const remHtml = rems.length
+          ? `<div style="margin-top:14px;display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+              <strong style="font-size:13px;">✓ Completed Task Reminders (${rems.length})</strong>
+              ${unseenCount > 0 ? `<button onclick="window.ackArixReminders()" style="border:none;background:#e0f2fe;color:#0369a1;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;">Mark All Read</button>` : ''}
+            </div>` + rems.slice(0, 12).map(r => `<div style="padding:10px;border:1px solid ${r.seen ? '#e2e8f0' : '#86efac'};background:${r.seen ? '#ffffff' : '#f0fdf4'};border-radius:10px;margin-bottom:6px;font-size:12.5px;">
+              <div style="font-weight:700;color:#065f46;">✓ ${r.objective}</div>
+              <div style="color:#475569;margin-top:2px;">${r.detail}${r.filename ? ` · 📄 ${r.filename}` : ''}</div>
+              <div style="font-size:11px;color:#64748b;margin-top:2px;">Done: ${new Date(r.completedAt).toLocaleString()}</div>
+            </div>`).join('')
+          : '';
+
+        body.innerHTML = wfHtml + remHtml;
+      }
+    } catch (e) {
+      body.textContent = 'Could not load status right now.';
+    }
+  };
+
+  await renderPanel();
+  if (tab === 'scheduled') {
+    _arixOpsRefreshTimer = setInterval(renderPanel, 6000);
   }
 };
+window.ackArixReminders = async function() {
+  await fetch('/api/pilot', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'reminders_ack' })
+  });
+  window.openArixOpsPanel('scheduled');
+};
+window.arixOpenAttachPicker = function() {
+  const hasApk = typeof window.ArixDevice !== 'undefined' && typeof window.ArixDevice.executeAction === 'function';
+  if (!hasApk) {
+    const inp = document.getElementById('pilot-file-input');
+    if (inp) inp.click();
+    return;
+  }
+  const drawer = document.getElementById('arix-ops-drawer');
+  const title = document.getElementById('arix-ops-title');
+  const body = document.getElementById('arix-ops-body');
+  if (!drawer || !body) {
+    const inp = document.getElementById('pilot-file-input');
+    if (inp) inp.click();
+    return;
+  }
+  drawer.style.display = 'flex';
+  title.textContent = 'Attach File from Phone';
+  body.innerHTML = `
+    <div style="display:flex;gap:8px;margin-bottom:10px;">
+      <input id="arix-apk-file-q" type="text" placeholder="Search files (e.g. pdf, physics, ppt, notes)…" style="flex:1;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:15px;" />
+      <button type="button" onclick="window._arixSearchApkFiles()" style="border:none;background:#2563eb;color:#fff;border-radius:10px;padding:0 14px;font-weight:700;font-size:13px;cursor:pointer;">Find</button>
+    </div>
+    <div style="margin-bottom:10px;">
+      <button type="button" onclick="document.getElementById('pilot-file-input').click()" style="width:100%;border:1px dashed #94a3b8;background:#f8fafc;color:#334155;border-radius:10px;padding:9px;font-size:12.5px;font-weight:600;cursor:pointer;">Or Try System File Chooser</button>
+    </div>
+    <div id="arix-apk-file-list" style="display:flex;flex-direction:column;gap:8px;">
+      <div style="padding:10px;color:#64748b;font-size:13px;"><span class="arix-wf-spinner"></span>Scanning phone storage…</div>
+    </div>
+  `;
+  const qEl = document.getElementById('arix-apk-file-q');
+  if (qEl) {
+    qEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') window._arixSearchApkFiles(); });
+  }
+  window._arixSearchApkFiles('');
+};
+
+window._arixSearchApkFiles = function(forcedQuery) {
+  const listEl = document.getElementById('arix-apk-file-list');
+  const qEl = document.getElementById('arix-apk-file-q');
+  const query = typeof forcedQuery === 'string' ? forcedQuery : String(qEl ? qEl.value : '').trim();
+  if (!listEl) return;
+  try {
+    const raw = window.ArixDevice.executeAction(JSON.stringify({ action: 'search_file', params: { query } }));
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});
+    let files = [];
+    if (Array.isArray(parsed.files)) files = parsed.files;
+    else if (Array.isArray(parsed.results)) files = parsed.results;
+    else if (Array.isArray(parsed.data)) files = parsed.data;
+    else if (typeof parsed.message === 'string' && parsed.message.includes('/')) {
+      files = parsed.message.split(/\n+/).map(s => s.trim()).filter(s => s.includes('/')).map(p => ({ path: p, name: p.split('/').pop() }));
+    }
+    if (!files.length) {
+      listEl.innerHTML = '<div style="padding:12px;background:#f8fafc;border-radius:10px;font-size:13px;color:#64748b;">No matching files found. Try typing a filename keyword like "pdf", "doc", or "notes" (and make sure All Files Access is granted).</div>';
+      return;
+    }
+    window._arixApkFoundFiles = files.slice(0, 30);
+    listEl.innerHTML = window._arixApkFoundFiles.map((f, i) => {
+      const p = typeof f === 'string' ? f : (f.path || f.filePath || f.name || '');
+      const n = (typeof f === 'object' && f.name) ? f.name : String(p).split('/').pop() || 'file';
+      return `<button type="button" onclick="window._arixPickApkFile(${i})" style="text-align:left;padding:11px 12px;border:1px solid #e2e8f0;background:#fff;border-radius:12px;cursor:pointer;">
+        <div style="font-weight:700;font-size:13.5px;color:#0f172a;word-break:break-word;">📄 ${n}</div>
+        <div style="font-size:11.5px;color:#64748b;margin-top:2px;word-break:break-all;">${p}</div>
+      </button>`;
+    }).join('');
+  } catch (err) {
+    listEl.innerHTML = '<div style="padding:12px;background:#fef2f2;color:#991b1b;border-radius:10px;font-size:13px;">Could not read phone files. Please verify All Files Access permission is enabled.</div>';
+  }
+};
+
+window._arixPickApkFile = function(idx) {
+  const f = (window._arixApkFoundFiles || [])[idx];
+  if (!f) return;
+  const p = typeof f === 'string' ? f : (f.path || f.filePath || f.name || '');
+  const n = (typeof f === 'object' && f.name) ? f.name : String(p).split('/').pop() || 'attached-file.txt';
+  try {
+    const raw = window.ArixDevice.executeAction(JSON.stringify({ action: 'read_file', params: { path: p } }));
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});
+    const content = String(parsed.content || parsed.text || parsed.data || parsed.message || '');
+    const ext = n.split('.').pop().toLowerCase();
+    const mimeMap = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', csv: 'text/csv', json: 'application/json', md: 'text/markdown', html: 'text/html', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+    const mime = parsed.mimeType || mimeMap[ext] || 'text/plain';
+    let b64 = parsed.base64 || '';
+    if (!b64) {
+      try {
+        const bytes = new TextEncoder().encode(content || `[Local Android file attached: ${p}]`);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        b64 = btoa(bin);
+      } catch (_) {
+        b64 = btoa(unescape(encodeURIComponent(content.slice(0, 60000) || p)));
+      }
+    }
+    if (typeof window.arixAttachNativeFile === 'function') {
+      window.arixAttachNativeFile({ name: n, type: mime, size: content.length || 1024, base64: b64 });
+    }
+    const drawer = document.getElementById('arix-ops-drawer');
+    if (drawer) drawer.style.display = 'none';
+  } catch (err) {
+    alert('Could not attach this file: ' + (err?.message || 'Read error'));
+  }
+};
+
 window.updateArixWorkflow = async function(id, status) {
   await fetch('/api/pilot', {
     method: 'POST',

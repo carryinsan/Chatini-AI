@@ -3,7 +3,7 @@ function buildCompactDeviceDirective(caps, deviceContext = '') {
   if (!caps || typeof caps !== 'object' || !caps.online) return '';
   const p = caps.perms || {};
   const granted = Object.keys(p).filter(k => p[k] === 1 || p[k] === true).join(',') || 'none';
-  const missing = Object.keys(p).filter(k => k[k] === 0 || p[k] === false).join(',') || 'none';
+  const missing = Object.keys(p).filter(k => p[k] === 0 || p[k] === false).join(',') || 'none';
   const ctxBlock = deviceContext ? `\n\n[LIVE_DEVICE_DATA_FETCHED]\n${String(deviceContext).slice(0, 4200)}` : '';
   return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has a local file snippet, explain or summarize it directly right now (do NOT call slow external sandbox tools).\n- If user asks to research/create a document and send it to a contact, emit save_file(name, content) FIRST and THEN whatsapp_send(contact, message, filePath). Never send an empty message without saving the document first.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
 }
@@ -42,7 +42,8 @@ import {
   interpretMissionIntent,
   compileZeroDistortionPrompt,
   buildDynamicMissionGraph,
-  getReadyParallelNodes
+  getReadyParallelNodes,
+  detectMissionAmbiguities
 } from '../../lib/pilot/pilot-intent-graph.js';
 import {
   delegateToArixResearch,
@@ -58,6 +59,9 @@ import {
 } from '../../lib/pilot/pilot-verification-engine.js';
 import {
   listWorkflows,
+  listCompletionReminders,
+  addCompletionReminder,
+  markCompletionRemindersSeen,
   createDurableWorkflow,
   updateWorkflowState,
   processDueWorkflowsForOwner,
@@ -2130,7 +2134,7 @@ export default async function handler(req) {
   try {
     const ownerId = safeOwnerId(access);
     if (action === 'workflows_list') {
-      return jsonResponse({ ok: true, storageMode: getStorageMode(), workflows: await listWorkflows(ownerId) });
+      return jsonResponse({ ok: true, storageMode: getStorageMode(), workflows: await listWorkflows(ownerId), completionReminders: await listCompletionReminders(ownerId) });
     }
     if (action === 'workflow_create') {
       const wf = await createDurableWorkflow(ownerId, body?.workflow || body || {});
@@ -2140,6 +2144,60 @@ export default async function handler(req) {
       const updated = await updateWorkflowState(ownerId, String(body?.workflowId || ''), body?.patch || {});
       return jsonResponse({ ok: Boolean(updated), workflow: updated });
     }
+    if (action === 'workflow_complete') {
+      const wfId = String(body?.workflowId || '');
+      const ok = body?.ok !== false;
+      const detail = String(body?.detail || (ok ? 'Completed silently in background.' : 'Completed with partial issue.'));
+      const updated = await updateWorkflowState(ownerId, wfId, {
+        status: ok ? 'completed' : 'failed',
+        completedAt: new Date().toISOString()
+      });
+      const reminder = await addCompletionReminder(ownerId, {
+        workflowId: wfId,
+        objective: updated?.objective || String(body?.objective || 'Scheduled Task'),
+        detail,
+        filename: updated?.preparedFilename || String(body?.filename || '')
+      });
+      return jsonResponse({ ok: true, workflow: updated, reminder });
+    }
+    if (action === 'reminders_ack') {
+      const reminders = await markCompletionRemindersSeen(ownerId, body?.reminderId || null);
+      return jsonResponse({ ok: true, completionReminders: reminders });
+    }
+    if (action === 'workflow_run_prep') {
+      const wfId = String(body?.workflowId || '');
+      const list = await listWorkflows(ownerId);
+      const targetWf = list.find((w) => w.id === wfId);
+      if (!targetWf) return jsonResponse({ ok: false, error: 'Workflow not found.' }, 404);
+      if (targetWf.prepStatus === 'ready') {
+        return jsonResponse({ ok: true, alreadyReady: true, workflow: targetWf });
+      }
+      await updateWorkflowState(ownerId, wfId, { status: 'preparing', prepStatus: 'running' });
+      const prepPrompt = compileZeroDistortionPrompt('research', targetWf.objective, 'Prepare a complete, ready-to-send document before the scheduled delivery time.');
+      const researchOut = await delegateToArixResearch(req, prepPrompt, { depth: 'deep' });
+      const ver = verifyResearchOutput(researchOut);
+      const reportText = String(researchOut?.report || '').trim();
+      const safeName = String(targetWf.objective || 'Arix_Report')
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_|_$/g, '')
+        .slice(0, 40) + '.txt';
+      const updated = await updateWorkflowState(ownerId, wfId, {
+        status: 'ready_to_send',
+        prepStatus: reportText ? 'ready' : 'failed',
+        preparedFilename: safeName,
+        preparedSummary: reportText ? reportText.slice(0, 600) : 'Background prep finished with limited content.',
+        preparedContent: reportText.slice(0, 24000),
+        history: [
+          ...(targetWf.history || []),
+          {
+            at: new Date().toISOString(),
+            event: reportText ? 'background_prep_ready' : 'background_prep_degraded',
+            detail: ver.reason || 'Prepared deliverable before scheduled delivery time.'
+          }
+        ]
+      });
+      return jsonResponse({ ok: true, verified: ver.verified, workflow: updated });
+    }
     if (action === 'cron_tick') {
       const tick = await processDueWorkflowsForOwner(ownerId, Boolean(body?.deviceCapabilities?.online));
       return jsonResponse({ ok: true, storageMode: getStorageMode(), ...tick });
@@ -2147,6 +2205,24 @@ export default async function handler(req) {
     if (action === 'device_heartbeat') {
       const hb = await registerOrHeartbeatDevice(ownerId, body?.deviceCapabilities || body?.device || {});
       const tick = await processDueWorkflowsForOwner(ownerId, true);
+      // Silently auto-prepare 1 due pre-prep workflow in background (no user tap or screen wake needed!)
+      if (Array.isArray(tick.autoPrepDue) && tick.autoPrepDue.length > 0) {
+        const due = tick.autoPrepDue[0];
+        try {
+          await updateWorkflowState(ownerId, due.workflowId, { status: 'preparing', prepStatus: 'running' });
+          const prepPrompt = compileZeroDistortionPrompt('research', due.objective, 'Prepare a complete, ready-to-send document silently before scheduled delivery.');
+          const researchOut = await delegateToArixResearch(req, prepPrompt, { depth: 'deep' });
+          const reportText = String(researchOut?.report || '').trim();
+          const safeName = String(due.objective || 'Arix_Report').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) + '.txt';
+          await updateWorkflowState(ownerId, due.workflowId, {
+            status: 'ready_to_send',
+            prepStatus: reportText ? 'ready' : 'failed',
+            preparedFilename: safeName,
+            preparedSummary: reportText ? reportText.slice(0, 600) : 'Background prep completed.',
+            preparedContent: reportText.slice(0, 24000)
+          });
+        } catch (_) {}
+      }
       return jsonResponse({ ok: true, ...hb, ...tick });
     }
     if (action === 'devices_list') {
@@ -2197,7 +2273,9 @@ export default async function handler(req) {
           scheduledAt: parsedIntent.schedule.scheduledAt,
           timezone: parsedIntent.schedule.timezone,
           recurrence: parsedIntent.schedule.recurrence,
-          requiresPhysicalDevice: parsedIntent.requiresDevice
+          requiresPhysicalDevice: parsedIntent.requiresDevice,
+          needsPrep: Boolean(parsedIntent.needsResearch || parsedIntent.needsPdf || parsedIntent.needsSlides || parsedIntent.needsCode),
+          prepMinutesBefore: 10
         });
       }
       if (res?.state?.id) {
@@ -2210,7 +2288,13 @@ export default async function handler(req) {
         });
         await appendMissionEvent(ownerId, res.state.id, 'mission.created', { hasSchedule: Boolean(scheduledWorkflow) });
       }
-      return jsonResponse({ ...res, scheduledWorkflow, ambiguities, needsClarification: hasBlockingAmbiguity, storageMode: getStorageMode() });
+      const nativeAlarmPayload = scheduledWorkflow && parsedIntent.schedule ? {
+        workflowId: scheduledWorkflow.id,
+        time24h: parsedIntent.schedule.time24h,
+        jobType: parsedIntent.needsCall ? 'autonomous_call' : (parsedIntent.needsWhatsApp ? 'whatsapp_send' : 'pilot_task'),
+        brief: goal
+      } : null;
+      return jsonResponse({ ...res, scheduledWorkflow, nativeAlarmPayload, ambiguities, needsClarification: hasBlockingAmbiguity, storageMode: getStorageMode() });
     }
     if (action === 'step' || action === 'step_wave') {
       if (!body?.state || typeof body.state !== 'object') {
