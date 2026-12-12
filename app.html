@@ -1709,11 +1709,11 @@ main > header {
                     </div>
                     Workspace Agent
                 </button>
-                <a href="./pilot.html" class="w-full flex items-center gap-3 px-3 py-2 mt-0.5 rounded-xl transition-all text-sm font-semibold text-slate-900 bg-slate-50 hover:bg-indigo-50/80 border border-slate-200/80 hover:border-indigo-200 group" title="Open Arix Pilot — Autonomous Multi-Step Workspace">
+                <a href="./pilot.html" class="w-full flex items-center gap-3 px-3 py-2 mt-0.5 rounded-xl transition-all text-sm font-semibold text-slate-900 bg-slate-50 hover:bg-indigo-50/80 border border-slate-200/80 hover:border-indigo-200 group" title="Open Arix Klyq — Autonomous Multi-Step Workspace">
                     <div class="w-6 h-6 rounded-md flex items-center justify-center bg-slate-900 text-white group-hover:bg-indigo-800 transition-colors">
                         <i class="ph-bold ph-compass text-[13px]"></i>
                     </div>
-                    <span class="flex-1 text-left">Arix Pilot</span>
+                    <span class="flex-1 text-left">Arix Klyq</span>
                     <span class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">New</span>
                 </a>
                 <button id="studio-hub-btn" onclick="window.ArixInterconnect && window.ArixInterconnect.openStudioHub()" class="w-full flex items-center gap-3 px-3 py-2 mt-0.5 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent group" title="Open Studio Hub, quick utilities, and cross-studio deliverables (Alt+H)">
@@ -5107,7 +5107,7 @@ function renderHistoryList() {
                 <i class="${chat.pinned ? 'ph-fill ph-push-pin text-amber-500' : 'ph-bold ph-chat-circle'} ${chat.id === currentChatId && !chat.pinned ? 'text-theme-600' : (!chat.pinned ? 'text-gray-400' : '')} flex-shrink-0 text-lg"></i>
                 <div class="flex flex-col truncate min-w-0">
                     <span class="text-[13px] font-bold ${chat.id === currentChatId ? 'text-theme-900' : 'text-gray-700'} truncate">${safeTitle}</span>
-                    ${(chat.extId === 'arix_pilot' || chat.extra?.isArixPilot || String(chat.id || '').startsWith('pilot_')) ? '<span class="text-[9px] text-indigo-800 font-bold uppercase tracking-wide flex items-center gap-1"><i class="ph-bold ph-compass"></i> Arix Pilot</span>' : (chat.extId ? '<span class="text-[9px] text-purple-600 font-bold uppercase tracking-wide flex items-center gap-1"><i class="ph-bold ph-brain"></i> Active Ext</span>' : "")}
+                    ${(chat.extId === 'arix_pilot' || chat.extra?.isArixPilot || String(chat.id || '').startsWith('pilot_')) ? '<span class="text-[9px] text-indigo-800 font-bold uppercase tracking-wide flex items-center gap-1"><i class="ph-bold ph-compass"></i> Arix Klyq</span>' : (chat.extId ? '<span class="text-[9px] text-purple-600 font-bold uppercase tracking-wide flex items-center gap-1"><i class="ph-bold ph-brain"></i> Active Ext</span>' : "")}
                 </div>
             </div>
             <div class="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity relative z-20 shrink-0">

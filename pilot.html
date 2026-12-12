@@ -15,7 +15,7 @@
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
 
   <style>
     :root {
@@ -296,8 +296,7 @@
     .topbar {
       height: 60px;
       padding: 0 24px;
-      background: rgba(247, 246, 242, 0.9);
-      backdrop-filter: blur(10px);
+      background: #f7f6f2;
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -900,7 +899,7 @@
       position: fixed;
       inset: 0;
       background: rgba(15, 23, 42, 0.55);
-      backdrop-filter: blur(4px);
+      /* blur removed for smooth 60fps Android WebView */
       display: none;
       align-items: center;
       justify-content: center;
@@ -1721,6 +1720,19 @@
       font-size: 11px !important;
       padding: 3px 9px !important;
     }
+    .mini-btn.whatsapp-btn {
+      background: #ecfdf5;
+      color: #047857;
+      border-color: #a7f3d0;
+    }
+    .mini-btn.whatsapp-btn:hover {
+      background: #d1fae5;
+      border-color: #34d399;
+    }
+    .brand-mark {
+      background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 100%) !important;
+      color: #ffffff !important;
+    }
 
   </style>
 </head>
@@ -1732,7 +1744,7 @@
         <a href="./pilot.html" class="brand-lockup">
           <div class="brand-mark"><i class="ph-bold ph-compass"></i></div>
           <div>
-            <div class="brand-title">Arix</div>
+            <div class="brand-title">Arix Klyq</div>
             <div class="brand-sub">Autonomous Workspace</div>
           </div>
         </a>
@@ -1743,7 +1755,7 @@
 
       <div class="sidebar-actions">
         <button class="btn-primary" onclick="startNewMission()">
-          <i class="ph-bold ph-plus"></i> New Pilot Mission
+          <i class="ph-bold ph-plus"></i> New Klyq Mission
         </button>
         <a href="./app.html" class="btn-secondary">
           <i class="ph-bold ph-chat-circle-text"></i> Back to Arix Chat
@@ -1768,7 +1780,7 @@
           <button class="mobile-menu-btn" onclick="toggleSidebar()" title="Menu">
             <i class="ph-bold ph-list"></i>
           </button>
-          <div id="active-title" class="active-mission-title">New Pilot Mission</div>
+          <div id="active-title" class="active-mission-title">New Klyq Mission</div>
         </div>
         <div class="topbar-right">
           <span id="status-badge" class="status-badge">Ready</span>
@@ -2018,7 +2030,7 @@
         const nowIso = new Date().toISOString();
         const chatRow = {
           id: String(mission.id).slice(0, 160),
-          title: String(mission.title || 'New Pilot Mission').slice(0, 500),
+          title: String(mission.title || 'New Klyq Mission').slice(0, 500),
           extId: PILOT_EXT_ID,
           createdAt: mission.createdAt || nowIso,
           updatedAt: mission.updatedAt || nowIso,
@@ -2309,33 +2321,84 @@
     }
 
     function exportReportAsPdf(title, markdown, sources = []) {
-      const rendered = renderPilotMarkdown(markdown);
-      const sourcesHtml = sources.length
-        ? `<div class="pdf-sources"><h2>Sources</h2><ol>${sources.map((s) => `<li><a href="${escapeHtml(s.url)}">${escapeHtml(s.title || s.url)}</a></li>`).join('')}</ol></div>`
+      const cleanTitle = String(title || 'Arix Report').replace(/\.pdf$/i, '').trim() || 'Arix Report';
+      const pdfFilename = sanitizeDownloadFilename(cleanTitle, 'pdf');
+      const rendered = renderPilotMarkdown(markdown || '', sources || []);
+      const sourcesHtml = Array.isArray(sources) && sources.length
+        ? `<div style="margin-top:22px;padding-top:12px;border-top:1px solid #cbd5e1;font-size:12.5px;"><strong>Sources</strong><ol style="padding-left:18px;margin-top:6px;">${sources.map((s) => `<li><a href="${escapeHtml(s.url)}" target="_blank" rel="noopener">${escapeHtml(s.title || s.url)}</a></li>`).join('')}</ol></div>`
         : '';
-      const win = window.open('', '_blank', 'width=940,height=760');
-      if (!win) { alert('Please allow pop-ups to export the formatted PDF.'); return; }
-      win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
-        <style>
-          body{font-family:Georgia,'Times New Roman',serif;color:#111827;max-width:780px;margin:36px auto;padding:0 24px;line-height:1.68;font-size:14.5px;}
-          h1{font-size:28px;margin-bottom:8px;border-bottom:2px solid #1E3A8A;padding-bottom:10px;}
-          h2{font-family:-apple-system,sans-serif;font-size:18px;color:#1E3A8A;margin-top:24px;}
-          h3{font-family:-apple-system,sans-serif;font-size:15px;margin-top:18px;}
-          table{width:100%;border-collapse:collapse;margin:16px 0;font-family:-apple-system,sans-serif;font-size:12.5px;}
-          th,td{border:1px solid #CBD5E1;padding:8px 10px;text-align:left;}
-          th{background:#F1F5F9;}
-          pre{background:#F8FAFC;border:1px solid #E2E8F0;padding:12px;border-radius:8px;overflow-x:auto;font-size:12px;}
-          blockquote{border-left:3px solid #1E3A8A;margin:14px 0;padding:6px 14px;color:#475569;background:#F8FAFC;}
-          .pdf-meta{font-family:-apple-system,sans-serif;font-size:12px;color:#64748B;margin-bottom:22px;}
-          .pdf-sources{margin-top:32px;border-top:1px solid #CBD5E1;padding-top:12px;font-size:12.5px;}
-          @media print{body{margin:16mm;max-width:none;}}
-        </style></head><body>
-        <div class="pdf-meta">Prepared with Arix Pilot · ${new Date().toLocaleDateString()}</div>
-        ${rendered}${sourcesHtml}
-        <script>window.onload=function(){setTimeout(function(){window.print();},350);};<\/script>
-</body></html>`);
-      win.document.close();
+
+      const plainWithSources = String(markdown || '') + (Array.isArray(sources) && sources.length
+        ? '\n\nSources:\n' + sources.map((s, i) => `${i + 1}. ${s.title || s.url} - ${s.url}`).join('\n')
+        : '');
+
+      window.__arixLastPdfData = { title: cleanTitle, filename: pdfFilename, markdown: plainWithSources, renderedHtml: rendered + sourcesHtml };
+
+      const hasApk = Boolean(window.ArixDevice && typeof window.ArixDevice.executeAction === 'function');
+      const actionBar = `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #e2e8f0;">
+          ${hasApk
+            ? `<button type="button" onclick="window._arixSaveCurrentPdfToPhone()" style="border:none;background:#1e3a8a;color:#fff;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;">Save to Phone</button>`
+            : `<button type="button" onclick="window._arixDownloadCurrentPdf()" style="border:none;background:#1e3a8a;color:#fff;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;">Download .PDF</button>
+               <button type="button" onclick="window._arixPrintCurrentPdf()" style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:600;cursor:pointer;">Print / Save PDF</button>`}
+          <button type="button" onclick="window._arixOpenWhatsAppShareModal('pdf')" style="border:none;background:#059669;color:#fff;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;">Share PDF on WhatsApp</button>
+          <span id="arix-pdf-save-status" style="font-size:12.5px;color:#059669;align-self:center;font-weight:600;"></span>
+        </div>`;
+
+      // Open cleanly IN-APP (NEVER calls window.open('', '_blank') which opens a blank Chrome page on Android APK!)
+      openModal(pdfFilename, `${actionBar}<div style="font-size:14px;line-height:1.68;color:#0f172a;">${rendered}${sourcesHtml}</div>`);
     }
+
+    window._arixDownloadCurrentPdf = function () {
+      const d = window.__arixLastPdfData;
+      if (!d) return;
+      const pdfStr = typeof window.ArixBuildQuickPdf === 'function'
+        ? window.ArixBuildQuickPdf(d.title, d.markdown)
+        : d.markdown;
+      const blob = new Blob([pdfStr], { type: 'application/pdf' });
+      downloadBlob(blob, d.filename);
+    };
+
+    window._arixSaveCurrentPdfToPhone = async function () {
+      const d = window.__arixLastPdfData;
+      const statusEl = document.getElementById('arix-pdf-save-status');
+      if (!d) return;
+      if (statusEl) statusEl.textContent = 'Saving to phone…';
+      try {
+        const pdfStr = typeof window.ArixBuildQuickPdf === 'function'
+          ? window.ArixBuildQuickPdf(d.title, d.markdown)
+          : d.markdown;
+        if (typeof window.ArixSaveDocumentSafely === 'function') {
+          const res = await window.ArixSaveDocumentSafely(d.filename, pdfStr, d.markdown);
+          if (statusEl) {
+            statusEl.style.color = res.ok ? '#059669' : '#dc2626';
+            statusEl.textContent = res.ok ? `✓ Saved: ${res.filename}` : `⚠ ${res.message || 'Could not save'}`;
+          }
+        } else {
+          window._arixDownloadCurrentPdf();
+          if (statusEl) statusEl.textContent = '✓ Downloaded';
+        }
+      } catch (e) {
+        if (statusEl) { statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠ Save failed'; }
+      }
+    };
+
+    window._arixPrintCurrentPdf = function () {
+      const d = window.__arixLastPdfData;
+      if (!d) return;
+      // Use hidden iframe (never window.open blank tab!)
+      const iframe = document.createElement('iframe');
+      iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+      document.body.appendChild(iframe);
+      const doc = iframe.contentWindow.document;
+      doc.open();
+      doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(d.title)}</title><style>body{font-family:Georgia,serif;color:#111827;max-width:760px;margin:24px auto;padding:0 18px;line-height:1.65;font-size:14px;}h1,h2,h3{font-family:sans-serif;color:#1e3a8a;}table{width:100%;border-collapse:collapse;margin:14px 0;}th,td{border:1px solid #cbd5e1;padding:6px 8px;}</style></head><body><h1>${escapeHtml(d.title)}</h1>${d.renderedHtml}</body></html>`);
+      doc.close();
+      setTimeout(() => {
+        try { iframe.contentWindow.focus(); iframe.contentWindow.print(); } catch {}
+        setTimeout(() => iframe.remove(), 2000);
+      }, 250);
+    };
 
     function sanitizeDownloadFilename(rawName, ext = 'pptx') {
       const cleanExt = String(ext || 'pptx').toLowerCase().replace(/^\.+/, '').replace(/[^a-z0-9]/g, '') || 'pptx';
@@ -2377,7 +2440,7 @@
       }
       const pptx = new PptxGenJS();
       pptx.layout = 'LAYOUT_16x9';
-      pptx.title = deck.title || 'Arix Pilot Presentation';
+      pptx.title = deck.title || 'Arix Klyq Presentation';
       const primary = String(deck.theme?.primary || '#1E3A8A').replace('#', '');
       const accent = String(deck.theme?.accent || '#2563EB').replace('#', '');
       const bg = String(deck.theme?.background || '#F8FAFC').replace('#', '');
@@ -2451,7 +2514,12 @@
 
     function openPptPreview(deck) {
       if (!deck || !Array.isArray(deck.slides)) return;
-      const html = deck.slides.map((s, i) => `
+      window.__arixLastDeckData = deck;
+      const shareBar = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #e2e8f0;">
+        <button type="button" onclick="exportPptxDeck(window.__arixLastDeckData, sanitizeDownloadFilename(window.__arixLastDeckData?.title || 'presentation', 'pptx'))" style="border:none;background:#1e3a8a;color:#fff;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;">Download .PPTX</button>
+        <button type="button" onclick="window._arixOpenWhatsAppShareModal('pptx')" style="border:none;background:#059669;color:#fff;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;">Share PPTX on WhatsApp</button>
+      </div>`;
+      const html = shareBar + deck.slides.map((s, i) => `
         <div style="border:1px solid var(--border);border-radius:14px;padding:18px 20px;margin-bottom:14px;background:${i === 0 ? '#1E3A8A' : '#FFFFFF'};color:${i === 0 ? '#FFFFFF' : '#111827'};">
           <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;opacity:0.75;">Slide ${i + 1}${s.kicker ? ' · ' + escapeHtml(s.kicker) : ''}</div>
           <div style="font-size:19px;font-weight:700;margin:6px 0 10px;">${escapeHtml(s.title)}</div>
@@ -2523,7 +2591,7 @@
 
       countEl.textContent = String(pilots.length);
       if (!pilots.length) {
-        listEl.innerHTML = '<div style="padding:18px 12px;font-size:12.5px;color:var(--ink-muted);text-align:center;">Your saved Pilot missions will appear here and in your main Arix Chat sidebar.</div>';
+        listEl.innerHTML = '<div style="padding:18px 12px;font-size:12.5px;color:var(--ink-muted);text-align:center;">Your saved Klyq missions will appear here and in your main Arix Chat sidebar.</div>';
         return;
       }
 
@@ -2548,9 +2616,9 @@
       const inner = document.getElementById('stream-inner');
       inner.innerHTML = `
         <div class="welcome-card">
-          <div class="welcome-eyebrow"><i class="ph-bold ph-sparkle"></i> Arix</div>
+          <div class="welcome-eyebrow"><i class="ph-bold ph-sparkle"></i> Arix Klyq</div>
           <h1 class="welcome-heading">Hand off the whole job.<br/>Get back finished work.</h1>
-          <p class="welcome-lead">Describe your goal or attach images, PDFs, audio, or data files. Arix Pilot plans the steps, checks live sources, runs verified calculations, builds complete codebases or decks, and packages ready-to-use files while you watch.</p>
+          <p class="welcome-lead">Describe your goal or attach images, PDFs, audio, or data files. Arix Klyq plans the steps, checks live sources, runs verified calculations, builds complete codebases, PDFs, or PPTX decks, and shares them directly to WhatsApp while you watch.</p>
           <div class="starter-grid">
             <button class="starter-card" onclick="useStarter('Write a thorough executive research report comparing solid-state batteries and sodium-ion batteries in 2026, with verified sources, comparison tables, and a printable PDF.', 'research', 'deep')">
               <div class="starter-icon"><i class="ph-bold ph-magnifying-glass"></i></div>
@@ -2608,12 +2676,15 @@
                   <button class="mini-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'inspect')"><i class="ph-bold ph-folder-open"></i> Inspect Files</button>`;
         } else if (d.kind === 'pptx_deck') {
           btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'download')"><i class="ph-bold ph-download-simple"></i> Download PPTX</button>
-                  <button class="mini-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'preview')"><i class="ph-bold ph-eye"></i> Preview Slides</button>`;
+                  <button class="mini-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'preview')"><i class="ph-bold ph-eye"></i> Preview Slides</button>
+                  <button class="mini-btn whatsapp-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'whatsapp')"><i class="ph-bold ph-whatsapp-logo"></i> WhatsApp</button>`;
         } else if (d.kind === 'study_pack') {
           btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'study')"><i class="ph-bold ph-cards"></i> Open Flashcards &amp; Quiz</button>
-                  <button class="mini-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'pdf')"><i class="ph-bold ph-file-pdf"></i> Export PDF</button>`;
+                  <button class="mini-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'pdf')"><i class="ph-bold ph-file-pdf"></i> Export PDF</button>
+                  <button class="mini-btn whatsapp-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'whatsapp')"><i class="ph-bold ph-whatsapp-logo"></i> WhatsApp</button>`;
         } else if (d.kind === 'pdf_report') {
-          btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'pdf')"><i class="ph-bold ph-file-pdf"></i> Export PDF</button>`;
+          btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'pdf')"><i class="ph-bold ph-file-pdf"></i> Open / Export PDF</button>
+                  <button class="mini-btn whatsapp-btn" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'whatsapp')"><i class="ph-bold ph-whatsapp-logo"></i> WhatsApp</button>`;
         } else if (d.kind === 'binary_file') {
           btns = `<button class="mini-btn primary" onclick="triggerDeliverable('${escapeHtml(msgId)}', ${idx}, 'download')"><i class="ph-bold ph-download-simple"></i> Download File</button>`;
         } else if (d.kind === 'svg_visual') {
@@ -2840,7 +2911,7 @@
       const mission = getActiveMission();
       const msg = (mission?.messages || []).find((m) => String(m.id) === String(msgId));
       if (!msg) return;
-      exportReportAsPdf(mission.title || 'Arix Pilot Report', msg.content || '', msg.pilotPayload?.sources || msg.sources || []);
+      exportReportAsPdf(mission.title || 'Arix Klyq Report', msg.content || '', msg.pilotPayload?.sources || msg.sources || []);
     };
 
     function buildSvgVisualsHtml(deliverables = []) {
@@ -2939,7 +3010,7 @@
       const badge = document.getElementById('status-badge');
 
       if (!mission || !Array.isArray(mission.messages) || !mission.messages.length) {
-        titleEl.textContent = mission?.title || 'New Pilot Mission';
+        titleEl.textContent = mission?.title || 'New Klyq Mission';
         if (!isRunning) {
           badge.className = 'status-badge';
           badge.textContent = 'Ready';
@@ -3007,6 +3078,22 @@
       const d = (payload.deliverables || [])[delivIdx];
       if (!d) return;
 
+      if (mode === 'whatsapp') {
+        if (d.kind === 'pptx_deck' || d.kind === 'pptx') {
+          window.__arixLastDeckData = payload.pptDeck || d.deck;
+          window._arixOpenWhatsAppShareModal('pptx');
+        } else {
+          const cleanTitle = String(d.title || mission.title || 'Arix Klyq Report').replace(/\.pdf$/i, '').trim();
+          window.__arixLastPdfData = {
+            title: cleanTitle,
+            filename: sanitizeDownloadFilename(cleanTitle, 'pdf'),
+            markdown: msg.content || '',
+            sources: payload.sources || msg.sources || []
+          };
+          window._arixOpenWhatsAppShareModal('pdf');
+        }
+        return;
+      }
       if (mode === 'pdf') {
         exportReportAsPdf(d.title || mission.title, msg.content || '', payload.sources || msg.sources || []);
         return;
@@ -3322,7 +3409,7 @@
           await new Promise((r) => setTimeout(r, 900));
           return callPilotApi(payload, attempt + 1);
         }
-        throw new Error(networkErr?.message || 'Network error while contacting Arix Pilot.');
+        throw new Error(networkErr?.message || 'Network error while contacting Arix Klyq.');
       }
       if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 1) {
         await new Promise((r) => setTimeout(r, 1000));
@@ -3631,12 +3718,32 @@
       if (closeBtn) closeBtn.style.display = open && window.innerWidth <= 900 ? 'inline-flex' : 'none';
     }
 
-    document.getElementById('pilot-input').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        handleSubmit();
-      }
-    });
+    const _pilotInputEl = document.getElementById('pilot-input');
+    const _composerCardEl = document.getElementById('composer-card');
+    if (_composerCardEl && _pilotInputEl) {
+      _composerCardEl.addEventListener('click', (e) => {
+        if (!e.target.closest('button, select, option, a, input')) {
+          _pilotInputEl.focus();
+        }
+      });
+    }
+    if (_pilotInputEl) {
+      let _resizeRaf = 0;
+      _pilotInputEl.addEventListener('input', () => {
+        if (_resizeRaf) return;
+        _resizeRaf = requestAnimationFrame(() => {
+          _resizeRaf = 0;
+          _pilotInputEl.style.height = 'auto';
+          _pilotInputEl.style.height = Math.min(130, Math.max(46, _pilotInputEl.scrollHeight)) + 'px';
+        });
+      }, { passive: true });
+      _pilotInputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          handleSubmit();
+        }
+      });
+    }
 
     // =========================================================================
     // BOOTSTRAP ON LOAD
@@ -3684,7 +3791,7 @@
     })();
   </script>
 
-<div id="arix-ops-drawer" style="display:none;position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,0.52);backdrop-filter:blur(4px);align-items:flex-end;justify-content:center;">
+<div id="arix-ops-drawer" style="display:none;position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,0.6);align-items:flex-end;justify-content:center;">
   <div style="width:100%;max-width:540px;max-height:78vh;overflow-y:auto;background:#ffffff;color:#0f172a;border-radius:20px 20px 0 0;padding:18px 20px 26px;box-shadow:0 -12px 36px rgba(0,0,0,0.2);">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
       <strong id="arix-ops-title" style="font-size:16px;">Scheduled &amp; Phone</strong>
@@ -3713,10 +3820,21 @@
     padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
   }
   .composer-card { border-radius: 18px !important; padding: 10px !important; }
+  .composer-wrap, .composer-card {
+    position: relative !important;
+    z-index: 30 !important;
+    pointer-events: auto !important;
+  }
   #pilot-input, .composer-textarea {
     font-size: 16px !important;
-    min-height: 44px !important;
-    max-height: 120px !important;
+    min-height: 48px !important;
+    max-height: 130px !important;
+    touch-action: manipulation !important;
+    -webkit-user-select: text !important;
+    user-select: text !important;
+    pointer-events: auto !important;
+    position: relative !important;
+    z-index: 31 !important;
   }
   .composer-bar, .composer-footer {
     display: flex !important;
@@ -3762,6 +3880,68 @@
 }
 </style>
 <script>
+window._arixOpenWhatsAppShareModal = function(kind) {
+  const isPptx = kind === 'pptx';
+  const item = isPptx ? window.__arixLastDeckData : window.__arixLastPdfData;
+  if (!item) return;
+  const label = isPptx ? 'PPTX Presentation' : 'PDF Document';
+  const itemTitle = item.title || (isPptx ? 'Arix Klyq Presentation' : 'Arix Klyq Report');
+  const hasApk = Boolean(window.ArixDevice && typeof window.ArixDevice.executeAction === 'function');
+  openModal(`Share ${label} on WhatsApp`, `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div style="padding:12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;font-size:13px;color:#065f46;">
+        <strong>${escapeHtml(itemTitle)}</strong><br/>
+        Arix Klyq packages a real <strong>.${isPptx ? 'pptx' : 'pdf'}</strong> file and shares it directly on WhatsApp.
+      </div>
+      ${hasApk ? `
+        <label style="font-size:12.5px;font-weight:700;color:#334155;">WhatsApp Contact Name (optional — leave blank to pick in WhatsApp)</label>
+        <input id="arix-wa-share-contact" type="text" placeholder="e.g. Allen, Mom, Rahul…" style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:15px;" />
+      ` : ''}
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button id="arix-wa-share-go" type="button" onclick="window._arixExecuteWhatsAppShare('${isPptx ? 'pptx' : 'pdf'}')" style="border:none;background:#059669;color:#fff;border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:700;cursor:pointer;">Send ${isPptx ? 'PPTX' : 'PDF'} on WhatsApp</button>
+        <span id="arix-wa-share-status" style="font-size:12.5px;color:#475569;font-weight:600;"></span>
+      </div>
+    </div>
+  `);
+};
+
+window._arixExecuteWhatsAppShare = async function(kind) {
+  const isPptx = kind === 'pptx';
+  const item = isPptx ? window.__arixLastDeckData : window.__arixLastPdfData;
+  const statusEl = document.getElementById('arix-wa-share-status');
+  const btn = document.getElementById('arix-wa-share-go');
+  const contactInput = document.getElementById('arix-wa-share-contact');
+  const contact = contactInput ? contactInput.value.trim() : '';
+  if (!item) return;
+  if (btn) btn.disabled = true;
+  if (statusEl) { statusEl.style.color = '#2563eb'; statusEl.textContent = 'Preparing real file…'; }
+  try {
+    if (typeof window.ArixShareArtifactOnWhatsApp !== 'function') {
+      throw new Error('WhatsApp share bridge unavailable.');
+    }
+    const res = await window.ArixShareArtifactOnWhatsApp(isPptx
+      ? { kind: 'pptx', title: item.title || 'Arix Klyq Presentation', filename: item.title || 'Arix_Klyq_Deck', deck: item, contact }
+      : { kind: 'pdf', title: item.title || 'Arix Klyq Report', filename: item.filename || 'Arix_Klyq_Report.pdf', markdown: item.markdown || '', sources: item.sources || [], contact }
+    );
+    if (res && res.ok) {
+      if (statusEl) {
+        statusEl.style.color = '#059669';
+        statusEl.textContent = res.mode === 'apk'
+          ? `✓ Sent ${res.filename} to ${res.contact} on WhatsApp`
+          : `✓ Ready to share ${res.filename} on WhatsApp`;
+      }
+    } else if (res && res.cancelled) {
+      if (statusEl) statusEl.textContent = 'Cancelled';
+    } else {
+      throw new Error('Could not complete share.');
+    }
+  } catch (e) {
+    if (statusEl) { statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠ ' + (e?.message || 'Share failed'); }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
 let _arixOpsRefreshTimer = null;
 window.openArixOpsPanel = async function(tab) {
   const drawer = document.getElementById('arix-ops-drawer');
@@ -3874,9 +4054,18 @@ window.openArixOpsPanel = async function(tab) {
     }
   };
 
-  await renderPanel();
-  if (tab === 'scheduled') {
-    _arixOpsRefreshTimer = setInterval(renderPanel, 6000);
+  let _hasActive = false;
+  const wrappedRender = async () => {
+    await renderPanel();
+    _hasActive = Boolean(body.querySelector('.arix-wf-spinner'));
+    if (!_hasActive && _arixOpsRefreshTimer) {
+      clearInterval(_arixOpsRefreshTimer);
+      _arixOpsRefreshTimer = null;
+    }
+  };
+  await wrappedRender();
+  if (tab === 'scheduled' && _hasActive) {
+    _arixOpsRefreshTimer = setInterval(wrappedRender, 15000);
   }
 };
 window.ackArixReminders = async function() {

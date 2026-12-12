@@ -100,7 +100,8 @@ export async function enforceAiEndpointAccess(req, {
     route = 'ai',
     userPerHour = 60,
     guestPerHour = 10,
-    requireAuth = false
+    requireAuth = false,
+    skipQuota = false
 } = {}) {
     if (req.method === 'OPTIONS') return { authorized: true, isGuest: false, user: null };
 
@@ -109,6 +110,15 @@ export async function enforceAiEndpointAccess(req, {
         authResult = await authenticateArixSession(req);
     } catch {
         authResult = { authenticated: false, user: null, session: null };
+    }
+
+    if (skipQuota || route === 'pilot' || route === 'klyq') {
+        return {
+            authorized: true,
+            isGuest: !(authResult.authenticated && authResult.user?.id),
+            user: authResult.user || null,
+            ip: getTrustedClientIp(req)
+        };
     }
 
     const hourBucket = Math.floor(Date.now() / 3600000);
