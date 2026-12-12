@@ -5,7 +5,8 @@ function buildCompactDeviceDirective(caps, deviceContext = '') {
   const granted = Object.keys(p).filter(k => p[k] === 1 || p[k] === true).join(',') || 'none';
   const missing = Object.keys(p).filter(k => p[k] === 0 || p[k] === false).join(',') || 'none';
   const ctxBlock = deviceContext ? `\n\n[LIVE_DEVICE_DATA_FETCHED]\n${String(deviceContext).slice(0, 4200)}` : '';
-  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has a local file snippet, explain or summarize it directly right now (do NOT call slow external sandbox tools).\n- NEVER emit save_file or whatsapp_send for a future scheduled time; only execute real-time phone actions when the user asks to do them RIGHT NOW.
+  return `\n\n[ARIX_ANDROID_DEVICE_ONLINE]\nYou have live native control of this Android phone.\nGranted: ${granted} | Missing: ${missing}\nEmit <arix_action>{"action":"...","params":{...}}</arix_action> to run ANY phone task in real time, then give a clear natural reply.\nCRITICAL COORDINATION RULES:\n- If [LIVE_DEVICE_DATA_FETCHED] has LOCAL_FILE_CONTENT, read and summarize/explain/answer directly from that content right now (NEVER say you only found the file; do NOT call slow external sandbox tools).
+- After any autonomous_call or call_sim, Klyq automatically verifies that the call has ended and cleans up audio/mic.\n- NEVER emit save_file or whatsapp_send for a future scheduled time; only execute real-time phone actions when the user asks to do them RIGHT NOW.
 - STRICT MESSAGE FIDELITY (NEVER BE OVERSMART): For whatsapp_send and send_sms (with or without files), write ONLY the exact message the user told you to say. Do NOT add unrequested greetings, fluff, long summaries, emojis, or "Sent via Arix" signatures. If the user only asked to send a file with no extra message, keep message short and plain (just the document title).
 - If user asks to research/create a document and send it to a contact right now, emit save_file(name, content) with a single clean extension (e.g. .pdf or .txt, NEVER .pptx or .pdf.pptx) FIRST and THEN whatsapp_send(contact, message, filePath). Never attach a random old file.\n- If user asks to forward the latest notification, include the ACTUAL notification text from [LIVE_DEVICE_DATA_FETCHED] inside whatsapp_send(contact, message), never generic text like "here is the latest notification".\n- If user says call someone AND tell/talk/explain/ask anything, ALWAYS use autonomous_call(contact, brief) so you speak live on speakerphone! Use call_sim(contact) ONLY for plain dialing.\n- set_brightness(level) & set_volume(level): integer 0-100. schedule_job(time24h, jobType, contact, brief): 24h HH:mm.\nAll actions: autonomous_call(contact,brief), call_sim(contact), whatsapp_send(contact,message,filePath), send_sms(contact,message), schedule_job(time24h,jobType,contact,brief), search_file(query), read_file(path), save_file(name,content), get_contacts(query), read_notifications(), open_app(appName), set_brightness(level), set_volume(level), set_dnd(enabled), flashlight(on), get_location(), get_battery(), check_permissions(), request_permission(id), speak(text), stop_all().${ctxBlock}`;
 }
@@ -43,8 +44,10 @@ import {
   storeSetJson
 } from '../../lib/pilot/pilot-store.js';
 import { buildFailsafePptxBuffer } from './pptx-export.js';
+import { parseConditionalRule, detectBuiltinRoutine, listSmartRules, createSmartRule, completeSmartRule, deleteSmartRule, updateSmartRuleStatus, BUILTIN_ROUTINES } from '../../lib/pilot/pilot-smart-automation.js';
 import {
   interpretMissionIntent,
+  parseReminderAlarmTimer,
   extractCleanTopic,
   compileZeroDistortionPrompt,
   buildDynamicMissionGraph,
@@ -1113,14 +1116,18 @@ async function handlePlan({ goal, history = [], focusMode = 'auto', depth = 'bal
 
   const todayIso = new Date().toISOString().slice(0, 10);
 
-  const systemPrompt = `You are the adaptive, non-rigid planning engine for Arix Pilot (today is ${todayIso}).
-CRITICAL RULE — NO COMPULSORY TOOLS:
-- Use tools ONLY when they genuinely improve factual freshness, deterministic calculation, code execution/verification, multimodal inspection, or real downloadable artifact creation.
-- If the user's request can be answered completely and accurately through direct reasoning, writing, editing, explanation, brainstorming, translation, or inline code without external tools (and focusMode is "auto"), return "steps": [] so Pilot goes directly to the high-precision writer pass!
+  const systemPrompt = `You are the balanced, adaptive planning engine for Arix Klyq (today is ${todayIso}).
+CRITICAL RULE — LIGHTEST BEST PATHWAY FIRST (NEVER OVER-USE HEAVY RESEARCH!):
+- DEFAULT to "steps": [] (0-step instant direct answer) for ALL simple or everyday tasks: greetings, quick questions, concept explanations, homework help, rewriting, translating, drafting emails/messages, brainstorming, simple math, advice, summaries of pasted text, or direct phone commands!
+- Use "search_crawl" (fast 1-step web check) ONLY when a quick live fact is needed (today's weather, score, price, or a single recent event).
+- Use "delegate_research" ONLY when the user explicitly asks for deep research, a comprehensive multi-source report, a research PDF, or deep market/comparative analysis. NEVER send simple questions to "delegate_research"!
+- Use "delegate_slides" ONLY when the user explicitly asks for a PPT, PPTX, slides, or presentation deck.
+- Use "coder_build" ONLY when the user explicitly asks for a full codebase or downloadable project ZIP.
 
-Available OPTIONAL step types (pick ONLY what this task truly needs):
-- "delegate_research": Hand over directly to Arix Research (Oracle 11.0 Deep Research Engine) for deep, source-backed investigation, current affairs, or comprehensive reports. ALWAYS prefer this for deep research! Params: { "topic": "clean research topic" }
-- "delegate_slides": Hand over directly to Arix Slides Studio V5 to design an executive presentation deck ready for .pptx / PDF export. ALWAYS prefer this whenever the user asks for slides, PPT, PPTX, or a presentation! Params: { "deckTitle": "...", "slideCount": 8 }
+Available OPTIONAL step types (pick ONLY the lightest step that solves the user's true intent):
+- "search_crawl": Fast live web lookup for quick current facts. Params: { "queries": ["query 1", "query 2"] }
+- "delegate_research": Heavy multi-source deep research ONLY for explicit deep-research / comprehensive report requests. Params: { "topic": "clean research topic" }
+- "delegate_slides": Executive presentation deck ONLY when user asks for slides / PPT / PPTX. Params: { "deckTitle": "...", "slideCount": 8 }
 - "delegate_coder": Hand over directly to Arix Coder Engine for building complete web apps or software codebases. Params: { "projectName": "slug" }
 - "search_crawl": Fast live web search when a lightweight lookup is sufficient. Params: { "queries": ["angle 1", "angle 2", ...] }
 - "analyze": Deep multimodal/data/document analysis of attached images, PDFs, audio, video, CSVs, code, or cross-checking gathered research. Params: { "focus": "what to analyze" }
@@ -1192,19 +1199,39 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
   steps = steps.map((s) => {
     if (s.type === 'ppt_build') {
       const meta = getStepPhaseMeta('delegate_slides');
-      return { ...s, type: 'delegate_slides', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: meta.toolLabel, label: 'Delegating to Arix Slides Studio' };
+      return { ...s, type: 'delegate_slides', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: meta.toolLabel, label: 'Building presentation slides' };
     }
     if (s.type === 'oracle_research') {
       const meta = getStepPhaseMeta('delegate_research');
-      return { ...s, type: 'delegate_research', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: meta.toolLabel, label: 'Delegating to Arix Research' };
+      return { ...s, type: 'delegate_research', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: meta.toolLabel, label: 'Researching & verifying sources' };
     }
     return s;
   });
 
   const cleanGoalOnly = String(goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
   const goalLower = cleanGoalOnly.toLowerCase();
-  const explicitlyWantsResearch = focusMode === 'oracle' || focusMode === 'research' || /(deep\s+research|research\s+on|investigate|current\s+affairs|market\s+analysis|comprehensive\s+report)/.test(goalLower);
-  const explicitlyWantsSlides = focusMode === 'ppt' || /(ppt|pptx|powerpoint|presentation|slide\s*deck|slides|pitch\s*deck)/.test(goalLower);
+  const explicitlyWantsResearch = /(deep\s+research|research\s+on|research\s+about|do\s+research|investigate|current\s+affairs|market\s+analysis|comprehensive\s+report|detailed\s+report|pdf\s+report|in-depth\s+analysis)/.test(goalLower);
+  const explicitlyWantsSlides = /(ppt|pptx|powerpoint|presentation|slide\s*deck|slides|pitch\s*deck)/.test(goalLower);
+  const needsFreshWebFact = /(latest|today|yesterday|this\s+week|current\s+price|stock\s+price|weather|score|news|2026|2027|who\s+won|release\s+date|live)/.test(goalLower);
+  const isSimpleDirectTask =
+    !explicitlyWantsResearch &&
+    !explicitlyWantsSlides &&
+    !needsFreshWebFact &&
+    !attachments.length &&
+    cleanGoalOnly.length < 220 &&
+    !/(zip|codebase|web\s+app|website|study\s+pack|flashcards|excel|xlsx|docx|word\s+doc)/.test(goalLower);
+
+  // SMART BALANCED GUARD: Never route simple everyday tasks to heavy research!
+  if (isSimpleDirectTask) {
+    steps = steps.filter((s) => s.type !== 'delegate_research' && s.type !== 'oracle_research' && s.type !== 'search_crawl');
+  } else if (!explicitlyWantsResearch && steps.some((s) => s.type === 'delegate_research')) {
+    // Downgrade unrequested heavy delegate_research to lightweight 1-step search_crawl!
+    const scMeta = getStepPhaseMeta('search_crawl');
+    steps = steps.map((s) => s.type === 'delegate_research'
+      ? { ...s, type: 'search_crawl', phase: scMeta.phase, phaseLabel: scMeta.phaseLabel, toolLabel: scMeta.toolLabel, label: 'Checking live sources', params: { queries: [extractCleanTopic(cleanGoalOnly)] } }
+      : s
+    );
+  }
 
   if (explicitlyWantsResearch && !steps.some((s) => s.type === 'delegate_research')) {
     const meta = getStepPhaseMeta('delegate_research');
@@ -1214,7 +1241,7 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
       phase: meta.phase,
       phaseLabel: meta.phaseLabel,
       toolLabel: meta.toolLabel,
-      label: 'Delegating to Arix Research',
+      label: 'Researching & verifying sources',
       params: { topic: extractCleanTopic(cleanGoalOnly) },
       status: 'pending',
       note: ''
@@ -1228,7 +1255,7 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
       phase: meta.phase,
       phaseLabel: meta.phaseLabel,
       toolLabel: meta.toolLabel,
-      label: 'Delegating to Arix Slides Studio',
+      label: 'Building presentation slides',
       params: { deckTitle: extractCleanTopic(cleanGoalOnly).slice(0, 80), slideCount: 8 },
       status: 'pending',
       note: ''
@@ -1238,10 +1265,10 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
   // Non-rigid: ONLY add a step if the user explicitly picked a non-auto focusMode (never force tools on auto!)
   if (!steps.length && focusMode !== 'auto') {
     const forcedMap = {
-      oracle:   { type: 'delegate_research', label: 'Delegating to Arix Research', params: { topic: extractCleanTopic(cleanGoalOnly).slice(0, 140) } },
-      research: { type: 'delegate_research', label: 'Delegating to Arix Research', params: { topic: extractCleanTopic(cleanGoalOnly).slice(0, 140) } },
+      oracle:   { type: 'delegate_research', label: 'Researching & verifying sources', params: { topic: extractCleanTopic(cleanGoalOnly).slice(0, 140) } },
+      research: { type: 'delegate_research', label: 'Researching & verifying sources', params: { topic: extractCleanTopic(cleanGoalOnly).slice(0, 140) } },
       coder:    { type: 'delegate_coder', label: 'Delegating to Arix Coder', params: { projectName: slugify(cleanGoalOnly, 'arix-app') } },
-      ppt:      { type: 'delegate_slides', label: 'Delegating to Arix Slides Studio', params: { deckTitle: extractCleanTopic(cleanGoalOnly).slice(0, 80), slideCount: 8 } },
+      ppt:      { type: 'delegate_slides', label: 'Building presentation slides', params: { deckTitle: extractCleanTopic(cleanGoalOnly).slice(0, 80), slideCount: 8 } },
       study:    { type: 'study_build',  label: 'Preparing your study masterpack', params: { topic: cleanGoalOnly.slice(0, 120), level: 'intermediate' } },
       compute:  { type: 'compute',      label: 'Running verified calculations', params: {} }
     };
@@ -2314,25 +2341,25 @@ async function runWorkflowBackgroundPrep(req, ownerId, targetWf) {
   let prepNote = '';
 
   try {
-    // 1. Hand over to REAL Arix Research (Oracle 11.0)
+    // 1. Hand over to REAL Arix Research (quick mode for fast reliable completion)
     if (wantsResearch) {
-      const researchOut = await delegateToArixResearch(req, cleanTopic, { depth: 'standard', mode: 'standard', budgetMs: 36000 });
+      const researchOut = await delegateToArixResearch(req, cleanTopic, { depth: 'standard', mode: 'quick', budgetMs: 36000 });
       if (researchOut.ok && researchOut.report) {
         reportText = String(researchOut.report).trim();
         researchSources = Array.isArray(researchOut.sources) ? researchOut.sources : [];
-        prepNote = `Prepared by Arix Research (${researchSources.length} sources)`;
-      } else {
-        // Fallback synthesis so the scheduled task still produces a useful real document
-        const fbRes = await runLLM({
-          systemPrompt: 'You are Arix Research. Write a comprehensive, well-structured, factual Markdown report on the requested topic.',
-          userPrompt: `Topic: ${cleanTopic}\n\nOriginal request: ${targetWf.objective}`,
-          temperature: 0.25,
-          maxTokens: 4096,
-          timeoutMs: 24000
-        }).catch(() => ({ text: '' }));
-        reportText = String(fbRes?.text || '').trim();
-        prepNote = reportText ? 'Prepared via fallback synthesis' : 'Background research returned empty content';
+        prepNote = `Prepared (${researchSources.length} sources)`;
       }
+    }
+    if (!reportText && (wantsResearch || wantsPdf || targetWf.needsPrep)) {
+      const fbRes = await runLLM({
+        systemPrompt: 'Write a clear, factual, well-structured Markdown report on the requested topic.',
+        userPrompt: `Topic: ${cleanTopic}\n\nOriginal request: ${targetWf.objective}`,
+        temperature: 0.25,
+        maxTokens: 4096,
+        timeoutMs: 24000
+      }).catch(() => ({ text: '' }));
+      reportText = String(fbRes?.text || '').trim();
+      if (!prepNote) prepNote = reportText ? 'Document prepared' : 'Background prep empty';
     }
 
     // 2. Hand over to REAL Arix Slides Studio if slides/PPTX were requested
@@ -2388,12 +2415,14 @@ async function runWorkflowBackgroundPrep(req, ownerId, targetWf) {
         });
         preparedDownloadUrl = pub.downloadUrl;
         preparedDownloadFilename = pub.filename;
-      } else if (wantsPdf && preparedContent && preparedContent.startsWith('%PDF-')) {
+      } else if (preparedContent) {
         const pub = await publishShareableArtifact(req, {
           kind: 'pdf',
           title: cleanTopic,
-          filename: preparedFilename,
-          content: preparedContent
+          filename: preparedFilename || shortStem,
+          markdown: preparedPlainText || reportText || cleanTopic,
+          sources: researchSources,
+          content: preparedContent.startsWith('%PDF-') ? preparedContent : ''
         });
         preparedDownloadUrl = pub.downloadUrl;
         preparedDownloadFilename = pub.filename;
@@ -2420,7 +2449,30 @@ async function runWorkflowBackgroundPrep(req, ownerId, targetWf) {
         }
       ]
     });
-    return { ok, workflow: updated, detail: prepNote };
+    let updatedAlarmPayload = null;
+    if (ok && updated?.deviceActionPayload?.action === 'whatsapp_send') {
+      const p = updated.deviceActionPayload.params || {};
+      const userMsg = String(p.userMessage || p.message || '').trim();
+      const dlLine = preparedDownloadUrl ? `${preparedDownloadFilename || preparedFilename}: ${preparedDownloadUrl}` : '';
+      const finalBrief = userMsg ? (dlLine ? `${userMsg}\n${dlLine}` : userMsg) : (dlLine || cleanTopic);
+      const runDate = new Date(updated.nextRunAt || updated.scheduledAt || Date.now());
+      let time24h = '';
+      try {
+        const parts = new Intl.DateTimeFormat('en-GB', { timeZone: updated.timezone || 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(runDate);
+        time24h = `${parts.find(x => x.type === 'hour')?.value || '09'}:${parts.find(x => x.type === 'minute')?.value || '00'}`;
+      } catch {
+        time24h = `${String(runDate.getHours()).padStart(2, '0')}:${String(runDate.getMinutes()).padStart(2, '0')}`;
+      }
+      updatedAlarmPayload = {
+        workflowId: updated.id,
+        time24h,
+        jobType: 'WHATSAPP_SEND',
+        contact: p.contact || '',
+        brief: finalBrief,
+        hasLink: Boolean(preparedDownloadUrl)
+      };
+    }
+    return { ok, workflow: updated, detail: prepNote, updatedAlarmPayload };
   } catch (err) {
     const updated = await updateWorkflowState(ownerId, wfId, {
       status: 'scheduled',
@@ -2571,6 +2623,34 @@ export default async function handler(req) {
       });
       return jsonResponse({ ok: true, ...pub });
     }
+    if (action === 'rules_list') {
+      return jsonResponse({ ok: true, rules: await listSmartRules(ownerId), routines: Object.values(BUILTIN_ROUTINES) });
+    }
+    if (action === 'rule_create') {
+      const parsed = body?.rule || parseConditionalRule(String(body?.goal || body?.text || ''));
+      if (!parsed) return jsonResponse({ ok: false, error: 'Could not parse rule.' }, 400);
+      const created = await createSmartRule(ownerId, parsed);
+      return jsonResponse({ ok: true, rule: created, rules: await listSmartRules(ownerId) });
+    }
+    if (action === 'rule_complete') {
+      const doneRule = await completeSmartRule(ownerId, String(body?.ruleId || ''), String(body?.detail || 'Done'));
+      if (doneRule) {
+        await addCompletionReminder(ownerId, {
+          workflowId: doneRule.id,
+          objective: doneRule.contact ? `Auto-handled ${doneRule.contact}` : 'Smart Rule Done',
+          detail: String(body?.detail || 'Completed').slice(0, 80)
+        });
+      }
+      return jsonResponse({ ok: Boolean(doneRule), rule: doneRule, rules: await listSmartRules(ownerId) });
+    }
+    if (action === 'rule_delete') {
+      const remaining = await deleteSmartRule(ownerId, String(body?.ruleId || ''));
+      return jsonResponse({ ok: true, rules: remaining });
+    }
+    if (action === 'rule_status') {
+      const updatedList = await updateSmartRuleStatus(ownerId, String(body?.ruleId || ''), String(body?.status || 'active'));
+      return jsonResponse({ ok: true, rules: updatedList });
+    }
     if (action === 'workflows_list') {
       // Reconcile expired/due states so past tasks never falsely show "Scheduled"
       await processDueWorkflowsForOwner(ownerId, false).catch(() => {});
@@ -2630,7 +2710,7 @@ export default async function handler(req) {
         return jsonResponse({ ok: true, alreadyReady: true, workflow: targetWf });
       }
       const prepRes = await runWorkflowBackgroundPrep(req, ownerId, targetWf);
-      return jsonResponse({ ok: prepRes.ok, workflow: prepRes.workflow, detail: prepRes.detail });
+      return jsonResponse({ ok: prepRes.ok, workflow: compactWorkflowForList(prepRes.workflow), detail: prepRes.detail, updatedAlarmPayload: prepRes.updatedAlarmPayload || null });
     }
     if (action === 'cron_tick') {
       const tick = await processDueWorkflowsForOwner(ownerId, Boolean(body?.deviceCapabilities?.online));
@@ -2645,15 +2725,20 @@ export default async function handler(req) {
         const allWfs = await listWorkflows(ownerId);
         const targetWf = allWfs.find((w) => w.id === due.workflowId);
         if (targetWf && targetWf.prepStatus === 'pending') {
-          await runWorkflowBackgroundPrep(req, ownerId, targetWf).catch(() => {});
+          const prepOut = await runWorkflowBackgroundPrep(req, ownerId, targetWf).catch(() => null);
+          const alarmsToReArm = prepOut?.updatedAlarmPayload ? [prepOut.updatedAlarmPayload] : [];
           // Re-check immediately in case scheduled time was already reached while prepping!
           const reTick = await processDueWorkflowsForOwner(ownerId, true).catch(() => null);
           if (reTick) {
-            return jsonResponse({ ok: true, ...hb, ...reTick });
+            return jsonResponse({ ok: true, ...hb, ...reTick, alarmsToReArm });
+          }
+          if (alarmsToReArm.length) {
+            return jsonResponse({ ok: true, ...hb, ...tick, alarmsToReArm });
           }
         }
       }
-      return jsonResponse({ ok: true, ...hb, ...tick });
+      const activeRules = (await listSmartRules(ownerId)).filter((r) => r.status === 'active');
+      return jsonResponse({ ok: true, ...hb, ...tick, activeRules });
     }
     if (action === 'devices_list') {
       return jsonResponse({ ok: true, devices: await listDevices(ownerId), receipts: await listActionReceipts(ownerId, 20) });
@@ -2686,7 +2771,124 @@ export default async function handler(req) {
         return jsonResponse({ ok: false, error: 'Please describe what you would like Arix Klyq to work on.' }, 400);
       }
       const userTz = String(body?.timezone || 'Asia/Kolkata');
-      const focusMode = String(body?.focusMode || 'auto');
+      const focusMode = 'auto';
+      // FAST-PATH 0: Instant Reminders, Alarms & Countdown Timers (Zero Heavy LLM Delay!)
+      const rat = parseReminderAlarmTimer(goal, userTz);
+      if (rat) {
+        const kindCap = rat.kind === 'timer' ? 'Timer' : (rat.kind === 'alarm' ? 'Alarm' : 'Reminder');
+        const ratWf = await createDurableWorkflow(ownerId, {
+          objective: `${kindCap}: ${rat.label}`,
+          cleanTopic: rat.label,
+          scheduledAt: rat.scheduledAt,
+          timezone: rat.timezone,
+          recurrence: rat.recurrence,
+          requiresPhysicalDevice: true,
+          needsPrep: false,
+          wantsResearch: false,
+          wantsSlides: false,
+          wantsPdf: false,
+          outputFormat: 'txt',
+          deviceActionPayload: {
+            action: 'speak',
+            params: { text: `${kindCap}: ${rat.label}` }
+          },
+          prepMinutesBefore: 5
+        });
+        const localTimeStr = formatLocalTimeLabel(rat.scheduledAt, userTz);
+        const nativeAlarmPayload = {
+          workflowId: ratWf.id,
+          time24h: rat.time24h,
+          jobType: 'PILOT_TASK',
+          contact: '',
+          brief: `${kindCap}: ${rat.label}`
+        };
+        const localTimerPayload = {
+          id: ratWf.id,
+          kind: rat.kind,
+          label: rat.label,
+          triggerAtMs: rat.triggerAtMs,
+          time24h: rat.time24h,
+          recurrence: rat.recurrence || null
+        };
+        const durLabel = rat.kind === 'timer'
+          ? (rat.durationSec >= 3600 ? `${Math.floor(rat.durationSec / 3600)}h ${Math.floor((rat.durationSec % 3600) / 60)}m` : (rat.durationSec >= 60 ? `${Math.round(rat.durationSec / 60)} min` : `${rat.durationSec} sec`))
+          : localTimeStr;
+        return jsonResponse({
+          ok: true,
+          action: 'plan',
+          done: true,
+          scheduledOnly: true,
+          scheduledWorkflow: compactWorkflowForList(ratWf),
+          nativeAlarmPayload,
+          localTimerPayload,
+          title: `${kindCap}: ${rat.label.slice(0, 48)}`,
+          markdown: `### ${kindCap} Set\n\n- **${kindCap}:** ${rat.label}\n- **Time:** ${durLabel} (${rat.time24h})${rat.recurrence ? `\n- **Repeats:** ${rat.recurrence}` : ''}\n- **Alert:** Rings & speaks automatically (even with screen off via native alarm)`,
+          state: { title: `${kindCap} Set`, planSummary: `${kindCap} armed for ${durLabel}.`, steps: [], toolsUsed: ['Clock & Alarms'] }
+        });
+      }
+
+      // FAST-PATH A: Conditional Smart Rules ("If Allen calls me, tell him I am outside...")
+      const condRule = parseConditionalRule(goal);
+      if (condRule) {
+        const savedRule = await createSmartRule(ownerId, condRule);
+        const modeTxt = savedRule.oneTime ? 'One-time (auto-clears after completion)' : 'Recurring (active every time)';
+        const triggerTxt = savedRule.triggerType === 'incoming_call'
+          ? `When **${savedRule.contact}** calls -> Klyq speaks: *"${savedRule.message}"* and verifies call end`
+          : savedRule.triggerType === 'incoming_message'
+            ? `When **${savedRule.contact}** messages -> Klyq replies: *"${savedRule.message}"*`
+            : savedRule.triggerType === 'notification_keyword'
+              ? `When a notification mentions **${savedRule.keyword}** -> forwards to **${savedRule.contact}**`
+              : `When battery drops below **${savedRule.threshold}%** -> activates Battery Saver`;
+        return jsonResponse({
+          ok: true,
+          action: 'plan',
+          done: true,
+          scheduledOnly: true,
+          smartRule: savedRule,
+          title: savedRule.contact ? `Rule: ${savedRule.contact}` : 'Smart Rule Active',
+          markdown: `### Smart Rule Saved\n\n- **Trigger:** ${triggerTxt}\n- **Memory:** ${modeTxt}\n- **Status:** Active (monitors even when screen is off)`,
+          state: { title: 'Smart Rule Active', planSummary: 'Smart rule armed.', steps: [], toolsUsed: ['Smart Automation'] }
+        });
+      }
+
+      // FAST-PATH B: Instant 1-Tap Phone Routines ("Good Night", "Study Mode", "Meeting Mode", "Driving Mode", "Battery Saver")
+      const routine = detectBuiltinRoutine(goal);
+      if (routine && goal.length < 70 && !/\b(research|pdf|ppt|slides|write|essay|code)\b/i.test(goal)) {
+        const actionTags = routine.actions.map((a) => `<arix_action>${JSON.stringify(a)}</arix_action>`).join('\n');
+        return jsonResponse({
+          ok: true,
+          action: 'plan',
+          done: true,
+          scheduledOnly: true,
+          title: routine.label,
+          markdown: `${actionTags}\n**${routine.label} activated.** ${routine.summary}`,
+          state: { title: routine.label, planSummary: routine.summary, steps: [], toolsUsed: ['Phone Controls'] }
+        });
+      }
+
+      // FAST-PATH C: Local Phone File ALREADY Read -> Summarize / Explain / Study directly in 1 fast pass!
+      const devCtxStr = String(body?.deviceContext || '');
+      if (devCtxStr.includes('LOCAL_FILE_CONTENT:')) {
+        const directRes = await runLLM({
+          systemPrompt: 'You are Arix Klyq. The user asked about a file from their Android phone and the extracted file text is provided below under LOCAL_FILE_CONTENT. Read it carefully and directly fulfill the user request (summarize, explain key concepts, extract formulas, or answer questions) with clear structure and zero filler. Never say you cannot read the file.',
+          userPrompt: `USER REQUEST: ${goal}\n\n${devCtxStr.slice(0, 18000)}`,
+          temperature: 0.25,
+          maxTokens: 4096,
+          timeoutMs: 32000
+        }).catch(() => null);
+        if (directRes && directRes.text) {
+          return jsonResponse({
+            ok: true,
+            action: 'plan',
+            done: true,
+            scheduledOnly: true,
+            title: goal.slice(0, 64),
+            markdown: directRes.text,
+            state: { title: goal.slice(0, 64), planSummary: 'Read & analyzed local phone file.', steps: [], toolsUsed: ['Local File Reader'] }
+          });
+        }
+      }
+
       const parsedIntent = interpretMissionIntent(goal, focusMode, userTz);
       const ambiguities = detectMissionAmbiguities(goal, parsedIntent);
       const hasBlockingAmbiguity = ambiguities.some((a) => a.severity === 'blocking_external');
@@ -2723,7 +2925,7 @@ export default async function handler(req) {
           brief: parsedIntent.userMessage || parsedIntent.cleanTopic || goal
         };
 
-        const shouldPrepNow = Boolean(needsPrep && parsedIntent.schedule.minutesUntil <= 15);
+        const shouldPrepNow = Boolean(needsPrep && parsedIntent.schedule.minutesUntil <= 60);
         const localTimeStr = formatLocalTimeLabel(scheduledWorkflow.scheduledAt, userTz);
         const enginesList = [
           parsedIntent.needsResearch ? 'Arix Research (Oracle 11.0)' : null,

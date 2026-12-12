@@ -96,6 +96,26 @@
       color: var(--ink-primary);
     }
 
+    .stream-scroll {
+      contain: layout style;
+      -webkit-overflow-scrolling: touch;
+    }
+    .msg-assistant, .msg-user {
+      contain: layout style;
+      content-visibility: auto;
+      contain-intrinsic-size: 0 200px;
+    }
+    #pilot-input, .composer-textarea {
+      height: 54px;
+      min-height: 48px;
+      max-height: 120px;
+      overflow-y: auto;
+      resize: none;
+      touch-action: manipulation;
+      -webkit-user-select: text !important;
+      user-select: text !important;
+      pointer-events: auto !important;
+    }
     .brand-mark {
       width: 34px;
       height: 34px;
@@ -1815,20 +1835,8 @@
               </button>
               <button type="button" class="mini-btn" onclick="window.openArixOpsPanel('scheduled')" title="Scheduled Tasks"><i class="ph-bold ph-clock"></i> Scheduled</button>
               <button type="button" class="mini-btn" onclick="window.openArixOpsPanel('phone')" title="Connected Phone & Receipts"><i class="ph-bold ph-device-mobile"></i> Phone</button>
-              <select id="pilot-focus" class="select-pill" title="Focus mode">
-                <option value="auto">Adaptive (Auto)</option>
-                <option value="oracle">Oracle 11.0 Research</option>
-                <option value="research">Deep Research</option>
-                <option value="coder">Codebase &amp; ZIP</option>
-                <option value="ppt">Arix Slides Studio (.PPTX)</option>
-                <option value="study">Study Masterpack</option>
-                <option value="compute">Data &amp; Calculations</option>
-              </select>
-              <select id="pilot-depth" class="select-pill" title="Thoroughness">
-                <option value="balanced">Balanced</option>
-                <option value="deep" selected>Deep</option>
-                <option value="exhaustive">Exhaustive</option>
-              </select>
+              <button type="button" class="mini-btn" onclick="window.openArixOpsPanel('rules')" title="Smart Rules & 1-Tap Routines"><i class="ph-bold ph-lightning"></i> Rules</button>
+              <span class="select-pill" style="cursor:default;pointer-events:none;background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe;font-weight:700;">✦ Adaptive</span>
             </div>
             <button id="pilot-send-btn" class="btn-primary" onclick="handleSubmit()">
               <i class="ph-bold ph-paper-plane-tilt"></i> <span id="pilot-send-label">Start Mission</span>
@@ -3274,8 +3282,8 @@
 
     window.useStarter = function (promptText, focus, depth) {
       document.getElementById('pilot-input').value = promptText;
-      document.getElementById('pilot-focus').value = focus || 'auto';
-      document.getElementById('pilot-depth').value = depth || 'deep';
+      const _fEl = document.getElementById('pilot-focus'); if (_fEl) _fEl.value = 'auto';
+      const _dEl = document.getElementById('pilot-depth'); if (_dEl) _dEl.value = 'balanced';
       document.getElementById('pilot-input').focus();
     };
 
@@ -3437,8 +3445,8 @@
 
       if (!text && !pendingAttachments.length) return;
 
-      const focusMode = document.getElementById('pilot-focus').value;
-      const depth = document.getElementById('pilot-depth').value;
+      const focusMode = 'auto';
+      const depth = 'balanced';
       const attachmentsToSend = [...pendingAttachments];
       const attachmentsMeta = attachmentsToSend.map((a) => ({ name: a.name, type: a.type, size: a.size }));
 
@@ -3543,6 +3551,12 @@
           if (planRes.title && mission.messages.length <= 2) {
             mission.title = planRes.title;
           }
+          if (planRes.smartRule && typeof window.ArixSyncSmartRules === 'function') {
+            try { window.ArixSyncSmartRules([planRes.smartRule]); } catch {}
+          }
+          if (planRes.localTimerPayload && typeof window.ArixArmLocalTimer === 'function') {
+            try { window.ArixArmLocalTimer(planRes.localTimerPayload); } catch {}
+          }
           if (planRes.nativeAlarmPayload && typeof window.ArixRegisterNativeAlarm === 'function') {
             try { window.ArixRegisterNativeAlarm(planRes.nativeAlarmPayload); } catch {}
           }
@@ -3552,7 +3566,14 @@
               credentials: 'include',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ action: 'workflow_run_prep', workflowId: planRes.scheduledWorkflow.id })
-            }).catch(() => {});
+            })
+              .then((r) => r.json().catch(() => null))
+              .then((prepData) => {
+                if (prepData && prepData.updatedAlarmPayload && typeof window.ArixRegisterNativeAlarm === 'function') {
+                  window.ArixRegisterNativeAlarm(prepData.updatedAlarmPayload);
+                }
+              })
+              .catch(() => {});
           }
           liveMsg.content = planRes.markdown || 'Task scheduled successfully.';
           liveMsg.updatedAt = new Date().toISOString();
@@ -3728,14 +3749,24 @@
       });
     }
     if (_pilotInputEl) {
-      let _resizeRaf = 0;
+      // ZERO-REFLOW LIGHTNING TEXTAREA: never sets height='auto' or reads scrollHeight on keystrokes!
+      let _lastLineCount = 1;
+      const unlockAndFocusInput = () => {
+        _pilotInputEl.disabled = false;
+        _pilotInputEl.readOnly = false;
+        if (document.activeElement !== _pilotInputEl) {
+          try { _pilotInputEl.focus({ preventScroll: true }); } catch { _pilotInputEl.focus(); }
+        }
+      };
+      _pilotInputEl.addEventListener('pointerdown', unlockAndFocusInput, { passive: true });
+      _pilotInputEl.addEventListener('touchstart', unlockAndFocusInput, { passive: true });
       _pilotInputEl.addEventListener('input', () => {
-        if (_resizeRaf) return;
-        _resizeRaf = requestAnimationFrame(() => {
-          _resizeRaf = 0;
-          _pilotInputEl.style.height = 'auto';
-          _pilotInputEl.style.height = Math.min(130, Math.max(46, _pilotInputEl.scrollHeight)) + 'px';
-        });
+        const val = _pilotInputEl.value || '';
+        const lines = Math.min(4, Math.max(1, (val.match(/\n/g) || []).length + (val.length > 90 ? 2 : 1)));
+        if (lines !== _lastLineCount) {
+          _lastLineCount = lines;
+          _pilotInputEl.style.height = (34 + lines * 22) + 'px';
+        }
       }, { passive: true });
       _pilotInputEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
@@ -3953,7 +3984,7 @@ window.openArixOpsPanel = async function(tab) {
   const body = document.getElementById('arix-ops-body');
   if (!drawer || !body) return;
   drawer.style.display = 'flex';
-  title.textContent = tab === 'phone' ? 'Connected Phone & Receipts' : 'Scheduled & Done Reminders';
+  title.textContent = tab === 'phone' ? 'Connected Phone & Receipts' : (tab === 'rules' ? 'Smart Rules & 1-Tap Routines' : 'Scheduled & Done Reminders');
   if (!body.dataset.loaded) body.innerHTML = '<div style="padding:12px;"><span class="arix-wf-spinner"></span>Loading…</div>';
   if (_arixOpsRefreshTimer) { clearInterval(_arixOpsRefreshTimer); _arixOpsRefreshTimer = null; }
 
@@ -3967,10 +3998,28 @@ window.openArixOpsPanel = async function(tab) {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: tab === 'phone' ? 'devices_list' : 'workflows_list' })
+        body: JSON.stringify({ action: tab === 'phone' ? 'devices_list' : (tab === 'rules' ? 'rules_list' : 'workflows_list') })
       });
       const data = await res.json();
       body.dataset.loaded = '1';
+      if (tab === 'rules') {
+        const rules = data.rules || [];
+        const routines = data.routines || [];
+        const routineHtml = `<div style="margin-bottom:14px;"><strong style="font-size:13px;display:block;margin-bottom:8px;">⚡ 1-Tap Phone Routines</strong><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">` +
+          routines.map(rt => `<button onclick="window._arixRunRoutine('${rt.id}')" style="text-align:left;padding:10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:12px;cursor:pointer;"><div style="font-weight:700;font-size:12.5px;color:#0f172a;">${escapeHtml(rt.label)}</div><div style="font-size:11px;color:#64748b;margin-top:2px;">${escapeHtml(rt.summary)}</div></button>`).join('') +
+          `</div></div>`;
+        const rulesHtml = `<strong style="font-size:13px;display:block;margin-bottom:8px;">🧠 Active Smart Rules (${rules.length})</strong>` + (rules.length
+          ? rules.map(r => `<div style="padding:10px 12px;border:1px solid ${r.status==='active'?'#bfdbfe':'#e2e8f0'};background:${r.status==='active'?'#f8fbff':'#fff'};border-radius:12px;margin-bottom:8px;">
+              <div style="font-weight:700;font-size:13px;">${escapeHtml(r.rawObjective || r.contact || 'Smart Rule')}</div>
+              <div style="font-size:11.5px;color:#475569;margin-top:3px;">${r.status === 'active' ? '● Active' : (r.status === 'completed' ? '✓ Done' : '⏸ Paused')} · ${r.oneTime ? 'One-time memory' : 'Recurring'}</div>
+              <div style="margin-top:6px;display:flex;gap:6px;">
+                <button onclick="window._arixDeleteRule('${r.id}')" style="border:none;background:#fee2e2;color:#991b1b;border-radius:8px;padding:5px 10px;font-size:11.5px;font-weight:600;cursor:pointer;">Delete</button>
+              </div>
+            </div>`).join('')
+          : '<div style="padding:12px;background:#f8fafc;border-radius:10px;font-size:12.5px;color:#475569;">No active rules. Try typing: <em>"If Allen calls me, tell him I am outside and the key is at the doorstep"</em></div>');
+        body.innerHTML = routineHtml + rulesHtml;
+        return;
+      }
       if (tab === 'phone') {
         const devs = data.devices || [];
         const rcpts = data.receipts || [];
@@ -4071,6 +4120,17 @@ window.openArixOpsPanel = async function(tab) {
   if (tab === 'scheduled' && _hasActive) {
     _arixOpsRefreshTimer = setInterval(wrappedRender, 15000);
   }
+};
+window._arixRunRoutine = function(routineId) {
+  const map = { good_night: 'Good Night Mode', study_mode: 'Study Mode', meeting_mode: 'Meeting Mode', driving_mode: 'Driving Mode', battery_saver: 'Battery Saver', morning_wake: 'Morning Reset' };
+  const drawer = document.getElementById('arix-ops-drawer');
+  if (drawer) drawer.style.display = 'none';
+  const inp = document.getElementById('pilot-input');
+  if (inp) { inp.value = map[routineId] || routineId; handleSubmit(); }
+};
+window._arixDeleteRule = async function(ruleId) {
+  await fetch('/api/pilot', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'rule_delete', ruleId }) });
+  window.openArixOpsPanel('rules');
 };
 window.ackArixReminders = async function() {
   await fetch('/api/pilot', {
