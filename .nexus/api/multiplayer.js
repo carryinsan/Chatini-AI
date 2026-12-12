@@ -844,7 +844,7 @@ function mapDatabaseError(error) {
 }
 
 
-// ---- ArixCall Real Voice TTS & STT Helpers (Edge-safe) ----
+// ---- ArixCall Human-Like Multilingual Voice TTS & STT Helpers (Edge-safe) ----
 function uint8ToBase64Edge(bytes) {
   let binary = '';
   const chunk = 0x8000;
@@ -862,6 +862,49 @@ function base64ToUint8Edge(b64) {
   return out;
 }
 
+function pcm16ToWavEdge(pcmBytes, sampleRate = 24000, numChannels = 1, bitsPerSample = 16) {
+  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+  const dataSize = pcmBytes.byteLength;
+  const wav = new Uint8Array(44 + dataSize);
+  const view = new DataView(wav.buffer);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+  wav.set(pcmBytes, 44);
+  return wav;
+}
+
+function detectTtsLang(text) {
+  const s = String(text || '');
+  if (/[\u0900-\u097F]/.test(s)) return 'hi'; // Hindi / Marathi (Devanagari)
+  if (/[\u0A80-\u0AFF]/.test(s)) return 'gu'; // Gujarati
+  if (/[\u0B80-\u0BFF]/.test(s)) return 'ta'; // Tamil
+  if (/[\u0C00-\u0C7F]/.test(s)) return 'te'; // Telugu
+  if (/[\u0980-\u09FF]/.test(s)) return 'bn'; // Bengali
+  if (/[\u0C80-\u0CFF]/.test(s)) return 'kn'; // Kannada
+  if (/[\u0D00-\u0D7F]/.test(s)) return 'ml'; // Malayalam
+  if (/[\u0A00-\u0A7F]/.test(s)) return 'pa'; // Punjabi
+  if (/[\u0600-\u06FF]/.test(s)) return 'ar'; // Arabic / Urdu
+  if (/[\u4E00-\u9FFF]/.test(s)) return 'zh-CN';
+  if (/[\u3040-\u30FF]/.test(s)) return 'ja';
+  if (/[\uAC00-\uD7AF]/.test(s)) return 'ko';
+  if (/\b(namaste|kaise|kya|haan|nahi|theek|thik|bhai|bahar|chabi|darwaze|aap|mein|main|karna|bol|sun|abhi|baad|milte)\b/i.test(s)) return 'hi';
+  if (/\b(kem\s+cho|majama|saru|hu|tame|chhe|aavu|bahar\s+chu)\b/i.test(s)) return 'gu';
+  return 'en';
+}
+
 function splitTtsText(text, maxLen = 175) {
   const clean = String(text || '').replace(/[#*_`>~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 900);
   if (!clean) return [];
@@ -871,6 +914,7 @@ function splitTtsText(text, maxLen = 175) {
     let cut = rest.lastIndexOf('. ', maxLen);
     if (cut < 40) cut = rest.lastIndexOf('? ', maxLen);
     if (cut < 40) cut = rest.lastIndexOf('! ', maxLen);
+    if (cut < 40) cut = rest.lastIndexOf('। ', maxLen);
     if (cut < 40) cut = rest.lastIndexOf(', ', maxLen);
     if (cut < 40) cut = rest.lastIndexOf(' ', maxLen);
     if (cut < 20) cut = maxLen;
@@ -884,46 +928,96 @@ function splitTtsText(text, maxLen = 175) {
 async function synthesizeCallTts(text) {
   const clean = String(text || '').replace(/[#*_`>~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 900);
   if (!clean) throw callFail('Text is required for speech.', 400);
+  const lang = detectTtsLang(clean);
 
-  // 1. Primary: Groq PlayAI TTS (natural WAV audio) if configured
-  const groqKeys = [
-    process.env.GROQ_API_KEY,
-    process.env.GROQ_API_KEY_1,
-    process.env.GROQ_API_KEY_2,
-    process.env.GROQ_API_KEY_3
+  // 1. Primary: Gemini 2.5 Flash Native Human-Like Multilingual TTS (warm, natural pace, all languages)
+  const geminiKeys = [
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_1,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3
   ].map(k => String(k || '').trim()).filter(Boolean);
 
-  for (const gk of groqKeys.slice(0, 2)) {
+  for (const mk of geminiKeys.slice(0, 2)) {
     try {
-      const res = await fetch('https://api.groq.com/openai/v1/audio/speech', {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${mk}`, {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${gk}`,
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'playai-tts',
-          voice: 'Fritz-PlayAI',
-          input: clean,
-          response_format: 'wav'
+          contents: [{
+            role: 'user',
+            parts: [{ text: `Speak the following phone call line in a warm, natural, human conversational tone at a normal everyday speaking speed (not too fast, not too slow). Speak only the line itself:\n\n${clean}` }]
+          }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Aoede' }
+              }
+            }
+          }
         })
       });
       if (res.ok) {
-        const arr = new Uint8Array(await res.arrayBuffer());
-        if (arr.byteLength > 256) {
-          return { mimeType: 'audio/wav', chunks: [uint8ToBase64Edge(arr)], provider: 'groq' };
+        const data = await res.json();
+        const part = data?.candidates?.[0]?.content?.parts?.find(p => p?.inlineData?.data);
+        if (part?.inlineData?.data) {
+          const mime = String(part.inlineData.mimeType || 'audio/L16;rate=24000');
+          const rawBytes = base64ToUint8Edge(part.inlineData.data);
+          if (rawBytes.byteLength > 256) {
+            if (/pcm|L16/i.test(mime)) {
+              const rateMatch = mime.match(/rate=(\d+)/i);
+              const sr = rateMatch ? Number(rateMatch[1]) : 24000;
+              const wavBytes = pcm16ToWavEdge(rawBytes, sr, 1, 16);
+              return { mimeType: 'audio/wav', chunks: [uint8ToBase64Edge(wavBytes)], provider: 'gemini-tts', lang };
+            }
+            return { mimeType: mime.split(';')[0], chunks: [part.inlineData.data], provider: 'gemini-tts', lang };
+          }
         }
       }
-    } catch { /* fall through to Google TTS */ }
+    } catch { /* fall through */ }
   }
 
-  // 2. Reliable universal fallback: Google Translate TTS MP3 chunks
-  const hasDevanagari = /[\u0900-\u097F]/.test(clean);
-  const tl = hasDevanagari ? 'hi' : 'en';
+  // 2. Secondary: Groq PlayAI TTS (natural human voice at 1.0x speed for English)
+  if (lang === 'en') {
+    const groqKeys = [
+      process.env.GROQ_API_KEY,
+      process.env.GROQ_API_KEY_1,
+      process.env.GROQ_API_KEY_2,
+      process.env.GROQ_API_KEY_3
+    ].map(k => String(k || '').trim()).filter(Boolean);
+
+    for (const gk of groqKeys.slice(0, 2)) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/audio/speech', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${gk}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: 'playai-tts',
+            voice: 'Arista-PlayAI',
+            input: clean,
+            speed: 1.0,
+            response_format: 'wav'
+          })
+        });
+        if (res.ok) {
+          const arr = new Uint8Array(await res.arrayBuffer());
+          if (arr.byteLength > 256) {
+            return { mimeType: 'audio/wav', chunks: [uint8ToBase64Edge(arr)], provider: 'groq-tts', lang };
+          }
+        }
+      } catch { /* fall through */ }
+    }
+  }
+
+  // 3. Universal Multilingual Fallback: Google Translate TTS at exact normal speed (ttsspeed=1)
   const parts = splitTtsText(clean, 175);
   const b64Chunks = [];
   for (const part of parts) {
-    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${encodeURIComponent(part)}`;
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(lang)}&ttsspeed=1&q=${encodeURIComponent(part)}`;
     const res = await fetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -935,7 +1029,7 @@ async function synthesizeCallTts(text) {
     if (arr.byteLength > 100) b64Chunks.push(uint8ToBase64Edge(arr));
   }
   if (!b64Chunks.length) throw callFail('Could not synthesize speech audio.', 502);
-  return { mimeType: 'audio/mpeg', chunks: b64Chunks, provider: 'gtts' };
+  return { mimeType: 'audio/mpeg', chunks: b64Chunks, provider: 'gtts', lang };
 }
 
 async function transcribeCallStt(audioBase64, mimeType = 'audio/webm') {
@@ -944,7 +1038,7 @@ async function transcribeCallStt(audioBase64, mimeType = 'audio/webm') {
   const safeMime = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
   const ext = safeMime.includes('mp4') ? 'm4a' : (safeMime.includes('ogg') ? 'ogg' : (safeMime.includes('wav') ? 'wav' : 'webm'));
 
-  // 1. Primary: Groq Whisper Large V3 Turbo (ultra-fast ~250ms STT)
+  // 1. Primary: Groq Whisper Large V3 Turbo (natively multilingual — auto-detects 99+ languages)
   const groqKeys = [
     process.env.GROQ_API_KEY,
     process.env.GROQ_API_KEY_1,
@@ -957,6 +1051,7 @@ async function transcribeCallStt(audioBase64, mimeType = 'audio/webm') {
       const form = new FormData();
       form.append('file', new Blob([bytes], { type: safeMime }), `peer.${ext}`);
       form.append('model', 'whisper-large-v3-turbo');
+      form.append('temperature', '0');
       form.append('response_format', 'json');
       const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
         method: 'POST',
@@ -971,7 +1066,7 @@ async function transcribeCallStt(audioBase64, mimeType = 'audio/webm') {
     } catch { /* try Gemini fallback */ }
   }
 
-  // 2. Fallback: Gemini 2.5 Flash audio transcription
+  // 2. Fallback: Gemini 2.5 Flash multilingual audio transcription
   const geminiKeys = [
     process.env.GEMINI_API_KEY,
     process.env.GEMINI_API_KEY_1,
@@ -989,11 +1084,11 @@ async function transcribeCallStt(audioBase64, mimeType = 'audio/webm') {
           contents: [{
             role: 'user',
             parts: [
-              { text: 'Transcribe the exact spoken words from this live phone call audio. Return ONLY the spoken words with no quotes or commentary. If silent or noise only, return empty string.' },
+              { text: 'Transcribe the exact spoken words from this live phone call audio in the exact language spoken (English, Hindi, Gujarati, Hinglish, or any other language). Return ONLY the spoken words with no quotes or commentary. If silent or noise only, return empty string.' },
               { inlineData: { mimeType: safeMime, data: cleanB64 } }
             ]
           }],
-          generationConfig: { temperature: 0, maxOutputTokens: 200, thinkingConfig: { thinkingBudget: 0 } }
+          generationConfig: { temperature: 0, maxOutputTokens: 220, thinkingConfig: { thinkingBudget: 0 } }
         })
       });
       if (res.ok) {
