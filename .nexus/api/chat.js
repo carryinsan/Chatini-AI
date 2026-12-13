@@ -1303,6 +1303,8 @@ export default async function handler(req) {
         const useGlobalMemory = Boolean(body?.useGlobalMemory);
         const rawVp = String(body?.visualPreference || userProfile?.visual_preference || '').toLowerCase();
         const visualPreference = (rawVp === 'minimal' || rawVp === 'off') ? 'minimal' : 'auto';
+        const appLanguage = ['en', 'hi', 'gu'].includes(String(body?.appLanguage || '').toLowerCase()) ? String(body.appLanguage).toLowerCase() : 'en';
+        const klyqPermissions = body?.klyqPermissions && typeof body.klyqPermissions === 'object' ? body.klyqPermissions : null;
         const taskMode = body?.taskMode === true;
         const taskState = body?.taskState && typeof body.taskState === 'object' ? body.taskState : {};
         const taskAnswers = body?.taskAnswers && typeof body.taskAnswers === 'object' ? body.taskAnswers : {};
@@ -1315,6 +1317,16 @@ export default async function handler(req) {
         })) : [];
         if (!rawMessages.length) throw new Error('Request must include at least one message.');
         const rawUserQuery = getLastUserContent(rawMessages);
+        const appLangRule = appLanguage === 'hi'
+          ? '\n[APP LANGUAGE LOCK: Always answer in natural Hindi (हिंदी, Devanagari script) unless the user explicitly asks for another language in their prompt.]'
+          : (appLanguage === 'gu'
+            ? '\n[APP LANGUAGE LOCK: Always answer in natural Gujarati (ગુજરાતી, Gujarati script) unless the user explicitly asks for another language in their prompt.]'
+            : '');
+        const permRule = (klyqPermissions && Array.isArray(klyqPermissions.revoked) && klyqPermissions.revoked.length)
+          ? `\n[REVOKED DEVICE PERMISSIONS: ${klyqPermissions.revoked.join(', ')}. Do not claim you can use revoked permissions until the user re-grants them in Settings -> Arix Klyq.]`
+          : '';
+        const convoStyleRule = '\n[ADAPTIVE END-TO-END MOTTO & STYLE]: Deeply understand the user\'s true intent (explicit and implicit), adapt your approach smartly, and complete their request end-to-end like a warm, perceptive human peer—never robotic or stiff. NEVER print raw JSON device-action objects in visible chat prose; wrap any native device action strictly inside <arix_action>{...}</arix_action> followed by a clean human reply.';
+        rawMessages.unshift({ role: 'system', content: (convoStyleRule + appLangRule + permRule).trim() });
         const clampContract = clampCompileContract(rawUserQuery);
         const { sanitizedMessages = [], tokenMap: ephemeralTokenMap = {} } = PrivacyEngine.anonymizeMessages(rawMessages);
         const messages = Array.isArray(sanitizedMessages) ? sanitizedMessages : [];

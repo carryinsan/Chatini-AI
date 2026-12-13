@@ -3160,7 +3160,26 @@ export default async function handler(req) {
       }
 
       const res = await handlePlan({
-        goal: (goal || 'Analyze the attached files and prepare a clear deliverable.') + buildCompactDeviceDirective(body?.deviceCapabilities, body?.deviceContext),
+        goal: (goal || 'Analyze the attached files and prepare a clear deliverable.')
+          + buildCompactDeviceDirective(body?.deviceCapabilities, body?.deviceContext)
+          + (() => {
+              const langCode = String(body?.appLanguage || 'en').toLowerCase();
+              const langLabel = langCode === 'hi' ? 'Hindi (हिंदी)' : langCode === 'gu' ? 'Gujarati (ગુજરાતી)' : 'English';
+              const langDirective = `\n[APP LANGUAGE LOCK]: User's active app language is ${langLabel}. Respond strictly in ${langLabel} unless the user explicitly asks for a different language inside this prompt.`;
+              const perms = body?.deviceContext?.permissions;
+              const revoked = Array.isArray(perms?.revoked) && perms.revoked.length ? perms.revoked.join(', ') : '';
+              const grantedArr = Array.isArray(perms?.allowed) ? perms.allowed : (Array.isArray(perms?.granted) ? perms.granted : []);
+              const granted = grantedArr.length ? grantedArr.join(', ') : '';
+              const permDirective = (granted || revoked)
+                ? `\n[ARIX KLYQ PERMISSIONS]: Granted=[${granted || 'none'}]; Revoked=[${revoked || 'none'}]. NEVER invoke or claim access to any Revoked feature; if needed, politely ask the user to re-enable it in Settings > Arix Klyq. NEVER answer/cut/decline random calls unless explicitly instructed or matched by a saved rule. WhatsApp messages and files are strictly user-approved before sending.`
+                : '';
+              const lifecycle = body?.taskLifecycle && typeof body.taskLifecycle === 'object' ? body.taskLifecycle : null;
+              const lifecycleDirective = lifecycle?.tier
+                ? `\n[TASK LIFECYCLE TIER]: ${lifecycle.tier} (${lifecycle.label || ''}) — autoRevokeOnComplete=${Boolean(lifecycle.autoRevokeOnComplete)}, persistPermanently=${Boolean(lifecycle.persistPermanently)}. Execute proportionally: keep instant/one-time tasks crisp and cleanly concluded, and persist long-running recurring rules without expiry.`
+                : '';
+              const toneDirective = '\n[ADAPTIVE END-TO-END MOTTO & STYLE]: Deeply understand the user\'s true end-to-end intent (explicit and implicit), plan adaptively (zero wasted steps for simple asks, thorough adaptive orchestration for complex goals), and finish every task cleanly end-to-end. Communicate warmly, naturally, and smartly—never robotic. NEVER print raw JSON device-action objects in visible prose; wrap any native device command strictly inside <arix_action>{...}</arix_action> and give a crisp human confirmation.';
+              return toneDirective + langDirective + permDirective + lifecycleDirective;
+            })(),
         history: body?.history || [],
         focusMode,
         depth: String(body?.depth || 'balanced'),

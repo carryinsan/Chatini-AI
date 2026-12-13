@@ -1754,6 +1754,73 @@
       color: #ffffff !important;
     }
 
+
+    /* Left Sidebar Capabilities Section */
+    .klyq-cap-section {
+      padding: 4px 12px 8px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 6px;
+    }
+    .klyq-cap-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--ink-muted);
+      padding: 6px 8px 6px;
+    }
+    .klyq-cap-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .klyq-cap-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      text-align: left;
+    }
+    .klyq-cap-btn:hover {
+      background: var(--surface-2, rgba(15, 23, 42, 0.04));
+    }
+    .klyq-cap-btn.active {
+      background: rgba(99, 102, 241, 0.10);
+      border-color: rgba(99, 102, 241, 0.28);
+      color: var(--accent, #4f46e5);
+      font-weight: 600;
+    }
+    .klyq-cap-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+    .klyq-cap-new {
+      margin-left: auto;
+      font-size: 9px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(99, 102, 241, 0.14);
+      color: #4338ca;
+    }
   </style>
 </head>
 <body>
@@ -1785,6 +1852,57 @@
         </a>
         <div style="text-align:center;margin-top:6px;">
           <a href="./userprivacy.html" style="font-size:11px;color:var(--ink-muted);text-decoration:none;">View your <span style="color:var(--accent);font-weight:700;text-decoration:underline;text-underline-offset:2px;">privacy</span></a>
+        </div>
+      </div>
+
+      <div class="klyq-cap-section">
+        <div class="klyq-cap-title">Capabilities</div>
+        <div class="klyq-cap-list" id="klyq-capabilities-list">
+          <button type="button" class="klyq-cap-btn" data-cap="research" onclick="selectKlyqCapability('research')">
+            <span class="klyq-cap-icon" style="background:rgba(59,130,246,0.12);color:#3b82f6;"><i class="ph-bold ph-radar"></i></span>
+            <span>Research</span>
+          </button>
+          <button type="button" class="klyq-cap-btn" data-cap="slides" onclick="selectKlyqCapability('slides')">
+            <span class="klyq-cap-icon" style="background:rgba(245,158,11,0.14);color:#d97706;"><i class="ph-bold ph-presentation-chart"></i></span>
+            <span>Slides</span>
+          </button>
+          <button type="button" class="klyq-cap-btn" data-cap="math" onclick="selectKlyqCapability('math')">
+            <span class="klyq-cap-icon" style="background:rgba(16,185,129,0.14);color:#059669;"><i class="ph-bold ph-function"></i></span>
+            <span>Math</span>
+          </button>
+          <button type="button" class="klyq-cap-btn" data-cap="audio" onclick="selectKlyqCapability('audio')">
+            <span class="klyq-cap-icon" style="background:rgba(236,72,153,0.14);color:#db2777;"><i class="ph-bold ph-headphones"></i></span>
+            <span>Audio</span>
+          </button>
+          <button type="button" class="klyq-cap-btn" data-cap="image" onclick="selectKlyqCapability('image')">
+            <span class="klyq-cap-icon" style="background:rgba(217,70,239,0.14);color:#c026d3;"><i class="ph-bold ph-aperture"></i></span>
+            <span>Images</span>
+          </button>
+          <button type="button" class="klyq-cap-btn" data-cap="video" onclick="selectKlyqCapability('video')">
+            <span class="klyq-cap-icon" style="background:rgba(139,92,246,0.14);color:#7c3aed;"><i class="ph-bold ph-film-strip"></i></span>
+            <span>Video</span>
+          </button>
+          <button type="button" class="klyq-cap-btn" data-cap="code" onclick="selectKlyqCapability('code')">
+            <span class="klyq-cap-icon" style="background:rgba(249,115,22,0.14);color:#ea580c;"><i class="ph-bold ph-code"></i></span>
+            <span>Code(Testing)</span>
+          </button>
+          <button type="button" class="klyq-cap-btn" data-cap="study" onclick="selectKlyqCapability('study')">
+            <span class="klyq-cap-icon" style="background:rgba(99,102,241,0.14);color:#4f46e5;"><i class="ph-bold ph-cards"></i></span>
+            <span>Study</span>
+          </button>
+          <button type="button" class="klyq-cap-btn" data-cap="workspace" onclick="selectKlyqCapability('workspace')">
+            <span class="klyq-cap-icon" style="background:#0f172a;color:#ffffff;"><i class="ph-bold ph-strategy"></i></span>
+            <span>Workspace Agent</span>
+          </button>
+          <a href="./pilot.html" class="klyq-cap-btn active" data-cap="klyq" onclick="selectKlyqCapability('auto'); return false;">
+            <span class="klyq-cap-icon" style="background:#0f172a;color:#ffffff;"><i class="ph-bold ph-compass"></i></span>
+            <span>Arix Klyq</span>
+            <span class="klyq-cap-new">New</span>
+          </a>
+          <button type="button" class="klyq-cap-btn" data-cap="studio_hub" onclick="selectKlyqCapability('studio_hub')">
+            <span class="klyq-cap-icon" style="background:rgba(99,102,241,0.12);color:#4f46e5;"><i class="ph-bold ph-squares-four"></i></span>
+            <span>Studio Hub</span>
+          </button>
         </div>
       </div>
 
@@ -2238,6 +2356,7 @@
         return `${prefix}@@ARIX_MATH_${idx}@@`;
       });
 
+      if (window.ArixSanitizeUiText) text = window.ArixSanitizeUiText(text, { streaming: true });
       let html = window.marked ? marked.parse(text) : `<p>${escapeHtml(text).replace(/\n/g, '<br>')}</p>`;
       if (window.DOMPurify) {
         html = DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'rel', 'title', 'class'] });
@@ -2628,45 +2747,54 @@
 
     function renderWelcome() {
       const inner = document.getElementById('stream-inner');
+      const tr = window.ArixI18n ? window.ArixI18n.t : (k) => k;
       inner.innerHTML = `
-        <div class="welcome-card">
-          <div class="welcome-eyebrow"><i class="ph-bold ph-sparkle"></i> Arix Klyq</div>
-          <h1 class="welcome-heading">Hand off the whole job.<br/>Get back finished work.</h1>
-          <p class="welcome-lead">Describe your goal or attach images, PDFs, audio, or data files. Arix Klyq plans the steps, checks live sources, runs verified calculations, builds complete codebases, PDFs, or PPTX decks, and shares them directly to WhatsApp while you watch.</p>
-          <div class="starter-grid">
-            <button class="starter-card" onclick="useStarter('Write a thorough executive research report comparing solid-state batteries and sodium-ion batteries in 2026, with verified sources, comparison tables, and a printable PDF.', 'research', 'deep')">
-              <div class="starter-icon"><i class="ph-bold ph-magnifying-glass"></i></div>
-              <div class="starter-title">Deep Research Report</div>
-              <div class="starter-desc">Multi-step live web reading, clear tables, inline citations, and PDF export.</div>
-            </button>
-            <button class="starter-card" onclick="useStarter('Build a clean, responsive personal budget & cash-flow web application with interactive charts, local persistence, and CSV export, and package the complete codebase as a ZIP.', 'coder', 'deep')">
-              <div class="starter-icon"><i class="ph-bold ph-code"></i></div>
-              <div class="starter-title">Complete Codebase ZIP</div>
-              <div class="starter-desc">Multi-file production code, automated checks, and a ready-to-download archive.</div>
-            </button>
-            <button class="starter-card" onclick="useStarter('Create an 8-slide executive presentation deck on launching a B2B AI analytics product, with market sizing, KPIs, roadmap, and presenter notes.', 'ppt', 'deep')">
-              <div class="starter-icon"><i class="ph-bold ph-presentation-chart"></i></div>
-              <div class="starter-title">Executive Presentation</div>
-              <div class="starter-desc">Structured slide narrative with KPIs, previewer, and instant .pptx download.</div>
-            </button>
-            <button class="starter-card" onclick="useStarter('Analyze a 50,00,000 home loan at 8.75% annual interest over 20 years vs 15 years: calculate exact monthly payments, total interest saved, and build a clear comparison report.', 'compute', 'balanced')">
-              <div class="starter-icon"><i class="ph-bold ph-calculator"></i></div>
-              <div class="starter-title">Verified Math &amp; Finance</div>
-              <div class="starter-desc">Exact loan, statistics, SQL, DataFrame, and simulation computations.</div>
-            </button>
-            <button class="starter-card" onclick="useStarter('Prepare a complete study masterpack on Organic Chemistry Reaction Mechanisms (SN1, SN2, E1, E2) with a clear guide, 10 flashcards, and a practice quiz.', 'study', 'deep')">
-              <div class="starter-icon"><i class="ph-bold ph-graduation-cap"></i></div>
-              <div class="starter-title">Study Masterpack</div>
-              <div class="starter-desc">Deep concept guide, interactive flashcards, practice quiz, and quick sheet.</div>
-            </button>
-            <button class="starter-card" onclick="document.getElementById('pilot-file-input').click()">
-              <div class="starter-icon"><i class="ph-bold ph-files"></i></div>
-              <div class="starter-title">Analyze Your Files</div>
-              <div class="starter-desc">Attach images, PDFs, audio, CSVs, or code for deep review and deliverables.</div>
-            </button>
+        <div class="welcome-card" style="display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;min-height:62vh;padding:24px 16px;">
+          <div style="position:relative;display:flex;align-items:center;justify-content:center;cursor:pointer;" onclick="window.ArixKlyqGlobeVoice && window.ArixKlyqGlobeVoice.startVoiceListener()" title="Tap to activate voice listening">
+            <canvas id="klyq-reactive-globe" width="270" height="270" style="width:270px;height:270px;display:block;"></canvas>
+          </div>
+          <div style="margin-top:8px;font-size:20px;font-weight:800;letter-spacing:-0.02em;color:#0f172a;">Arix Klyq</div>
+          <div id="klyq-globe-status" style="margin-top:4px;font-size:12.5px;font-weight:600;color:#4f46e5;min-height:18px;">${tr('voiceIdle')}</div>
+          <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;">
+            <button type="button" data-klyq-mic-pill="always_on" onclick="window.ArixKlyqGlobeVoice && window.ArixKlyqGlobeVoice.setMicMode('always_on')" style="padding:6px 12px;border-radius:999px;border:1px solid #e2e8f0;background:#fff;color:#475569;font-size:11.5px;font-weight:700;cursor:pointer;">${tr('micAlwaysOn')}</button>
+            <button type="button" data-klyq-mic-pill="wake_word" onclick="window.ArixKlyqGlobeVoice && window.ArixKlyqGlobeVoice.setMicMode('wake_word')" style="padding:6px 12px;border-radius:999px;border:1px solid #e2e8f0;background:#fff;color:#475569;font-size:11.5px;font-weight:700;cursor:pointer;">${tr('micWakeWord')}</button>
+            <button type="button" data-klyq-mic-pill="off" onclick="window.ArixKlyqGlobeVoice && window.ArixKlyqGlobeVoice.setMicMode('off')" style="padding:6px 12px;border-radius:999px;border:1px solid #e2e8f0;background:#fff;color:#475569;font-size:11.5px;font-weight:700;cursor:pointer;">${tr('micOff')}</button>
+          </div>
+          <div style="margin-top:14px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button type="button" onclick="window.ArixKlyqOpenSettingsModal()" style="padding:7px 14px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;color:#334155;font-size:12px;font-weight:700;cursor:pointer;"><i class="ph-bold ph-gear"></i> ${tr('settings')} &amp; Permissions</button>
           </div>
         </div>`;
+      setTimeout(() => {
+        if (window.ArixKlyqGlobeVoice) {
+          window.ArixKlyqGlobeVoice.mountGlobe('klyq-reactive-globe');
+          const m = window.ArixKlyqAlgorithms ? window.ArixKlyqAlgorithms.getMicMode() : 'wake_word';
+          if (m !== 'off') window.ArixKlyqGlobeVoice.startVoiceListener();
+        }
+      }, 30);
     }
+
+    window.ArixKlyqOpenSettingsModal = function() {
+      let modal = document.getElementById('klyq-standalone-settings-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'klyq-standalone-settings-modal';
+        modal.style.cssText = 'position:fixed;inset:0;z-index:9995;background:rgba(15,23,42,0.55);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:14px;';
+        modal.innerHTML = `<div style="width:min(540px,100%);max-height:88vh;overflow:auto;background:#fff;border-radius:20px;border:1px solid #e2e8f0;box-shadow:0 24px 60px rgba(15,23,42,0.24);padding:18px 20px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid #e2e8f0;">
+            <strong style="font-size:16px;color:#0f172a;">Arix Klyq Settings &amp; Permissions</strong>
+            <button type="button" onclick="document.getElementById('klyq-standalone-settings-modal').style.display='none'" style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;padding:4px 10px;font-weight:700;cursor:pointer;">Close</button>
+          </div>
+          <div id="klyq-standalone-settings-body"></div>
+          <div style="margin-top:12px;text-align:center;"><a href="./userprivacy.html" style="font-size:11.5px;color:#64748b;">View your <span style="color:#4f46e5;font-weight:700;text-decoration:underline;">privacy</span></a></div>
+        </div>`;
+        document.body.appendChild(modal);
+      }
+      modal.style.display = 'flex';
+      const body = document.getElementById('klyq-standalone-settings-body');
+      if (body && typeof window.ArixRenderKlyqSettingsTab === 'function') {
+        window.ArixRenderKlyqSettingsTab(body);
+      }
+    };
 
     function buildDeliverablesHtml(msgId, payload) {
       const delivs = Array.isArray(payload?.deliverables) ? payload.deliverables : [];
@@ -3457,7 +3585,17 @@
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...payload, clientNowIso: new Date().toISOString(), timezone: (Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata') })
+          body: JSON.stringify({
+            ...payload,
+            appLanguage: (window.ArixI18n ? window.ArixI18n.getLanguage() : 'en'),
+            taskLifecycle: (window.ArixKlyqAlgorithms && payload.goal ? window.ArixKlyqAlgorithms.classifyTaskLifecycle(payload.goal) : null),
+            deviceContext: {
+              ...(payload.deviceContext || {}),
+              permissions: (window.ArixKlyqAlgorithms ? window.ArixKlyqAlgorithms.getCapabilitiesSummaryForAI() : null)
+            },
+            clientNowIso: new Date().toISOString(),
+            timezone: (Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata')
+          })
         });
       } catch (networkErr) {
         if (attempt < 1) {
@@ -3492,7 +3630,10 @@
 
       if (!text && !pendingAttachments.length) return;
 
-      const focusMode = 'auto';
+      const focusMode = window.__klyqActiveCapability || 'auto';
+      const _activeTaskLease = (window.ArixKlyqAlgorithms && typeof window.ArixKlyqAlgorithms.registerTaskLease === 'function')
+        ? window.ArixKlyqAlgorithms.registerTaskLease({ prompt: text })
+        : null;
       const depth = 'balanced';
       const attachmentsToSend = [...pendingAttachments];
       const attachmentsMeta = attachmentsToSend.map((a) => ({ name: a.name, type: a.type, size: a.size }));
@@ -4354,6 +4495,40 @@ window.clearArixReminders = async function() {
 </script>
 
 <script src="/lib/arix-klyq-bridge.js"></script>
-<script src="/lib/arix-klyq-arixchat.js"></script>
+<script src="/lib/arix-klyq-algorithms.js"></script>
+<script src="/lib/arix-i18n.js"></script>
+<script src="/lib/arix-klyq-globe-voice.js"></script>
+<script src="/lib/arix-klyq-arixchat.js">
+    window.__klyqActiveCapability = 'auto';
+    window.selectKlyqCapability = function(cap) {
+      const appModes = { audio: 'audio', image: 'image', video: 'video', workspace: 'workspace', studio_hub: 'studio_hub' };
+      if (appModes[cap]) {
+        window.location.href = './app.html?mode=' + encodeURIComponent(appModes[cap]);
+        return;
+      }
+      window.__klyqActiveCapability = cap || 'auto';
+      document.querySelectorAll('#klyq-capabilities-list .klyq-cap-btn').forEach((el) => {
+        const c = el.getAttribute('data-cap');
+        const isMatch = (cap === 'auto' && c === 'klyq') || (c === cap);
+        el.classList.toggle('active', isMatch);
+      });
+      const inp = document.getElementById('pilot-input');
+      const placeholders = {
+        auto: 'Ask Arix Klyq anything or give a task…',
+        research: 'Research mode active — what topic should Arix Klyq investigate deeply?',
+        slides: 'Slides mode active — describe the presentation deck you want built…',
+        math: 'Math mode active — enter your equation, finance model, or calculation…',
+        code: 'Code(Testing) mode active — describe the app, script, or codebase to build & test…',
+        study: 'Study mode active — what subject or topic should we create a study guide for?'
+      };
+      if (inp && placeholders[window.__klyqActiveCapability]) {
+        inp.placeholder = placeholders[window.__klyqActiveCapability];
+        inp.focus();
+      }
+      if (window.innerWidth < 960 && typeof toggleSidebar === 'function') {
+        try { toggleSidebar(false); } catch (_) {}
+      }
+    };
+</script>
 </body>
 </html>
