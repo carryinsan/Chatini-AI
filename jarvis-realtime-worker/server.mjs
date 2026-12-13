@@ -242,20 +242,21 @@ const server = http.createServer(async (req, res) => {
   }
 
   const url = new URL(req.url || '/', `http://localhost:${PORT}`);
-  if (url.pathname === '/twilio-stream') {
-    attachTwilioMediaStream(socket);
-    return;
+  if (url.pathname === '/twilio-stream' || url.pathname === '/gemini-live') {
+    return sendJson(res, 426, { ok: false, error: 'WebSocket Upgrade required for realtime media stream.' });
   }
 
   if (url.pathname === '/' || url.pathname === '/health') {
     const redisOk = await kvPing();
     return sendJson(res, 200, {
       ok: true,
-      service: 'arix-jarvis-realtime-worker-v42',
+      service: 'arix-jarvis-realtime-worker-v44-exoskeleton',
       uptimeSec: Math.floor((Date.now() - STARTED_AT) / 1000),
       connectedSockets: clients.size,
       activeTwilioStreams: twilioStreams.size,
+      activeLiveStreams: liveStreams.size,
       twilioMediaStreamPath: '/twilio-stream',
+      geminiLiveStreamPath: '/gemini-live',
       upstashConnected: redisOk,
       agoraConfigured: Boolean(getAgoraAppId() && getAgoraCert()),
       elevenLabsConfigured: Boolean(getElevenLabsKey()),
@@ -352,7 +353,29 @@ const server = http.createServer(async (req, res) => {
                 token: agentToken,
                 agent_rtc_uid: String(agentUid),
                 remote_rtc_uids: ['*'],
-                idle_timeout: 120,
+                idle_timeout: 180,
+                enable_string_uid: false,
+                asr: {
+                  language: String(b.language || 'en-US')
+                },
+                llm: {
+                  url: process.env.GROQ_API_KEY
+                    ? 'https://api.groq.com/openai/v1/chat/completions'
+                    : 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+                  api_key: String(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || '').trim(),
+                  system_messages: [
+                    {
+                      role: 'system',
+                      content: 'You are Arix JARVIS, an ultra-responsive personal AI exoskeleton. Speak naturally, concisely (1-3 sentences), with warm human cadence and zero markdown.'
+                    }
+                  ],
+                  greeting_message: String(b.greeting || 'Arix online. How can I help?'),
+                  failure_message: 'Hold on, reconnecting my neural link.',
+                  max_history: 16,
+                  params: {
+                    model: process.env.GROQ_API_KEY ? 'llama-3.3-70b-versatile' : 'gemini-2.5-flash'
+                  }
+                },
                 tts: {
                   vendor: 'elevenlabs',
                   params: {
@@ -620,7 +643,103 @@ function attachTwilioMediaStream(socket) {
   socket.on('error', () => twilioStreams.delete(socket));
 }
 
-// ── 6. Persistent RFC 6455 WebSocket Mesh Hub ────────────────────────────────
+// ── 5b. Native Multimodal Live Speech-to-Speech + Live Video Proxy (/gemini-live) ──
+const liveStreams = new Set();
+const activeUsers = new Set(['owner']);
+const VERCEL_BASE_URL = String(process.env.ARIX_VERCEL_BASE_URL || 'https://lexis-ai-chatini.vercel.app').replace(/\/+$/, '');
+const DEFAULT_TZ = String(process.env.ARIX_TIMEZONE || 'Asia/Kolkata');
+
+function attachGeminiLiveBridge(socket, url) {
+  const userId = url.searchParams.get('userId') || 'owner';
+  activeUsers.add(userId);
+  liveStreams.add(socket);
+
+  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  const model = String(
+    url.searchParams.get('model') ||
+    process.env.GEMINI_LIVE_MODEL ||
+    'models/gemini-2.5-flash-native-audio-preview-09-2025'
+  );
+  const apiVersion = String(process.env.GEMINI_LIVE_API_VERSION || 'v1beta');
+  let upstream = null;
+  let rxBuf = Buffer.alloc(0);
+
+  if (geminiKey && typeof globalThis.WebSocket === 'function') {
+    const upstreamUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(geminiKey)}`;
+    try {
+      upstream = new globalThis.WebSocket(upstreamUrl);
+      upstream.binaryType = 'arraybuffer';
+      upstream.addEventListener('open', () => {
+        upstream.send(JSON.stringify({
+          setup: {
+            model,
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } } }
+            },
+            systemInstruction: {
+              parts: [{ text: 'You are Arix JARVIS, a real-time voice and vision cognitive exoskeleton. Respond with <300ms natural brevity, real vocal warmth, and zero markdown.' }]
+            }
+          }
+        }));
+        // Wait for Gemini's setupComplete message before emitting live_ready to the client
+      });
+      let setupDone = false;
+      upstream.addEventListener('message', async (ev) => {
+        try {
+          let textPayload = '';
+          if (typeof ev.data === 'string') {
+            textPayload = ev.data;
+          } else if (Buffer.isBuffer(ev.data)) {
+            textPayload = ev.data.toString('utf8');
+          } else if (ev.data instanceof ArrayBuffer) {
+            textPayload = Buffer.from(ev.data).toString('utf8');
+          } else if (ArrayBuffer.isView(ev.data)) {
+            textPayload = Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength).toString('utf8');
+          } else if (ev.data && typeof ev.data.arrayBuffer === 'function') {
+            const ab = await ev.data.arrayBuffer();
+            textPayload = Buffer.from(ab).toString('utf8');
+          }
+          if (!textPayload) return;
+          if (!setupDone && textPayload.includes('setupComplete')) {
+            setupDone = true;
+            safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'live_ready', mode: 'gemini_multimodal_live', model, apiVersion })));
+          }
+          safeWrite(socket, wsEncodeText(textPayload));
+        } catch {}
+      });
+      upstream.addEventListener('close', (ev) => {
+        safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'live_closed', code: ev?.code || 1000, reason: ev?.reason || '' })));
+      });
+      upstream.addEventListener('error', () => {
+        safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'live_error', error: 'Upstream Gemini Live connection error' })));
+      });
+    } catch (e) {
+      safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'live_error', error: e?.message || 'Live init failed' })));
+    }
+  } else {
+    safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'live_fallback', reason: 'Configure GEMINI_API_KEY on Fly.io for native Multimodal Live S2S.' })));
+  }
+
+  socket.on('data', (chunk) => {
+    rxBuf = Buffer.concat([rxBuf, chunk]);
+    while (rxBuf.length >= 2) {
+      const parsed = wsTryConsumeFrame(rxBuf);
+      if (!parsed) break;
+      if (parsed.error) { liveStreams.delete(socket); socket.destroy(); return; }
+      rxBuf = rxBuf.subarray(parsed.consumed);
+      if (parsed.opcode === 0x8) { liveStreams.delete(socket); try { upstream?.close(); } catch {} socket.end(); return; }
+      if (parsed.opcode === 0x9) { safeWrite(socket, wsEncodeFrame(0xA, parsed.payload)); continue; }
+      if ((parsed.opcode === 0x1 || parsed.opcode === 0x2) && upstream && upstream.readyState === 1) {
+        try { upstream.send(parsed.payload.toString('utf8')); } catch {}
+      }
+    }
+  });
+  socket.on('close', () => { liveStreams.delete(socket); try { upstream?.close(); } catch {} });
+  socket.on('error', () => { liveStreams.delete(socket); try { upstream?.close(); } catch {} });
+}
+
+// ── 6. Persistent RFC 6455 WebSocket Mesh Hub + Twilio Media Streams + Gemini Live ──
 server.on('upgrade', (req, socket) => {
   const key = req.headers['sec-websocket-key'];
   if (!key) { socket.destroy(); return; }
@@ -635,7 +754,17 @@ server.on('upgrade', (req, socket) => {
   socket.setNoDelay(true);
 
   const url = new URL(req.url || '/', `http://localhost:${PORT}`);
+  if (url.pathname === '/twilio-stream') {
+    attachTwilioMediaStream(socket);
+    return;
+  }
+  if (url.pathname === '/gemini-live') {
+    attachGeminiLiveBridge(socket, url);
+    return;
+  }
+
   const userId = url.searchParams.get('userId') || 'owner';
+  activeUsers.add(userId);
   const deviceId = url.searchParams.get('deviceId') || `dev_${crypto.randomBytes(3).toString('hex')}`;
   const platform = url.searchParams.get('platform') || 'unknown';
   const meta = { userId, deviceId, platform, lastPong: Date.now(), rxBuf: Buffer.alloc(0) };
@@ -720,21 +849,46 @@ const hbTimer = setInterval(() => {
   }
 }, HEARTBEAT_MS);
 
+function getLocalTimeParts(date = new Date(), tz = DEFAULT_TZ) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false
+    }).formatToParts(date);
+    const get = (t) => parts.find((p) => p.type === t)?.value || '00';
+    return { dayKey: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')) };
+  } catch {
+    return { dayKey: date.toISOString().slice(0, 10), hour: date.getUTCHours() };
+  }
+}
+
 let lastMorningDay = '';
 const proactiveTimer = setInterval(async () => {
   const now = new Date();
-  const dayKey = now.toISOString().slice(0, 10);
-  if (now.getHours() === 2 && lastMorningDay !== dayKey) {
+  const { dayKey, hour } = getLocalTimeParts(now, DEFAULT_TZ);
+  if (hour === 2 && lastMorningDay !== dayKey) {
     lastMorningDay = dayKey;
-    try {
-      const brief = {
-        date: dayKey,
-        headline: 'Your overnight JARVIS memory consolidation is ready.',
-        generatedAt: now.toISOString()
-      };
-      await kvSetJson('morning_brief:owner', brief, 86400 * 3);
-      broadcastToUser('owner', { type: 'morning_brief_ready', brief });
-    } catch { /* ignore */ }
+    const users = Array.from(activeUsers);
+    for (const userId of users) {
+      try {
+        const resp = await fetch(`${VERCEL_BASE_URL}/api/jarvis-memory?action=sleep_consolidation&userId=${encodeURIComponent(userId)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'sleep_consolidation', userId }),
+          signal: AbortSignal.timeout(15_000)
+        });
+        const data = resp.ok ? await resp.json() : null;
+        const brief = data?.morningBrief || {
+          date: dayKey,
+          timezone: DEFAULT_TZ,
+          summary: 'Overnight memory consolidation completed.',
+          generatedAt: now.toISOString()
+        };
+        await kvSetJson(`morning_brief:${userId}`, brief, 86400 * 3);
+        broadcastToUser(userId, { type: 'morning_brief_ready', userId, brief });
+      } catch { /* retry next cycle cleanly */ }
+    }
   }
 }, PROACTIVE_TICK_MS);
 

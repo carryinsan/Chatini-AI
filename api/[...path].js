@@ -36,6 +36,7 @@ const MODULES = {
   'chat1': () => import('../.nexus/api/chat.js'), // legacy alias -> chat.js
   'chatshare': () => import('../.nexus/api/chatshare.js'),
   'drive': () => import('../.nexus/api/drive.js'),
+  'google-connect': () => import('../.nexus/api/google-connect.js'),
   'image': () => import('../.nexus/api/image.js'),
   'keys': () => import('../.nexus/api/keys.js'),
   'lab': () => import('../.nexus/api/lab.js'),

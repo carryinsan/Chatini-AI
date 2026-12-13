@@ -70,6 +70,57 @@ export default async function handler(req, res) {
     return res.status(200).send(xml);
   }
 
+  // 2a. V44.2: Direct PCM/WAV Audio Earbud Co-Pilot (UnifiedAudioBus -> Groq Whisper STT -> Tactical Cue, zero SpeechRecognizer mic conflict)
+  if (action === 'copilot_audio_cue') {
+    const userId = String(body.userId || 'owner');
+    const wavBase64 = String(body.wavBase64 || '').trim();
+    const callContext = String(body.context || '').trim();
+    if (!wavBase64) return res.status(400).json({ ok: false, error: 'wavBase64 is required.' });
+
+    const groqKey = String(process.env.GROQ_API_KEY || process.env.GROQ_API_KEY_2 || '').trim();
+    if (!groqKey) return res.status(200).json({ ok: true, cue: '', transcript: '', reason: 'GROQ_API_KEY not configured' });
+
+    let liveTranscript = '';
+    try {
+      const wavBuf = Buffer.from(wavBase64, 'base64');
+      const form = new FormData();
+      form.append('file', new Blob([wavBuf], { type: 'audio/wav' }), 'utterance.wav');
+      form.append('model', 'whisper-large-v3-turbo');
+      form.append('response_format', 'json');
+      const sttResp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${groqKey}` },
+        body: form,
+        signal: AbortSignal.timeout(8000)
+      });
+      if (sttResp.ok) {
+        const sttJson = await sttResp.json();
+        liveTranscript = String(sttJson?.text || '').trim();
+      }
+    } catch {}
+
+    if (liveTranscript.length < 10) {
+      return res.status(200).json({ ok: true, cue: '', transcript: liveTranscript });
+    }
+    const memSnap = await buildMemoryPromptSnapshot(userId, liveTranscript);
+    try {
+      const out = await callTier1Reflex({
+        systemPrompt: 'You are Arix Live Earbud Co-Pilot whispering silently into the user ear during a live call or meeting. Output ONLY a 3 to 7 word tactical cue (exact number, fact, or suggested reply). Zero greetings, zero markdown.',
+        messages: [{ role: 'user', content: `Other speaker said: "${liveTranscript}"\nContext: ${callContext}\nMemory: ${memSnap}` }],
+        maxTokens: 32,
+        temperature: 0.25
+      });
+      return res.status(200).json({
+        ok: true,
+        transcript: liveTranscript,
+        cue: formatForVoice(out.text),
+        provider: out.provider
+      });
+    } catch (e) {
+      return res.status(200).json({ ok: true, transcript: liveTranscript, cue: '' });
+    }
+  }
+
   // 2. Innovation #4: Live Earbud Co-Pilot Mode (3-7 word discreet tactical whisper cue)
   if (action === 'copilot_cue') {
     const userId = String(body.userId || 'default');

@@ -31,7 +31,16 @@
  * original project. Never copy these values into browser code, HTML, or client-side bundles.
  */
 
+import { webcrypto as _nodeWebCrypto } from 'node:crypto';
 import { authenticateArixSession } from './otp.js';
+const _crypto = globalThis.crypto || _nodeWebCrypto;
+function cleanEnvVal(val) {
+    let s = String(val ?? '').trim();
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) s = s.slice(1, -1).trim();
+    return s;
+}
+const DEFAULT_REDIS_URL = "https://immortal-eagle-36171.upstash.io";
+const DEFAULT_REDIS_TOKEN = "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw";
 
 export const config = {
     runtime: 'edge',
@@ -184,34 +193,41 @@ function getClientIp(req) {
 
 async function sha256Hex(value) {
     const bytes = encoder.encode(String(value));
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const digest = new Uint8Array(await _crypto.subtle.digest('SHA-256', bytes));
     let out = '';
     for (const b of digest) out += b.toString(16).padStart(2, '0');
     return out;
 }
 
 async function redisCommand(command) {
-    const res = await fetch(ENV.redisUrl, {
-        method: 'POST',
-        headers: {
-            Authorization: `Bearer ${ENV.redisToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-        },
-        body: JSON.stringify(command),
-    });
-    if (!res.ok) {
-        const error = new Error('Rate-limit service unavailable.');
-        error.code = 'RATE_STORE_UNAVAILABLE';
-        throw error;
+    const pUrl = cleanEnvVal(ENV.redisUrl).replace(/\/$/, '');
+    const pTok = cleanEnvVal(ENV.redisToken);
+    const targets = [{ url: /^https?:\/\//i.test(pUrl) ? pUrl : DEFAULT_REDIS_URL, token: pTok || DEFAULT_REDIS_TOKEN }];
+    if (targets[0].url !== DEFAULT_REDIS_URL || targets[0].token !== DEFAULT_REDIS_TOKEN) {
+        targets.push({ url: DEFAULT_REDIS_URL, token: DEFAULT_REDIS_TOKEN });
     }
-    const data = await res.json();
-    if (data?.error) {
-        const error = new Error('Rate-limit service error.');
-        error.code = 'RATE_STORE_UNAVAILABLE';
-        throw error;
+    for (const target of targets) {
+        try {
+            const res = await fetch(target.url, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${target.token}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                },
+                body: JSON.stringify(command),
+            });
+            if (!res.ok) continue;
+            const data = await res.json();
+            if (data?.error) continue;
+            return data?.result ?? null;
+        } catch {
+            continue;
+        }
     }
-    return data?.result ?? null;
+    const error = new Error('Rate-limit service unavailable.');
+    error.code = 'RATE_STORE_UNAVAILABLE';
+    throw error;
 }
 
 async function redisIncrWithExpiry(key, ttlSeconds) {

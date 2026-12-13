@@ -5,10 +5,16 @@
 import {
   scoreInterruptibility,
   triageIncomingEvent,
+  triageIncomingEventWithLlm,
+  precomputeZeroAskBrief,
+  getLatestZeroAskBrief,
+  setContactAutonomyRule,
+  getContactAutonomyRule,
   recordProactiveItem,
   getProactiveDigest
 } from '../../lib/jarvis/proactive-engine.js';
-import { queryKnowledgeGraph, updateWorkingMemory } from '../../lib/jarvis/memory-graph.js';
+import { loadUserMemory, searchEpisodicMemory, queryKnowledgeGraph, updateWorkingMemory } from '../../lib/jarvis/memory-graph.js';
+import { fetchUpcomingCalendarEvents, fetchRecentGmailMessages } from '../../lib/jarvis/google-connectors.js';
 import { callTier1Reflex } from '../../lib/jarvis/cognitive-router.js';
 import { formatForVoice } from '../../lib/jarvis/voice-persona.js';
 import { inspectAndIsolateUntrustedText } from '../../lib/jarvis/security-guardrails.js';
@@ -42,19 +48,94 @@ export default async function handler(request) {
   const action = String(body.action || qAction || 'ingest').toLowerCase();
   const userId = String(body.userId || qUser || 'default');
 
-  // 1. Ingest incoming notification / webhook event -> triage -> interruptibility score
+  // 1. Ingest incoming notification / webhook event -> LLM-powered triage + Digital Twin autonomy rule -> interruptibility score
   if (action === 'ingest' || action === 'triage') {
-    const triaged = triageIncomingEvent(body.event || body);
+    const evt = body.event || body;
+    let memoryContext = '';
+    try {
+      const brain = await loadUserMemory(userId);
+      const recentEp = (brain?.episodic || []).slice(0, 8).map((e) => `${e.title || ''}: ${e.content || ''}`).join(' | ');
+      memoryContext = recentEp.slice(0, 800);
+    } catch {}
+    const triaged = await triageIncomingEventWithLlm(evt, body.context || {}, memoryContext);
+    const autonomyRule = triaged.sender ? await getContactAutonomyRule(userId, triaged.sender) : null;
     const decision = scoreInterruptibility(triaged, body.context || {});
-    const record = { ...triaged, decision };
+    const record = { ...triaged, autonomyRule, decision };
     await recordProactiveItem(userId, record);
 
     let spokenCue = '';
     if (decision.deliveryMode === 'SPEAK_NOW') {
-      spokenCue = formatForVoice(`${triaged.sender || triaged.app} sent an urgent update: ${triaged.body.slice(0, 110)}`);
+      spokenCue = formatForVoice(`${triaged.sender || triaged.app} sent an urgent update: ${(triaged.body || triaged.title || '').slice(0, 110)}`);
     }
 
-    return json({ ok: true, item: record, deliveryMode: decision.deliveryMode, spokenCue });
+    return json({ ok: true, item: record, deliveryMode: decision.deliveryMode, autonomyRule, spokenCue });
+  }
+
+  // 1b. Pre-computed Zero-Ask Brief fed by real Google Calendar + Gmail + Vector Memory + Commitments
+  if (action === 'zero_ask_brief') {
+    const existing = !body.refresh ? await getLatestZeroAskBrief(userId) : null;
+    if (existing && !body.eventTitle) {
+      return json({ ok: true, brief: existing, cached: true });
+    }
+    const [calRes, mailRes, brain] = await Promise.all([
+      fetchUpcomingCalendarEvents(userId, { hoursAhead: 24, maxResults: 5 }).catch(() => ({ connected: false, events: [] })),
+      fetchRecentGmailMessages(userId, { query: 'newer_than:3d', maxResults: 5 }).catch(() => ({ connected: false, messages: [] })),
+      loadUserMemory(userId).catch(() => null)
+    ]);
+    const nextEvent = (calRes.events || [])[0] || null;
+    const eventTitle = String(body.eventTitle || nextEvent?.title || (body.triggerType ? `${body.triggerType} brief` : 'Daily Brief'));
+    const participants = Array.isArray(body.participants) && body.participants.length
+      ? body.participants
+      : (nextEvent?.attendees || []);
+
+    const searchQuery = [eventTitle, ...participants].filter(Boolean).join(' ') || 'upcoming';
+    const memHits = await searchEpisodicMemory(userId, searchQuery, 5).catch(() => []);
+    const emailHits = (mailRes.messages || []).slice(0, 3).map((m) => ({
+      title: `Email from ${m.from}: ${m.subject}`,
+      content: m.snippet
+    }));
+    const combinedMemoryHits = [...memHits, ...emailHits];
+
+    const entities = Object.values(brain?.graph?.entities || {});
+    const openCommitments = entities
+      .filter((e) => e.type === 'commitment' || e.type === 'task' || e.attributes?.status === 'open')
+      .map((e) => e.name)
+      .slice(0, 5);
+
+    const brief = await precomputeZeroAskBrief(userId, {
+      eventTitle,
+      participants,
+      memoryHits: combinedMemoryHits,
+      openCommitments
+    });
+    return json({
+      ok: true,
+      brief,
+      sources: {
+        googleConnected: Boolean(calRes.connected || mailRes.connected),
+        calendarEvents: (calRes.events || []).length,
+        recentEmails: (mailRes.messages || []).length,
+        memoryHits: memHits.length
+      }
+    });
+  }
+
+  // 1c. Earned-Trust Digital Twin contact autonomy rule (passes structured object matching proactive-engine.js)
+  if (action === 'autonomy_rule') {
+    const contact = String(body.contact || '').trim();
+    if (!contact) return json({ ok: false, error: 'contact is required.' }, 400);
+    const autonomyMode = body.autonomy || body.mode;
+    if (autonomyMode || body.tone || body.maxSpendInr !== undefined) {
+      const saved = await setContactAutonomyRule(userId, {
+        contact,
+        tone: String(body.tone || 'warm'),
+        autonomy: String(autonomyMode || 'ask'),
+        maxSpendInr: Number(body.maxSpendInr || 0)
+      });
+      return json({ ok: true, rule: saved });
+    }
+    const existing = await getContactAutonomyRule(userId, contact);
+    return json({ ok: true, rule: existing });
   }
 
   // 2. Sync live Android context vector (battery, bluetooth, DND, location label, upcoming event)

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
- * Arix JARVIS V41 — Desktop Companion Daemon (Windows / macOS / Linux)
+ * Arix JARVIS V44 — Liquid Cross-Device Desktop Companion Daemon (Windows / macOS / Linux)
  *
- * Zero-dependency Node.js (>=20) background daemon:
- *  - Primary: Persistent WebSocket connection to your 24/7 Fly.io Realtime Worker
- *    (instant <50ms Phone <-> Desktop handoffs, zero polling, exponential reconnect)
- *  - Failsafe: Automatic HTTP polling fallback to Vercel (/api/jarvis-mesh) whenever
- *    the WebSocket worker is offline or not yet deployed
- *
- * Usage:
- *   ARIX_WORKER_WS_URL=wss://arix-jarvis-realtime.fly.dev ARIX_USER_ID=owner node arix-desktop-daemon.mjs
+ * True Second Body over your 24/7 Fly.io Realtime WebSocket Mesh:
+ *  - Active-window & foreground app awareness (`get_active_window`)
+ *  - System clipboard read/write (`get_clipboard`, `set_clipboard`)
+ *  - On-demand desktop screenshot capture (`capture_screen`) for JARVIS vision
+ *  - File read/write & IDE jump (`read_file`, `write_file`, `open_ide_file`, `list_dir`)
+ *  - Multi-tab browser & app handoff (`open_url`, `browser_open_tabs`, `focus_app`, `shadow_result`)
+ *  - Optional shell execution (`shell`, gated by ARIX_ALLOW_SHELL=1)
+ *  - Automatic Vercel HTTP polling fallback when WS is offline
  */
 import os from 'node:os';
 import fs from 'node:fs';
@@ -29,6 +29,7 @@ const ALLOW_SHELL = process.env.ARIX_ALLOW_SHELL === '1';
 const executedIds = new Set();
 let wsConnected = false;
 let activeWs = null;
+let reconnectTimer = null;
 let reconnectDelayMs = 1500;
 
 async function postMesh(payload) {
@@ -43,12 +44,82 @@ async function postMesh(payload) {
 
 function openExternalTarget(target) {
   const platform = os.platform();
+  const safe = String(target).replace(/"/g, '\\"');
   const cmd = platform === 'darwin'
-    ? `open "${target.replace(/"/g, '\\"')}"`
+    ? `open "${safe}"`
     : platform === 'win32'
-      ? `start "" "${target.replace(/"/g, '\\"')}"`
-      : `xdg-open "${target.replace(/"/g, '\\"')}"`;
+      ? `start "" "${safe}"`
+      : `xdg-open "${safe}"`;
   return execAsync(cmd);
+}
+
+async function getActiveWindowInfo() {
+  const platform = os.platform();
+  if (platform === 'win32') {
+    const ps = `Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class Win32 {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+}
+"@; $h = [Win32]::GetForegroundWindow(); $sb = New-Object System.Text.StringBuilder 256; [void][Win32]::GetWindowText($h, $sb, 256); $sb.ToString()`;
+    const { stdout } = await execAsync(`powershell -NoProfile -Command "${ps.replace(/\n/g, ' ').replace(/"/g, '\\"')}"`, { timeout: 5000 });
+    return { title: stdout.trim(), platform };
+  }
+  if (platform === 'darwin') {
+    const { stdout } = await execAsync(`osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true'`, { timeout: 5000 });
+    return { title: stdout.trim(), platform };
+  }
+  const { stdout } = await execAsync('xdotool getactivewindow getwindowname 2>/dev/null || echo unknown', { timeout: 5000 });
+  return { title: stdout.trim(), platform };
+}
+
+async function readClipboard() {
+  const platform = os.platform();
+  const cmd = platform === 'darwin'
+    ? 'pbpaste'
+    : platform === 'win32'
+      ? 'powershell -NoProfile -Command "Get-Clipboard"'
+      : 'xclip -o -selection clipboard 2>/dev/null || xsel -ob 2>/dev/null || true';
+  const { stdout } = await execAsync(cmd, { timeout: 5000 });
+  return stdout.slice(0, 12_000);
+}
+
+async function writeClipboard(text) {
+  const platform = os.platform();
+  const safe = String(text || '').slice(0, 12_000);
+  if (platform === 'darwin') {
+    await execAsync(`printf %s ${JSON.stringify(safe)} | pbcopy`, { timeout: 5000 });
+  } else if (platform === 'win32') {
+    const b64 = Buffer.from(safe, 'utf8').toString('base64');
+    await execAsync(`powershell -NoProfile -Command "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}')) | Set-Clipboard"`, { timeout: 5000 });
+  } else {
+    await execAsync(`printf %s ${JSON.stringify(safe)} | xclip -selection clipboard`, { timeout: 5000 });
+  }
+}
+
+async function captureDesktopScreenshot() {
+  const platform = os.platform();
+  const tmpPath = path.join(os.tmpdir(), `arix_screen_${Date.now()}.png`);
+  try {
+    if (platform === 'darwin') {
+      await execAsync(`screencapture -x -t png "${tmpPath}"`, { timeout: 8000 });
+    } else if (platform === 'win32') {
+      const ps = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save('${tmpPath.replace(/\\/g, '\\\\')}',[System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`;
+      await execAsync(`powershell -NoProfile -Command "${ps}"`, { timeout: 10000 });
+    } else {
+      await execAsync(`import -window root "${tmpPath}" 2>/dev/null || gnome-screenshot -f "${tmpPath}" 2>/dev/null`, { timeout: 8000 });
+    }
+    if (!fs.existsSync(tmpPath)) return { ok: false, error: 'Screenshot tool unavailable on this OS.' };
+    const b64 = fs.readFileSync(tmpPath).toString('base64');
+    fs.unlinkSync(tmpPath);
+    return { ok: true, mimeType: 'image/png', imageBase64: b64.slice(0, 1_800_000) };
+  } catch (e) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    return { ok: false, error: e?.message || 'Screen capture failed' };
+  }
 }
 
 async function handleCommand(cmd) {
@@ -64,6 +135,46 @@ async function handleCommand(cmd) {
     if (type === 'open_url' && typeof p.url === 'string' && /^https?:\/\//i.test(p.url)) {
       await openExternalTarget(p.url);
       return { ok: true, opened: p.url };
+    }
+    if (type === 'browser_open_tabs' && Array.isArray(p.urls)) {
+      const opened = [];
+      for (const u of p.urls.slice(0, 8)) {
+        if (typeof u === 'string' && /^https?:\/\//i.test(u)) {
+          await openExternalTarget(u).catch(() => {});
+          opened.push(u);
+        }
+      }
+      return { ok: true, opened };
+    }
+    if (type === 'get_active_window') {
+      return { ok: true, ...(await getActiveWindowInfo()) };
+    }
+    if (type === 'get_clipboard') {
+      return { ok: true, text: await readClipboard() };
+    }
+    if (type === 'set_clipboard' && typeof p.text === 'string') {
+      await writeClipboard(p.text);
+      return { ok: true, bytes: p.text.length };
+    }
+    if (type === 'capture_screen') {
+      return await captureDesktopScreenshot();
+    }
+    if (type === 'open_ide_file' && typeof p.path === 'string') {
+      const target = path.resolve(p.path);
+      const line = Number(p.line || 1);
+      try {
+        await execAsync(`code -g "${target}:${line}"`, { timeout: 6000 });
+        return { ok: true, ide: 'vscode', target, line };
+      } catch {
+        await openExternalTarget(target);
+        return { ok: true, ide: 'default', target, line };
+      }
+    }
+    if (type === 'write_file' && typeof p.path === 'string' && typeof p.content === 'string') {
+      const target = path.resolve(p.path);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, p.content, 'utf8');
+      return { ok: true, savedPath: target, bytes: p.content.length };
     }
     if (type === 'shadow_result') {
       const outDir = path.join(os.homedir(), 'ArixShadowResults');
@@ -100,8 +211,18 @@ async function handleCommand(cmd) {
   }
 }
 
+function scheduleWsReconnect() {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectRealtimeWebSocket();
+  }, reconnectDelayMs);
+  reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30_000);
+}
+
 function connectRealtimeWebSocket() {
   if (typeof globalThis.WebSocket !== 'function' || !WORKER_WS_URL) return;
+  if (activeWs && (activeWs.readyState === 0 || activeWs.readyState === 1)) return;
   const wsUrl = `${WORKER_WS_URL}/?userId=${encodeURIComponent(USER_ID)}&deviceId=${encodeURIComponent(DEVICE_ID)}&platform=desktop`;
   try {
     const ws = new globalThis.WebSocket(wsUrl);
@@ -110,7 +231,7 @@ function connectRealtimeWebSocket() {
     ws.addEventListener('open', () => {
       wsConnected = true;
       reconnectDelayMs = 1500;
-      console.log(`[JARVIS Mesh WS] Connected (zero-polling mode) -> ${WORKER_WS_URL}`);
+      console.log(`[JARVIS Mesh WS] Connected (Second Body active) -> ${WORKER_WS_URL}`);
     });
 
     ws.addEventListener('message', async (ev) => {
@@ -131,38 +252,42 @@ function connectRealtimeWebSocket() {
 
     ws.addEventListener('close', () => {
       wsConnected = false;
-      activeWs = null;
-      setTimeout(connectRealtimeWebSocket, reconnectDelayMs);
-      reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30_000);
+      if (activeWs === ws) activeWs = null;
+      scheduleWsReconnect();
     });
 
     ws.addEventListener('error', () => {
       wsConnected = false;
+      scheduleWsReconnect();
     });
   } catch {
     wsConnected = false;
+    scheduleWsReconnect();
   }
 }
 
 async function main() {
-  console.log(`[Arix JARVIS V41 Desktop Daemon] ${DEVICE_ID} (user=${USER_ID})`);
+  console.log(`[Arix JARVIS V44 Desktop Second Body] ${DEVICE_ID} (user=${USER_ID})`);
+  const capabilities = [
+    'open_url', 'browser_open_tabs', 'get_active_window', 'get_clipboard', 'set_clipboard',
+    'capture_screen', 'open_ide_file', 'write_file', 'read_file', 'list_dir', 'shadow_result',
+    ...(ALLOW_SHELL ? ['shell'] : [])
+  ];
   await postMesh({
     action: 'register_device',
     name: `${os.hostname()} (${os.platform()})`,
     platform: 'desktop',
-    capabilities: ['open_url', 'shadow_result', 'list_dir', 'read_file', ...(ALLOW_SHELL ? ['shell'] : [])]
+    capabilities
   }).catch(() => {});
 
   connectRealtimeWebSocket();
 
-  // Keepalive ping over WS when connected
   setInterval(() => {
     if (wsConnected && activeWs && activeWs.readyState === 1) {
       try { activeWs.send(JSON.stringify({ type: 'ping' })); } catch {}
     }
   }, 20_000);
 
-  // Automatic Vercel HTTP polling fallback ONLY when WS is disconnected
   setInterval(async () => {
     if (wsConnected) return;
     try {

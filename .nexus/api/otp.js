@@ -3,6 +3,17 @@
  * Fully Hardcoded & CORS-Bypassed for Errorless Execution.
  */
 
+import { webcrypto as _nodeWebCrypto } from 'node:crypto';
+const _crypto = globalThis.crypto || _nodeWebCrypto;
+
+function cleanEnvVal(val) {
+    let s = String(val ?? '').trim();
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+        s = s.slice(1, -1).trim();
+    }
+    return s;
+}
+
 export const config = {
     runtime: 'edge',
     maxDuration: 30,
@@ -34,25 +45,34 @@ function isOtpBypassCredential(email, password) {
 }
 
 // Server-side Environment Variables (BREVO_API_KEY loaded strictly from .env / Vercel env)
+const DEFAULT_REDIS_URL = "https://immortal-eagle-36171.upstash.io";
+const DEFAULT_REDIS_TOKEN = "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw";
 const _SENV = globalThis.process?.env || {};
 const ENV = Object.freeze({
-    redisUrl: String(_SENV.UPSTASH_REDIS_REST_URL || _SENV.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").trim().replace(/\/$/, ''),
-    redisToken: String(_SENV.UPSTASH_REDIS_REST_TOKEN || _SENV.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw").trim(),
+    get redisUrl() {
+        const env = globalThis.process?.env || {};
+        const raw = cleanEnvVal(env.UPSTASH_REDIS_REST_URL || env.UPSTASH_URL || DEFAULT_REDIS_URL).replace(/\/$/, '');
+        return /^https?:\/\//i.test(raw) ? raw : DEFAULT_REDIS_URL;
+    },
+    get redisToken() {
+        const env = globalThis.process?.env || {};
+        return cleanEnvVal(env.UPSTASH_REDIS_REST_TOKEN || env.UPSTASH_TOKEN || DEFAULT_REDIS_TOKEN);
+    },
     get brevoApiKey() {
         const env = globalThis.process?.env || {};
-        return String(env.BREVO_API_KEY || env.SENDINBLUE_API_KEY || '').trim();
+        return cleanEnvVal(env.BREVO_API_KEY || env.SENDINBLUE_API_KEY || '');
     },
     get brevoSenderEmail() {
         const env = globalThis.process?.env || {};
-        return String(env.BREVO_SENDER_EMAIL || 'thestarsofstarsptpn@gmail.com').trim();
+        return cleanEnvVal(env.BREVO_SENDER_EMAIL || 'thestarsofstarsptpn@gmail.com');
     },
     get brevoSenderName() {
         const env = globalThis.process?.env || {};
-        return String(env.BREVO_SENDER_NAME || 'ArixAI').trim();
+        return cleanEnvVal(env.BREVO_SENDER_NAME || 'ArixAI');
     },
-    authSecret: String(_SENV.ARIX_AUTH_SECRET || "ARIX_SECRET_KEY_1234567890123456").trim(),
-    supabaseUrl: String(_SENV.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co").trim().replace(/\/$/, ''),
-    supabaseKey: String(_SENV.SUPABASE_SERVICE_ROLE_KEY || _SENV.SUPABASE_SERVICE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ").trim(),
+    authSecret: cleanEnvVal(_SENV.ARIX_AUTH_SECRET || "ARIX_SECRET_KEY_1234567890123456") || "ARIX_SECRET_KEY_1234567890123456",
+    supabaseUrl: cleanEnvVal(_SENV.SUPABASE_URL || "https://vvcpfdofihdmzshdglxr.supabase.co").replace(/\/$/, ''),
+    supabaseKey: cleanEnvVal(_SENV.SUPABASE_SERVICE_ROLE_KEY || _SENV.SUPABASE_SERVICE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ"),
 });
 
 const LIMITS = Object.freeze({
@@ -199,7 +219,7 @@ function validatePassword(password) {
 
 function randomBytes(length) {
     const out = new Uint8Array(length);
-    crypto.getRandomValues(out);
+    _crypto.getRandomValues(out);
     return out;
 }
 
@@ -223,19 +243,19 @@ function base64UrlToBytes(value) {
 
 async function sha256Hex(value) {
     const data = typeof value === 'string' ? textEncoder.encode(value) : value;
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+    const digest = new Uint8Array(await _crypto.subtle.digest('SHA-256', data));
     return [...digest].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 async function hmacBytes(secret, value) {
-    const key = await crypto.subtle.importKey(
+    const key = await _crypto.subtle.importKey(
         'raw',
         textEncoder.encode(secret),
         { name: 'HMAC', hash: 'SHA-256' },
         false,
         ['sign']
     );
-    return new Uint8Array(await crypto.subtle.sign('HMAC', key, textEncoder.encode(value)));
+    return new Uint8Array(await _crypto.subtle.sign('HMAC', key, textEncoder.encode(value)));
 }
 
 async function hmacHex(secret, value) {
@@ -244,7 +264,7 @@ async function hmacHex(secret, value) {
 }
 
 async function hmacVerify(secret, value, expectedHex) {
-    const key = await crypto.subtle.importKey(
+    const key = await _crypto.subtle.importKey(
         'raw',
         textEncoder.encode(secret),
         { name: 'HMAC', hash: 'SHA-256' },
@@ -252,18 +272,18 @@ async function hmacVerify(secret, value, expectedHex) {
         ['verify']
     );
     const expected = new Uint8Array(expectedHex.match(/.{2}/g)?.map((x) => parseInt(x, 16)) || []);
-    return crypto.subtle.verify('HMAC', key, expected, textEncoder.encode(value));
+    return _crypto.subtle.verify('HMAC', key, expected, textEncoder.encode(value));
 }
 
 async function pbkdf2Password(password, saltBytes, iterations = PASSWORD.iterations) {
-    const baseKey = await crypto.subtle.importKey(
+    const baseKey = await _crypto.subtle.importKey(
         'raw',
         textEncoder.encode(password),
         'PBKDF2',
         false,
         ['deriveBits']
     );
-    const bits = await crypto.subtle.deriveBits(
+    const bits = await _crypto.subtle.deriveBits(
         { name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations },
         baseKey,
         PASSWORD.hashBytes * 8
@@ -304,7 +324,7 @@ async function verifyPasswordRecord(password, record) {
 
 function randomOtp() {
     const n = new Uint32Array(1);
-    crypto.getRandomValues(n);
+    _crypto.getRandomValues(n);
     return String(n[0] % 1_000_000).padStart(6, '0');
 }
 
@@ -319,35 +339,45 @@ function parseJsonSafely(value, fallback = null) {
     }
 }
 
+async function _fetchRedis(pathSuffix, payload) {
+    requireConfig({ requireBrevo: false });
+    const primaryUrl = ENV.redisUrl;
+    const primaryToken = ENV.redisToken;
+    const targets = [{ url: primaryUrl, token: primaryToken }];
+    if (primaryUrl !== DEFAULT_REDIS_URL || primaryToken !== DEFAULT_REDIS_TOKEN) {
+        targets.push({ url: DEFAULT_REDIS_URL, token: DEFAULT_REDIS_TOKEN });
+    }
+    let lastStatus = 0;
+    let lastErr = null;
+    for (const target of targets) {
+        try {
+            const res = await fetch(`${target.url}${pathSuffix}`, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${target.token}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                },
+                body: JSON.stringify(payload),
+            });
+            if (res.ok) return await res.json();
+            lastStatus = res.status;
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    const err = new Error(lastStatus ? `Redis request failed (${lastStatus}).` : (lastErr?.message || 'Redis connection failed.'));
+    err.code = 'REDIS_ERROR';
+    throw err;
+}
+
 async function redisCommand(command) {
-    requireConfig();
-    const res = await fetch(ENV.redisUrl, {
-        method: 'POST',
-        headers: {
-            Authorization: `Bearer ${ENV.redisToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-        },
-        body: JSON.stringify(command),
-    });
-    if (!res.ok) throw new Error(`Redis request failed (${res.status}).`);
-    const data = await res.json();
+    const data = await _fetchRedis('', command);
     return data?.result ?? null;
 }
 
 async function redisPipeline(commands) {
-    requireConfig();
-    const res = await fetch(`${ENV.redisUrl}/pipeline`, {
-        method: 'POST',
-        headers: {
-            Authorization: `Bearer ${ENV.redisToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-        },
-        body: JSON.stringify(commands),
-    });
-    if (!res.ok) throw new Error(`Redis pipeline failed (${res.status}).`);
-    return res.json();
+    return await _fetchRedis('/pipeline', commands);
 }
 
 async function redisGet(key) {
@@ -1145,10 +1175,14 @@ export default async function handler(req) {
             response.headers.set('Retry-After', String(error.retryAfter || LIMITS.resendCooldownSeconds));
             return response;
         }
-        if (error?.code === 'OTP_LOCKED') return fail(req, 429, error.code, error.message);
-        if (error?.code === 'OTP_EXPIRED' || error?.code === 'OTP_REPLAY') return fail(req, 400, error.code, error.message);
+        if (error?.code === 'OTP_LOCKED' || error?.code === 'OTP_RESEND_LIMIT') return fail(req, 429, error.code, error.message);
+        if (error?.code === 'OTP_EXPIRED' || error?.code === 'OTP_REPLAY' || error?.code === 'OTP_INVALID' || error?.code === 'REGISTRATION_EXPIRED' || error?.code === 'REGISTRATION_INVALID') {
+            return fail(req, 400, error.code, error.message);
+        }
+        if (error?.code === 'ACCOUNT_CONFLICT') return fail(req, 409, error.code, error.message);
         if (error?.code === 'BREVO_DAILY_CAP') return fail(req, 429, error.code, error.message);
         if (error?.code === 'BREVO_SEND_FAILED') return fail(req, 503, error.code, error.message);
+        if (error?.code === 'REDIS_ERROR') return fail(req, 503, 'AUTH_STORE_UNAVAILABLE', 'Authentication store is temporarily unavailable. Please try again.');
         if (error?.code === 'ORIGIN_DENIED') return fail(req, 403, error.code, error.message);
         if (error?.code === 'CONFIGURATION_ERROR') {
             const msg = !ENV.brevoApiKey
@@ -1168,6 +1202,8 @@ export default async function handler(req) {
             'Password is required.',
             'ArixName/email and password are required.',
         ]);
-        return fail(req, 400, 'REQUEST_REJECTED', known.has(safe) ? safe : 'Request could not be completed.');
+        if (known.has(safe)) return fail(req, 400, 'REQUEST_REJECTED', safe);
+        console.error('[ArixAI OTP] Unhandled error:', error?.code || error?.name, error?.message);
+        return fail(req, 500, 'AUTH_INTERNAL_ERROR', 'Authentication service encountered an unexpected error. Please try again.');
     }
 }
