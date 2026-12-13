@@ -1669,67 +1669,9 @@ main > header {
     <!-- Scrollable Navigation -->
     <div class="flex-1 overflow-y-auto px-3 space-y-6 custom-scrollbar pb-6">
         
-        <!-- Capabilities Mapped to Target UI style but bound to original IDs -->
+        <!-- Arix Klyq kept in its exact place with New tag -->
         <div>
-            <div class="px-3 mb-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                Capabilities
-            </div>
             <div class="space-y-0.5">
-                <button id="deep-research-btn" onclick="toggleDeepResearch()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
-                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-blue-50">
-                        <i id="deep-research-icon" class="ph-bold ph-radar text-blue-500"></i>
-                    </div>
-                    Research
-                </button>
-                <button id="ppt-btn" onclick="togglePresentationMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
-                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-amber-50">
-                        <i id="ppt-icon" class="ph-bold ph-presentation-chart text-amber-500"></i>
-                    </div>
-                    Slides
-                </button>
-                <button id="math-btn" onclick="toggleMathMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
-                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-emerald-50">
-                        <i id="math-icon" class="ph-bold ph-function text-emerald-500"></i>
-                    </div>
-                    Math
-                </button>
-                <button id="podcast-btn" onclick="togglePodcastMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
-                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-pink-50">
-                        <i id="podcast-icon" class="ph-bold ph-headphones text-pink-500"></i>
-                    </div>
-                    Audio
-                </button>
-                <button id="image-btn" onclick="toggleImageMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
-    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-fuchsia-50">
-        <i id="image-icon" class="ph-bold ph-aperture text-fuchsia-500"></i>
-    </div>
-    Images
-</button>
-
-<button id="video-btn" onclick="toggleVideoMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
-    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-violet-50">
-        <i id="video-icon" class="ph-bold ph-film-strip text-violet-500"></i>
-    </div>
-    Video
-</button>
-                <button id="app-btn" onclick="toggleAppMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
-                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-orange-50">
-                        <i id="app-icon" class="ph-bold ph-code text-orange-500"></i>
-                    </div>
-                    Code(Testing)
-                </button>
-                <button id="study-btn" onclick="toggleStudyMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
-                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-indigo-50">
-                        <i id="study-icon" class="ph-bold ph-cards text-indigo-500"></i>
-                    </div>
-                    Study
-                </button>
-                <button id="workspace-btn" onclick="toggleWorkspaceMode()" class="w-full flex items-center gap-3 px-3 py-2 mt-0.5 rounded-xl transition-all text-sm font-bold text-slate-700 hover:bg-slate-50 border border-transparent group" title="Run a multi-step task across ArixAI tools">
-                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-slate-900 text-white shadow-md group-hover:scale-105 transition-transform">
-                        <i id="workspace-icon" class="ph-bold ph-strategy text-[13px]"></i>
-                    </div>
-                    Workspace Agent
-                </button>
                 <a href="./pilot.html" class="w-full flex items-center gap-3 px-3 py-2 mt-0.5 rounded-xl transition-all text-sm font-semibold text-slate-900 bg-slate-50 hover:bg-indigo-50/80 border border-slate-200/80 hover:border-indigo-200 group" title="Open Arix Klyq — Autonomous Multi-Step Workspace">
                     <div class="w-6 h-6 rounded-md flex items-center justify-center bg-slate-900 text-white group-hover:bg-indigo-800 transition-colors">
                         <i class="ph-bold ph-compass text-[13px]"></i>
@@ -1737,12 +1679,6 @@ main > header {
                     <span class="flex-1 text-left">Arix Klyq</span>
                     <span class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">New</span>
                 </a>
-                <button id="studio-hub-btn" onclick="window.ArixInterconnect && window.ArixInterconnect.openStudioHub()" class="w-full flex items-center gap-3 px-3 py-2 mt-0.5 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent group" title="Open Studio Hub, quick utilities, and cross-studio deliverables (Alt+H)">
-                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-indigo-50 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
-                        <i class="ph-bold ph-squares-four text-[13px]"></i>
-                    </div>
-                    Studio Hub
-                </button>
             </div>
         </div>
 
@@ -1897,6 +1833,10 @@ main > header {
                 <i class="ph-fill ph-sparkle text-theme-500"></i>
                 ArixAI Pro
                 <i class="ph-bold ph-caret-right opacity-50"></i>
+            </button>
+            <button id="right-sidebar-toggle-btn" onclick="toggleRightSidebar()" class="flex items-center gap-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 border border-gray-200/80 px-2.5 py-2 rounded-xl text-xs font-semibold transition-colors flex-shrink-0" title="Toggle Capabilities Sidebar">
+                <i class="ph-bold ph-squares-four text-base text-indigo-600"></i>
+                <span class="hidden sm:inline">Capabilities</span>
             </button>
         </div>
     </header>
@@ -2159,6 +2099,86 @@ main > header {
 
     <!-- Content Area - Scrollable -->
     <div id="canvas-content" class="flex-1 overflow-y-auto min-h-0 h-full p-0 lg:p-0 prose prose-sm md:prose-base max-w-none text-gray-800 selection:bg-theme-200 relative custom-scrollbar bg-[#FAFAFA]"></div>
+</aside>
+
+<!-- ==================== RIGHT CAPABILITIES SIDEBAR ==================== -->
+<div id="right-sidebar-overlay" class="fixed inset-0 bg-gray-900/20 z-[90] hidden transition-opacity backdrop-blur-sm lg:hidden" onclick="toggleRightSidebar(false)"></div>
+<aside id="right-capabilities-sidebar" class="fixed lg:relative inset-y-0 right-0 z-[100] w-[252px] h-full bg-white border-l border-gray-100 flex flex-col flex-shrink-0 shadow-2xl lg:shadow-[-4px_0_24px_rgba(0,0,0,0.02)] transform translate-x-full lg:translate-x-0 transition-transform duration-300">
+    <div class="h-[72px] px-4 border-b border-gray-100 flex items-center justify-between flex-shrink-0">
+        <div class="flex items-center gap-2">
+            <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                <i class="ph-bold ph-squares-four text-sm"></i>
+            </div>
+            <span class="text-xs font-bold text-gray-700 uppercase tracking-wider">Capabilities</span>
+        </div>
+        <button onclick="toggleRightSidebar(false)" class="text-gray-400 hover:text-gray-600 p-1.5 hover:bg-gray-100 rounded-lg transition-colors" title="Collapse Capabilities">
+            <i class="ph-bold ph-sidebar-simple text-lg"></i>
+        </button>
+    </div>
+    <div class="flex-1 overflow-y-auto px-3 py-4 custom-scrollbar">
+        <div class="space-y-0.5">
+            <button id="deep-research-btn" onclick="toggleDeepResearch()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-blue-50">
+                    <i id="deep-research-icon" class="ph-bold ph-radar text-blue-500"></i>
+                </div>
+                Research
+            </button>
+            <button id="ppt-btn" onclick="togglePresentationMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-amber-50">
+                    <i id="ppt-icon" class="ph-bold ph-presentation-chart text-amber-500"></i>
+                </div>
+                Slides
+            </button>
+            <button id="math-btn" onclick="toggleMathMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-emerald-50">
+                    <i id="math-icon" class="ph-bold ph-function text-emerald-500"></i>
+                </div>
+                Math
+            </button>
+            <button id="podcast-btn" onclick="togglePodcastMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-pink-50">
+                    <i id="podcast-icon" class="ph-bold ph-headphones text-pink-500"></i>
+                </div>
+                Audio
+            </button>
+            <button id="image-btn" onclick="toggleImageMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-fuchsia-50">
+                    <i id="image-icon" class="ph-bold ph-aperture text-fuchsia-500"></i>
+                </div>
+                Images
+            </button>
+            <button id="video-btn" onclick="toggleVideoMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-violet-50">
+                    <i id="video-icon" class="ph-bold ph-film-strip text-violet-500"></i>
+                </div>
+                Video
+            </button>
+            <button id="app-btn" onclick="toggleAppMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-orange-50">
+                    <i id="app-icon" class="ph-bold ph-code text-orange-500"></i>
+                </div>
+                Code(Testing)
+            </button>
+            <button id="study-btn" onclick="toggleStudyMode()" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-indigo-50">
+                    <i id="study-icon" class="ph-bold ph-cards text-indigo-500"></i>
+                </div>
+                Study
+            </button>
+            <button id="workspace-btn" onclick="toggleWorkspaceMode()" class="w-full flex items-center gap-3 px-3 py-2 mt-0.5 rounded-xl transition-all text-sm font-bold text-slate-700 hover:bg-slate-50 border border-transparent group" title="Run a multi-step task across ArixAI tools">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-slate-900 text-white shadow-md group-hover:scale-105 transition-transform">
+                    <i id="workspace-icon" class="ph-bold ph-strategy text-[13px]"></i>
+                </div>
+                Workspace Agent
+            </button>
+            <button id="studio-hub-btn" onclick="window.ArixInterconnect && window.ArixInterconnect.openStudioHub()" class="w-full flex items-center gap-3 px-3 py-2 mt-0.5 rounded-xl transition-all text-sm font-medium text-gray-700 hover:bg-gray-50 border border-transparent group" title="Open Studio Hub, quick utilities, and cross-studio deliverables (Alt+H)">
+                <div class="w-6 h-6 rounded-md flex items-center justify-center bg-indigo-50 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+                    <i class="ph-bold ph-squares-four text-[13px]"></i>
+                </div>
+                Studio Hub
+            </button>
+        </div>
+    </div>
 </aside>
 
 </div> <!-- End of the Root App Wrapper initialized in Part 1 -->
@@ -16124,6 +16144,24 @@ function showMemoryCapturedToast(item, profileRef) {
     });
   } catch (_) {}
 })();
+</script>
+<script>
+window.toggleRightSidebar = function(forceOpen) {
+  const sb = document.getElementById('right-capabilities-sidebar');
+  const ov = document.getElementById('right-sidebar-overlay');
+  if (!sb) return;
+  if (window.innerWidth >= 1024) {
+    if (forceOpen === false) sb.classList.add('lg:hidden');
+    else if (forceOpen === true) sb.classList.remove('lg:hidden');
+    else sb.classList.toggle('lg:hidden');
+    if (ov) ov.classList.add('hidden');
+  } else {
+    const isClosed = sb.classList.contains('translate-x-full');
+    const openNow = typeof forceOpen === 'boolean' ? forceOpen : isClosed;
+    sb.classList.toggle('translate-x-full', !openNow);
+    if (ov) ov.classList.toggle('hidden', !openNow);
+  }
+};
 </script>
 </body>
 </html>
