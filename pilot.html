@@ -1756,6 +1756,28 @@
 
 
   </style>
+<style id="arix-mobile-perf-css">
+  html.arix-mobile-perf * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html.arix-mobile-perf #message-container {
+    contain: layout style;
+  }
+  html.arix-mobile-perf .animate-pulse,
+  html.arix-mobile-perf .animate-bounce {
+    animation-duration: 2.6s !important;
+  }
+</style>
+<script>
+  (function(){
+    try {
+      if (window.ArixDevice || /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent || '')) {
+        document.documentElement.classList.add('arix-mobile-perf');
+      }
+    } catch (_) {}
+  })();
+</script>
 </head>
 <body>
   <div class="pilot-shell">
@@ -4383,6 +4405,8 @@ window.clearArixReminders = async function() {
 <script src="/lib/arix-klyq-bridge.js"></script>
 <script src="/lib/arix-klyq-algorithms.js"></script>
 <script src="/lib/arix-i18n.js"></script>
+<script defer src="https://download.agora.io/sdk/release/AgoraRTC_N-4.22.0.js"></script>
+<script src="/lib/arix-jarvis-rtc.js"></script>
 <script src="/lib/arix-klyq-globe-voice.js"></script>
 <script src="/lib/arix-klyq-arixchat.js">
   </script>

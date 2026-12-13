@@ -1062,6 +1062,28 @@ main > header {
   <script src="/lib/arix-klyq-algorithms.js"></script>
   <script src="/lib/arix-i18n.js"></script>
   <script src="/lib/arix-klyq-globe-voice.js"></script>
+<style id="arix-mobile-perf-css">
+  html.arix-mobile-perf * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html.arix-mobile-perf #message-container {
+    contain: layout style;
+  }
+  html.arix-mobile-perf .animate-pulse,
+  html.arix-mobile-perf .animate-bounce {
+    animation-duration: 2.6s !important;
+  }
+</style>
+<script>
+  (function(){
+    try {
+      if (window.ArixDevice || /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent || '')) {
+        document.documentElement.classList.add('arix-mobile-perf');
+      }
+    } catch (_) {}
+  })();
+</script>
 </head>
 <body class="bg-gray-50 text-gray-800 font-sans h-[100dvh] w-full flex flex-col overflow-hidden selection:bg-theme-200 relative">
 
@@ -1860,8 +1882,8 @@ main > header {
                 <div id="pulse-today-list" class="space-y-2.5 max-h-48 overflow-y-auto custom-scrollbar pr-2"></div>
             </div>
 
-            <!-- Arix v5 Continuity Briefing & Adaptive Quick-Dock (shown on fresh/empty session) -->
-            <div id="arix-v5-continuity-slot"></div>
+            <!-- Adaptive Quick-Dock (Continuity banner removed per user preference) -->
+            <div id="arix-v5-continuity-slot" style="display:none!important;"></div>
             <div id="arix-v5-dock-slot"></div>
 
             <!-- Chat Message Container -->
@@ -15919,22 +15941,7 @@ window.downloadWorkspaceZip = async function() {
         }
         const activeProj = window.getActiveProjectObj();
         const prof = getProfileSafe();
-        window.ArixV5UI.renderContinuityCard(
-            contSlot,
-            getProfileSafe,
-            () => ({
-                chats: (typeof chats !== 'undefined' && Array.isArray(chats)) ? chats : [],
-                projects: (typeof customProjects !== 'undefined' && Array.isArray(customProjects)) ? customProjects : [],
-                tasks: (typeof activeSentinelTasks !== 'undefined' && Array.isArray(activeSentinelTasks)) ? activeSentinelTasks : [],
-                activeProjectId: activeProj?.id || null,
-                artifacts: Array.isArray(prof.v7_artifacts) ? prof.v7_artifacts : []
-            }),
-            {
-                onResumeChat: (chatId) => { if (typeof loadChat === 'function') loadChat(chatId); },
-                onOpenGraph: (tab) => openGraph(tab || 'graph'),
-                onRunPrompt: runPromptInComposer
-            }
-        );
+        contSlot.textContent = '';
         if (typeof window.ArixV5UI.renderOnboardingCard === 'function') {
             window.ArixV5UI.renderOnboardingCard(contSlot, getProfileSafe, saveProfileSafe, refreshWelcomeWidgets);
         }

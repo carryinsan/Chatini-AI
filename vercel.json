@@ -77,6 +77,22 @@
   },
   "rewrites": [
     {
+      "source": "/scripts/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/jarvis-realtime-worker/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/lib/jarvis/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/desktop-companion/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
       "source": "/lib/arix-privacy-guard.js",
       "destination": "/api/_blocked"
     },
@@ -153,6 +169,10 @@
     {
       "path": "/api/pilot?action=cron_tick",
       "schedule": "0 0 * * *"
+    },
+    {
+      "path": "/api/jarvis-memory?action=sleep_consolidation&userId=owner",
+      "schedule": "0 2 * * *"
     }
   ]
 }

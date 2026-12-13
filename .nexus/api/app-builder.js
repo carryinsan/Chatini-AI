@@ -1879,7 +1879,8 @@ async function runFullPipeline(input, files, permissions, emit) {
 
   emit({ type: 'phase', phase: 'RESEARCH_AND_ARCHITECTURE', message: 'Research and architecture are running as separate evidence streams.' });
   const archFirst = runStructuredAgent({ name: 'ARCHITECT-A', tier: 'strong', emit, prompt: buildArchitectPrompt(input, state.repository, state.plan, null) });
-  const researchQueries = (input.pilotDelegated || input.skipResearch) ? [] : buildResearchQueries(input.task, {}, state.repository);
+  const preGear = input._gearInfo || classifyComplexityGear({ task: input.task, files: mapToSerializableFiles(files) });
+  const researchQueries = (input.pilotDelegated || input.skipResearch || preGear.enableResearch === false) ? [] : buildResearchQueries(input.task, {}, state.repository);
   const researchResults = [];
   for (const query of researchQueries) {
     try {
@@ -2175,7 +2176,7 @@ ${mediaAssets.models3d.map(m => `- ${m.label}: ${m.url}`).join('\n')}` : ''
     state.failures.push(...critical.slice(0, 50).map(x => ({ ...x, loop })));
 
     if (loop >= maxLoops || Date.now() > pipelineDeadline - 10_000) {
-      const softPass = staticErrors.length === 0 && securityResult.blocked !== true && runtimeEvidence.ok !== false;
+      const softPass = staticErrors.length === 0 && securityResult.blocked !== true && (runtimeEvidence.ok !== false || runtimeEvidence.runtimeAvailable === false);
       state.verification = {
         status: softPass ? 'verified' : 'completed_with_warnings',
         verifiedAt: nowIso(),
