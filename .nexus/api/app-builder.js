@@ -1861,6 +1861,7 @@ async function runFullPipeline(input, files, permissions, emit) {
     verification: {}
   };
 
+  const pipelineDeadline = Date.now() + (Number(input.maxBudgetMs) || 44_000);
   emit({ type: 'phase', phase: 'REPOSITORY_INTELLIGENCE', message: 'Mapping the repository before changing code.' });
   state.repository = deterministicRepoAnalysis(files);
   state.analysis = state.repository;
@@ -1878,7 +1879,7 @@ async function runFullPipeline(input, files, permissions, emit) {
 
   emit({ type: 'phase', phase: 'RESEARCH_AND_ARCHITECTURE', message: 'Research and architecture are running as separate evidence streams.' });
   const archFirst = runStructuredAgent({ name: 'ARCHITECT-A', tier: 'strong', emit, prompt: buildArchitectPrompt(input, state.repository, state.plan, null) });
-  const researchQueries = buildResearchQueries(input.task, {}, state.repository);
+  const researchQueries = (input.pilotDelegated || input.skipResearch) ? [] : buildResearchQueries(input.task, {}, state.repository);
   const researchResults = [];
   for (const query of researchQueries) {
     try {
@@ -1900,13 +1901,16 @@ async function runFullPipeline(input, files, permissions, emit) {
   state.research = researchResults;
   state.architecture = await archFirst;
 
-  const pipelineDeadline = Date.now() + 44_000;
-  // Automated API Doc Grounding via scraper + Native Media & 3D Asset lookup
-  const docUrls = researchResults.flatMap(r => asArray(r.results).map(x => x.url)).filter(Boolean).slice(0, 2);
-  const [docSnippets, mediaAssets] = await Promise.all([
-    docUrls.length ? fetchGroundedDocSnippets(docUrls, 2) : Promise.resolve([]),
-    resolveNativeMediaAnd3DAssets(input.task)
-  ]);
+  // Automated API Doc Grounding via scraper + Native Media & 3D Asset lookup (skipped on tight delegated budgets)
+  const docUrls = (input.pilotDelegated || Date.now() > pipelineDeadline - 18_000)
+    ? []
+    : researchResults.flatMap(r => asArray(r.results).map(x => x.url)).filter(Boolean).slice(0, 2);
+  const [docSnippets, mediaAssets] = (input.pilotDelegated || Date.now() > pipelineDeadline - 18_000)
+    ? [[], { images: [], models3d: [] }]
+    : await Promise.all([
+        docUrls.length ? fetchGroundedDocSnippets(docUrls, 2) : Promise.resolve([]),
+        resolveNativeMediaAnd3DAssets(input.task)
+      ]);
   if (docSnippets.length) {
     state.research.push({ query: 'grounded_docs', results: docSnippets.map(d => ({ title: 'Official Doc Excerpt', url: d.url, content: d.excerpt })) });
     emit({ type: 'research_completed', query: 'Official Docs Grounding', count: docSnippets.length, message: `Grounded architecture with ${docSnippets.length} live documentation page(s).` });
@@ -1923,7 +1927,7 @@ ${mediaAssets.models3d.map(m => `- ${m.label}: ${m.url}`).join('\n')}` : ''
   }
 
   const gearInfo = input._gearInfo || classifyComplexityGear({ task: input.task, files: mapToSerializableFiles(files) });
-  const runDisagreement = gearInfo.enableDisagreement && Date.now() < pipelineDeadline - 24_000;
+  const runDisagreement = !input.pilotDelegated && gearInfo.enableDisagreement && Date.now() < pipelineDeadline - 24_000;
   if (runDisagreement) {
     emit({ type: 'phase', phase: 'MODEL_DISAGREEMENT', message: 'Cross-family model disagreement active — pairing Gemini (Architect-A) vs DeepSeek/Qwen (Architect-B) with Mistral Judge.' });
     const archB = await runStructuredAgent({ name: 'ARCHITECT-B', tier: 'reasoning', emit, prompt: buildArchitectPrompt(input, state.repository, state.plan, state.research) });
@@ -2263,6 +2267,9 @@ function normalizeInput(body) {
     jobId,
     planFirst: Boolean(body?.planFirst),
     approvedPlan: body?.approvedPlan || null,
+    pilotDelegated: Boolean(body?.pilotDelegated),
+    skipResearch: Boolean(body?.skipResearch),
+    maxBudgetMs: clampInt(body?.maxBudgetMs, 15000, 48000, 44000),
     isFollowUp: Boolean(body?.isFollowUp),
     visualEdit: body?.visualEdit && typeof body.visualEdit === 'object' ? body.visualEdit : null,
     runtimeTelemetry: body?.runtimeTelemetry && typeof body.runtimeTelemetry === 'object' ? body.runtimeTelemetry : null,
