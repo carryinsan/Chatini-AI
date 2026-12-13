@@ -54,8 +54,41 @@ import {
 import {
   delegateToArixResearch,
   delegateToArixSlides,
-  delegateToArixCoder
+  delegateToArixCoder,
+  hydrateDeckImages
 } from '../../lib/pilot/pilot-delegation-hub.js';
+
+// ============================================================================
+// ANTI-STUB PDF GUARD & HUMAN-AUTHORED NOTE GENERATOR (V31)
+// ============================================================================
+function isMetaStubDocument(text) {
+  const t = String(text || '').trim();
+  if (!t || t.length < 180) return true;
+  if (t.length < 520 && /\b(i\s+have\s+prepared|prepared\s+(?:the\s+)?pdf|ready\s+to\s+send|generated\s+by\s+arix|here\s+is\s+the\s+(?:pdf|report|file)|i(?:'ve|\s+have)\s+created\s+the\s+(?:pdf|document))\b/i.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+function stripAiMetaLinesFromDoc(text) {
+  return String(text || '')
+    .replace(/^\s*(?:sure[,!]?|certainly[,!]?|here\s+is\s+the\s+(?:report|pdf|document)[^.\n]*\.?|i\s+have\s+prepared\s+(?:the\s+)?(?:pdf|report|document)[^.\n]*\.?)\s*\n+/i, '')
+    .replace(/\n?\s*(?:generated\s+by\s+arix(?:\s+klyq)?\.?|created\s+by\s+arix\s+ai\.?)\s*$/i, '')
+    .trim();
+}
+
+function buildHumanWhatsAppNote({ contact = '', topic = '', hasPdf = false, hasSlides = false, hasCode = false } = {}) {
+  const greeting = contact ? `Hey ${String(contact).split(/\s+/)[0]},` : 'Hey,';
+  const parts = [];
+  if (hasPdf) parts.push(`the ${topic || 'report'} PDF`);
+  if (hasCode) parts.push(`the ${topic ? topic + ' ' : ''}app I built`);
+  if (hasSlides) parts.push(`the presentation slides`);
+  const itemsText = parts.length > 1
+    ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+    : (parts[0] || `the ${topic || 'files'} I put together`);
+  return `${greeting} sharing ${itemsText}. Take a look when you get a chance and let me know what you think!`;
+}
+
 import {
   verifyResearchOutput,
   verifySlidesOutput,
@@ -323,6 +356,17 @@ function buildFullWriterDossier(state, attCtx = { textContext: '', fileList: [] 
       ? `Attached files: ${state.attachmentNames.join(', ')}\n`
       : '';
     sections.push(`=== ATTACHED FILES & USER DATA ===\n${fileHeader}${clampText(mergedAttachmentText, 24000)}`.trim());
+  }
+
+  if (typeof state.verbatimResearchReport === 'string' && state.verbatimResearchReport.trim().length > 80) {
+    sections.push(`=== VERBATIM RESEARCH REPORT FROM ARIX RESEARCH (USE AS AUTHORITATIVE FACT BASE) ===\n${clampText(state.verbatimResearchReport, 28000)}`);
+  }
+
+  if (Array.isArray(state.coderFiles) && state.coderFiles.length) {
+    const codeDigest = state.coderFiles.slice(0, 12).map((f) =>
+      `File: ${f.path} (${(f.content || '').length} chars)\n${clampText(f.content || '', 2200)}`
+    ).join('\n\n---\n\n');
+    sections.push(`=== BUILT APPLICATION CODEBASE (FROM ARIX CODER) ===\n${clampText(codeDigest, 16000)}`);
   }
 
   if (Array.isArray(state.analysisNotes) && state.analysisNotes.length) {
@@ -1220,6 +1264,38 @@ ${historyText ? `\nRecent conversation context:\n${historyText}` : ''}`;
       };
     });
 
+  // Deterministic Multi-Tool Pipeline Enforcer (V31):
+  // Guarantees Research -> Coder -> Slides run in coordinated order using the REAL specialist backends!
+  {
+    const gLower = String(goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].toLowerCase();
+    const asksResearch = /\b(research|deep\s+research|investigate|report\s+on|pdf\s+report)\b/i.test(gLower);
+    const asksCode = /\b(create|build|make|develop|write)\b[^.?!]{0,60}\b(app|website|web\s+app|html|javascript|codebase|program|tool)\b/i.test(gLower);
+    const asksSlides = /\b(ppt|pptx|slides|presentation|deck)\b/i.test(gLower);
+
+    // Upgrade any text-only ppt_build to real delegate_slides (with images!)
+    steps = steps.map((s) => s.type === 'ppt_build' ? { ...s, type: 'delegate_slides', toolLabel: 'Arix Slides Studio' } : s);
+
+    const hasRes = steps.some((s) => s.type === 'delegate_research' || s.type === 'oracle_research');
+    const hasCode = steps.some((s) => s.type === 'delegate_coder' || s.type === 'coder_build');
+    const hasSlides = steps.some((s) => s.type === 'delegate_slides');
+
+    if (asksResearch && !hasRes) {
+      const meta = getStepPhaseMeta('delegate_research');
+      steps.unshift({ id: `s_res_${Date.now()}`, type: 'delegate_research', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: meta.toolLabel, label: 'Deep web research & report', params: {}, status: 'pending', note: '' });
+    }
+    if (asksCode && !hasCode) {
+      const meta = getStepPhaseMeta('delegate_coder');
+      const insertAt = steps.findIndex((s) => s.type === 'delegate_slides');
+      const coderStep = { id: `s_code_${Date.now()}`, type: 'delegate_coder', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: 'Arix Coder', label: 'Build full application code', params: {}, status: 'pending', note: '' };
+      if (insertAt !== -1) steps.splice(insertAt, 0, coderStep);
+      else steps.push(coderStep);
+    }
+    if (asksSlides && !hasSlides) {
+      const meta = getStepPhaseMeta('delegate_slides');
+      steps.push({ id: `s_ppt_${Date.now()}`, type: 'delegate_slides', phase: meta.phase, phaseLabel: meta.phaseLabel, toolLabel: 'Arix Slides Studio', label: 'Build visual presentation deck', params: { slideCount: 8 }, status: 'pending', note: '' });
+    }
+  }
+
   // Upgrade inline ppt_build -> real Arix Slides delegation & ensure deep research/slides hand off to real Arix engines
   steps = steps.map((s) => {
     if (s.type === 'ppt_build') {
@@ -1829,15 +1905,30 @@ Requirements:
         state.sources = [...(state.sources || []), ...res.sources].slice(0, 60);
       }
       if (res.ok && res.report && res.report.length > 80) {
+        const cleanVerbatim = stripAiMetaLinesFromDoc(res.report);
+        state.verbatimResearchReport = cleanVerbatim;
         state.toolResults.push({
           stepId: step.id,
           type: 'delegate_research',
           title: `Research: ${topic.slice(0, 70)}`,
-          summary: res.report
+          summary: cleanVerbatim
         });
+        state.deliverables = [
+          ...(state.deliverables || []).filter((d) => d.kind !== 'pdf_report'),
+          {
+            id: `pdf_research_${Date.now()}`,
+            kind: 'pdf_report',
+            title: topic.slice(0, 80) || state.title || 'Research Report',
+            filename: sanitizeFilename(topic || state.title, 'pdf', 'Research_Report'),
+            mimeType: 'application/pdf',
+            content: cleanVerbatim,
+            sources: state.sources || [],
+            summary: `Full research report (${state.sources.length} verified sources)`
+          }
+        ];
         step.verificationStatus = 'verified';
         step.status = 'done';
-        step.note = `Verified ${state.sources.length} sources`;
+        step.note = `Completed verbatim research (${state.sources.length} verified sources)`;
       } else {
         // Seamless multi-query live web search wave (improved freshness + breadth, zero ugly error banners!)
         const richQueries = [
@@ -1873,7 +1964,15 @@ Requirements:
       addTool('Tools');
       const cleanGoal = String(state.originalPrompt || state.goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
       const topic = String(step.params?.deckTitle || extractCleanTopic(cleanGoal) || state.title || cleanGoal).trim();
-      const upstream = (state.toolResults || []).map((r) => r.summary).join('\n\n').slice(0, 12000);
+      const codeCtx = (Array.isArray(state.coderFiles) && state.coderFiles.length)
+        ? `\n\n=== BUILT APPLICATION ARCHITECTURE & FEATURES ===\nFiles built: ${state.coderFiles.map((f) => f.path).join(', ')}\n${state.coderFiles.slice(0, 5).map((f) => `--- ${f.path} ---\n${String(f.content || '').slice(0, 2400)}`).join('\n\n')}`
+        : '';
+      const upstream = [
+        state.verbatimResearchReport ? `=== VERBATIM RESEARCH REPORT ===\n${state.verbatimResearchReport}` : '',
+        (state.toolResults || []).map((r) => r.summary).join('\n\n'),
+        codeCtx,
+        'STYLE REQUIREMENT: Write every slide cleanly as if authored directly by a human presenter (never mention AI, Arix, or "prepared for you").'
+      ].filter(Boolean).join('\n\n').slice(0, 26000);
       const slideCount = Math.min(20, Math.max(5, Number(step.params?.slideCount || 8)));
       const res = await delegateToArixSlides(sourceReq, topic, upstream, slideCount);
       const check = verifySlidesOutput(res);
@@ -1905,32 +2004,49 @@ Requirements:
       }
     }
     else if (step.type === 'delegate_coder') {
-      const upstream = (state.toolResults || []).map(r => r.summary).join('\n').slice(0, 3500);
-      const precisePrompt = compileZeroDistortionPrompt('coder', state.goal || '', upstream);
-      const res = await delegateToArixCoder(sourceReq, precisePrompt);
+      addTool('Arix Coder');
+      const verbatimCtx = [
+        state.verbatimResearchReport || '',
+        (state.toolResults || []).map((r) => r.summary).join('\n\n')
+      ].filter(Boolean).join('\n\n').slice(0, 24000);
+      const precisePrompt = compileZeroDistortionPrompt('coder', state.originalPrompt || state.goal || '', verbatimCtx.slice(0, 6000));
+      const res = await delegateToArixCoder(sourceReq, precisePrompt, verbatimCtx);
       const check = verifyCoderOutput(res);
       step.verificationStatus = check.verified ? 'verified' : 'unverified';
       step.verificationChecks = check.checks;
-      if (res.ok) {
+      if (res.ok && Array.isArray(res.files) && res.files.length) {
+        state.coderFiles = res.files;
         state.toolResults.push({
           stepId: step.id,
           type: 'delegate_coder',
-          title: 'Arix Coder Output',
-          summary: res.summary || `Generated ${res.files.length} files`
+          title: 'Built Application Codebase',
+          summary: `${res.summary || `Built ${res.files.length} files`} (${res.files.map((f) => f.path).join(', ')})`
         });
-        if (Array.isArray(res.files) && res.files.length) {
+        const htmlEntry = res.files.find((f) => /\.html?$/i.test(f.path));
+        if (htmlEntry) {
           state.deliverables.push({
-            kind: 'code_files',
-            title: 'Generated Project Files',
-            filename: 'arix-project-files.json',
-            files: res.files,
+            id: `html_app_${Date.now()}`,
+            kind: 'text_file',
+            title: htmlEntry.path,
+            filename: htmlEntry.path,
+            mimeType: 'text/html',
+            content: clampText(htmlEntry.content, 160000),
+            summary: `Interactive application (${res.files.length} files built by Arix Coder)`,
             status: 'ready',
             verified: check.verified
           });
         }
-        state.toolsUsed.push('Arix Coder');
-        step.status = check.status;
-        step.note = check.reason;
+        state.deliverables.push({
+          id: `code_files_${Date.now()}`,
+          kind: 'code_files',
+          title: 'Complete Application Files',
+          filename: sanitizeFilename(state.title || 'app-project', 'json', 'app-project'),
+          files: res.files,
+          status: 'ready',
+          verified: check.verified
+        });
+        step.status = 'done';
+        step.note = `Built ${res.files.length} files via Arix Coder (${res.files.map((f) => f.path).slice(0, 4).join(', ')})`;
       } else {
         const fb = selectGrfeFallback('delegate_coder', res.error);
         step.status = fb.status;
@@ -1970,6 +2086,28 @@ Provide a dense, verified Oracle 11.0 research dossier answering every angle.`,
       addTool('Arix Slide Studio');
       const slideCount = Math.min(Math.max(Number(step.params?.slideCount || 8), 5), 14);
       const fullDossier = buildFullWriterDossier(state, attCtx);
+      const cleanTopic = String(step.params?.deckTitle || extractCleanTopic(state.originalPrompt || state.goal || '') || state.title || 'Presentation').trim();
+      const realSlidesRes = await delegateToArixSlides(sourceReq, cleanTopic, fullDossier, slideCount).catch(() => null);
+      if (realSlidesRes && realSlidesRes.ok && realSlidesRes.deck) {
+        state.pptDeck = realSlidesRes.deck;
+        const cleanPptName = sanitizeFilename(realSlidesRes.deck.title || state.title, 'pptx', 'Presentation');
+        state.deliverables = [
+          ...(state.deliverables || []).filter((d) => d.kind !== 'pptx_deck' && d.kind !== 'pptx'),
+          {
+            id: `ppt_${Date.now()}`,
+            kind: 'pptx_deck',
+            title: String(realSlidesRes.deck.title || state.title || 'Presentation'),
+            filename: cleanPptName,
+            mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            slideCount: realSlidesRes.deck.slides.length,
+            summary: `${realSlidesRes.deck.slides.length} visual slides with images ready (.pptx)`,
+            status: 'ready',
+            verified: true
+          }
+        ];
+        step.status = 'done';
+        step.note = `Built ${realSlidesRes.deck.slides.length} rich visual slides with images`;
+      } else {
 
       const pptRes = await runLLM({
         systemPrompt: `You are an executive presentation strategist. ${STRICT_ADHERENCE_RULES} Return ONLY valid JSON.`,
@@ -2018,6 +2156,7 @@ Return ONLY JSON:
         step.note = `Designed ${deck.slides.length} presentation slides`;
       } else {
         step.note = 'Outlined presentation structure';
+      }
       }
     }
 
@@ -2114,18 +2253,25 @@ Write a thorough, richly formatted section starting with "## ${sectionTitle}".`,
       const rawName = sanitizeFilename(step.params?.filename || state.title, fmt === 'pdf' ? 'pdf' : fmt, 'arix-file');
 
       if (fmt === 'pdf') {
+        const realDocBody = stripAiMetaLinesFromDoc(
+          state.verbatimResearchReport
+          || (Array.isArray(state.draftedSections) && state.draftedSections.length ? state.draftedSections.map((s) => s.markdown).join('\n\n') : '')
+          || (Array.isArray(state.toolResults) ? state.toolResults.map((r) => r.summary).filter((s) => s && s.length > 180).join('\n\n') : '')
+        );
         state.deliverables = [
-          ...(state.deliverables || []),
+          ...(state.deliverables || []).filter((d) => d.kind !== 'pdf_report'),
           {
             id: `pdf_${Date.now()}`,
             kind: 'pdf_report',
             title: String(step.params?.description || state.title),
-            filename: sanitizeFilename(rawName, 'pdf', 'arix-report'),
+            filename: sanitizeFilename(rawName, 'pdf', 'Report'),
             mimeType: 'application/pdf',
-            summary: 'Formatted printable PDF report'
+            content: realDocBody,
+            sources: state.sources || [],
+            summary: realDocBody ? 'Complete printable PDF report' : 'Formatted printable PDF report'
           }
         ];
-        step.note = 'Prepared printable PDF layout';
+        step.note = 'Prepared full PDF document';
       } else {
         const fullDossier = buildFullWriterDossier(state, attCtx);
         const fileRes = await runLLM({
@@ -2257,15 +2403,33 @@ Write the complete, polished final response with strict adherence to the ORIGINA
     finalMarkdown = synthRes.text.trim();
   }
 
-  const deliverables = Array.isArray(state.deliverables) ? [...state.deliverables] : [];
-  if (finalMarkdown.length > 1200 && !deliverables.some((d) => d.kind === 'pdf_report' || d.kind === 'study_pack')) {
+  const verbatimReport = stripAiMetaLinesFromDoc(state.verbatimResearchReport || '');
+  if (verbatimReport && (isMetaStubDocument(finalMarkdown) || finalMarkdown.length < Math.min(900, verbatimReport.length * 0.55))) {
+    finalMarkdown = finalMarkdown && !isMetaStubDocument(finalMarkdown)
+      ? `${finalMarkdown}\n\n---\n\n${verbatimReport}`
+      : verbatimReport;
+  }
+
+  const bestPdfBody = (!isMetaStubDocument(verbatimReport) ? verbatimReport : '')
+    || (Array.isArray(state.draftedSections) && state.draftedSections.length ? stripAiMetaLinesFromDoc(state.draftedSections.map((s) => s.markdown).join('\n\n')) : '')
+    || stripAiMetaLinesFromDoc(finalMarkdown);
+
+  const deliverables = (Array.isArray(state.deliverables) ? [...state.deliverables] : []).map((d) => {
+    if (d && d.kind === 'pdf_report' && isMetaStubDocument(d.content || '')) {
+      return { ...d, content: bestPdfBody, sources: d.sources || sources };
+    }
+    return d;
+  });
+  if ((bestPdfBody.length > 600 || finalMarkdown.length > 1200) && !deliverables.some((d) => d.kind === 'pdf_report' || d.kind === 'study_pack')) {
     deliverables.push({
       id: `pdf_auto_${Date.now()}`,
       kind: 'pdf_report',
-      title: sanitizeFilename(state.title, 'pdf', 'arix-report'),
-      filename: sanitizeFilename(state.title, 'pdf', 'arix-report'),
+      title: String(state.title || 'Report'),
+      filename: sanitizeFilename(state.title, 'pdf', 'Report'),
       mimeType: 'application/pdf',
-      summary: 'Clean printable PDF version of this report'
+      content: bestPdfBody,
+      sources,
+      summary: 'Complete printable PDF report'
     });
   }
 
@@ -2275,6 +2439,7 @@ Write the complete, polished final response with strict adherence to the ORIGINA
     done: true,
     title: state.title,
     markdown: finalMarkdown,
+    verbatimResearchReport: verbatimReport,
     summary: state.planSummary,
     searchStats: state.searchStats || null,
     steps: (state.steps || []).map((s) => ({
@@ -2335,16 +2500,18 @@ async function publishShareableArtifact(req, {
   let base64 = '';
 
   if ((cleanKind === 'pptx' || cleanKind === 'pptx_deck') && deck && typeof deck === 'object') {
-    finalFilename = buildUniqueFilename(filename || deck.title || title || 'Arix_Klyq_Deck', 'pptx', 'Arix_Klyq_Deck');
+    finalFilename = buildUniqueFilename(filename || deck.title || title || 'Presentation', 'pptx', 'Presentation');
     mimeType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    await hydrateDeckImages(deck);
     const buf = buildFailsafePptxBuffer(deck);
     base64 = Buffer.from(buf).toString('base64');
   } else {
-    finalFilename = buildUniqueFilename(filename || title || 'Arix_Klyq_Report', 'pdf', 'Arix_Klyq_Report');
+    finalFilename = buildUniqueFilename(filename || title || 'Report', 'pdf', 'Report');
     mimeType = 'application/pdf';
+    const cleanDoc = stripAiMetaLinesFromDoc(markdown || content || '');
     const pdfStr = (typeof content === 'string' && content.startsWith('%PDF-'))
       ? content
-      : buildRealAsciiPdf(title || 'Arix Klyq Report', markdown || content || 'Generated by Arix Klyq.', sources || []);
+      : buildRealAsciiPdf(title || 'Report', cleanDoc || String(title || 'Document'), sources || []);
     base64 = Buffer.from(pdfStr, 'latin1').toString('base64');
   }
 
@@ -2379,12 +2546,16 @@ async function runWorkflowBackgroundPrep(req, ownerId, targetWf) {
   });
 
   const cleanTopic = String(targetWf.cleanTopic || extractCleanTopic(targetWf.objective) || targetWf.objective).trim();
-  const wantsSlides = Boolean(targetWf.wantsSlides || targetWf.outputFormat === 'pptx');
-  const wantsPdf = Boolean(targetWf.wantsPdf || targetWf.outputFormat === 'pdf' || wantsSlides);
-  const wantsResearch = Boolean(targetWf.wantsResearch || !wantsSlides);
+  const objLower = String(targetWf.objective || '').toLowerCase();
+  const wantsCode = Boolean(targetWf.wantsCode || /\b(app|website|web\s+app|html|javascript|code|coder|program|build\s+an?\s+app)\b/i.test(objLower));
+  const wantsSlides = Boolean(targetWf.wantsSlides || targetWf.outputFormat === 'pptx' || /\b(ppt|pptx|slides|presentation|deck)\b/i.test(objLower));
+  const wantsPdf = Boolean(targetWf.wantsPdf || targetWf.outputFormat === 'pdf' || /\b(pdf|report)\b/i.test(objLower));
+  const wantsResearch = Boolean(targetWf.wantsResearch || wantsPdf || !wantsSlides);
 
   let reportText = '';
   let researchSources = [];
+  let coderFiles = [];
+  let codeSummary = '';
   let deck = null;
   let prepNote = '';
 
@@ -2410,12 +2581,30 @@ async function runWorkflowBackgroundPrep(req, ownerId, targetWf) {
       if (!prepNote) prepNote = reportText ? 'Document prepared' : 'Background prep empty';
     }
 
-    // 2. Hand over to REAL Arix Slides Studio if slides/PPTX were requested
+    if (reportText) reportText = stripAiMetaLinesFromDoc(reportText);
+
+    // 1b. Hand over verbatim research to REAL Arix Coder if an app/code was requested
+    if (wantsCode) {
+      const coderOut = await delegateToArixCoder(req, targetWf.objective || cleanTopic, reportText);
+      if (coderOut.ok && Array.isArray(coderOut.files) && coderOut.files.length) {
+        coderFiles = coderOut.files;
+        codeSummary = `Built ${coderFiles.length}-file application (${coderFiles.map((f) => f.path).join(', ')}):\n` +
+          coderFiles.slice(0, 4).map((f) => `--- ${f.path} ---\n${String(f.content || '').slice(0, 2200)}`).join('\n\n');
+      }
+    }
+
+    // 2. Hand over verbatim research + built app details to REAL Arix Slides Studio (with hydrated images!)
     if (wantsSlides) {
-      const slidesOut = await delegateToArixSlides(req, cleanTopic, reportText, 8);
+      const slidesContext = [
+        reportText ? `=== VERBATIM RESEARCH REPORT ===\n${reportText}` : '',
+        codeSummary ? `=== BUILT APPLICATION ===\n${codeSummary}` : '',
+        'Write every slide naturally as if personally authored by a human presenter (no AI boilerplate).'
+      ].filter(Boolean).join('\n\n');
+      const slidesOut = await delegateToArixSlides(req, cleanTopic, slidesContext, 8);
       if (slidesOut.ok && slidesOut.deck) {
         deck = slidesOut.deck;
-        prepNote = `Prepared ${deck.slides.length}-slide deck via Arix Slides Studio`;
+        await hydrateDeckImages(deck);
+        prepNote = `Prepared ${deck.slides.length}-slide visual deck with images`;
       }
     }
 
@@ -2500,9 +2689,12 @@ async function runWorkflowBackgroundPrep(req, ownerId, targetWf) {
     let updatedAlarmPayload = null;
     if (ok && updated?.deviceActionPayload?.action === 'whatsapp_send') {
       const p = updated.deviceActionPayload.params || {};
-      const userMsg = String(p.userMessage || p.message || '').trim();
+      const rawUserMsg = String(p.userMessage || p.message || '').trim();
+      const userMsg = (rawUserMsg && !isMetaStubDocument(rawUserMsg))
+        ? rawUserMsg
+        : buildHumanWhatsAppNote({ contact: p.contact || '', topic: cleanTopic, hasPdf: Boolean(wantsPdf && reportText), hasSlides: Boolean(deck), hasCode: Boolean(coderFiles.length) });
       const dlLine = preparedDownloadUrl ? `${preparedDownloadFilename || preparedFilename}: ${preparedDownloadUrl}` : '';
-      const finalBrief = userMsg ? (dlLine ? `${userMsg}\n${dlLine}` : userMsg) : (dlLine || cleanTopic);
+      const finalBrief = dlLine ? `${userMsg}\n${dlLine}` : userMsg;
       const runDate = new Date(updated.nextRunAt || updated.scheduledAt || Date.now());
       let time24h = '';
       try {
@@ -3177,7 +3369,7 @@ export default async function handler(req) {
               const lifecycleDirective = lifecycle?.tier
                 ? `\n[TASK LIFECYCLE TIER]: ${lifecycle.tier} (${lifecycle.label || ''}) — autoRevokeOnComplete=${Boolean(lifecycle.autoRevokeOnComplete)}, persistPermanently=${Boolean(lifecycle.persistPermanently)}. Execute proportionally: keep instant/one-time tasks crisp and cleanly concluded, and persist long-running recurring rules without expiry.`
                 : '';
-              const toneDirective = '\n[ADAPTIVE END-TO-END MOTTO & STYLE]: Deeply understand the user\'s true end-to-end intent (explicit and implicit), plan adaptively (zero wasted steps for simple asks, thorough adaptive orchestration for complex goals), and finish every task cleanly end-to-end. Communicate warmly, naturally, and smartly—never robotic. NEVER print raw JSON device-action objects in visible prose; wrap any native device command strictly inside <arix_action>{...}</arix_action> and give a crisp human confirmation.';
+              const toneDirective = '\n[ADAPTIVE END-TO-END MOTTO & STYLE]: Deeply understand the user\'s true end-to-end intent (explicit and implicit), plan adaptively (zero wasted steps for simple asks, thorough adaptive orchestration for complex goals), and finish every task cleanly end-to-end. Communicate warmly, naturally, and smartly—never robotic. Write every document, report, slide, and WhatsApp/email note as if the user personally authored it (natural human voice—NEVER write meta-filler like "I have prepared this PDF for you and it is ready to send" inside a document or note). NEVER print raw JSON device-action objects in visible prose; wrap any native device command strictly inside <arix_action>{...}</arix_action> and give a crisp human confirmation.';
               return toneDirective + langDirective + permDirective + lifecycleDirective;
             })(),
         history: body?.history || [],

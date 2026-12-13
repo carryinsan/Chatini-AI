@@ -3149,19 +3149,22 @@
           window.__arixLastDeckData = payload.pptDeck || d.deck;
           window._arixOpenWhatsAppShareModal('pptx');
         } else {
-          const cleanTitle = String(d.title || mission.title || 'Arix Klyq Report').replace(/\.pdf$/i, '').trim();
+          const cleanTitle = String(d.title || mission.title || 'Report').replace(/\.pdf$/i, '').trim();
+          const fullReportMd = String(d.content || payload.verbatimResearchReport || msg.content || '').trim();
           window.__arixLastPdfData = {
             title: cleanTitle,
             filename: sanitizeDownloadFilename(cleanTitle, 'pdf'),
-            markdown: msg.content || '',
-            sources: payload.sources || msg.sources || []
+            markdown: fullReportMd,
+            sources: d.sources || payload.sources || msg.sources || [],
+            humanNote: `Hey, sharing the ${cleanTitle} PDF I put together. Take a look when you get a chance!`
           };
           window._arixOpenWhatsAppShareModal('pdf');
         }
         return;
       }
       if (mode === 'pdf') {
-        exportReportAsPdf(d.title || mission.title, msg.content || '', payload.sources || msg.sources || []);
+        const fullReportMd = String(d.content || payload.verbatimResearchReport || msg.content || '').trim();
+        exportReportAsPdf(d.title || mission.title, fullReportMd, d.sources || payload.sources || msg.sources || []);
         return;
       }
       if (d.kind === 'code_zip') {
