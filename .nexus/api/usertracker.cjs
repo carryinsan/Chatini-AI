@@ -6,7 +6,7 @@ function safeEqual(a, b) {
   if (ba.length !== bb.length) { _crypto.timingSafeEqual(ba, ba); return false; }
   return _crypto.timingSafeEqual(ba, bb);
 }
-const ADMIN_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
+const ADMIN_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "").trim();
 
 // Upstash Redis Database Connection Credentials
 const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
@@ -125,39 +125,9 @@ module.exports = async function handler(req, res) {
 
             case 'get_my_permissions':
             case 'get_user_config': {
-                const deviceId = req.query?.deviceId || urlParams.get('deviceId') || body.deviceId || 'anonymous';
-                const nickname = req.query?.nickname || urlParams.get('nickname') || body.nickname || 'Anonymous User';
-                const deviceInfo = body.deviceInfo || 'Browser';
-
-                // Auto-register device ID on visit
-                if (!store.users[deviceId]) {
-                    store.users[deviceId] = {
-                        deviceId: deviceId,
-                        nickname: nickname,
-                        deviceInfo: deviceInfo,
-                        firstSeen: Date.now(),
-                        lastSeen: Date.now(),
-                        customOverrides: {}
-                    };
-                } else {
-                    store.users[deviceId].nickname = nickname !== 'Anonymous User' ? nickname : store.users[deviceId].nickname;
-                    store.users[deviceId].lastSeen = Date.now();
-                }
-
-                // Append initial ping log
-                store.activityLogs.unshift({
-                    deviceId: deviceId,
-                    nickname: store.users[deviceId].nickname,
-                    action: 'App Session Check',
-                    timestamp: Date.now()
-                });
-                if (store.activityLogs.length > 500) {
-                    store.activityLogs = store.activityLogs.slice(0, 500);
-                }
-
-                await saveStore(store);
-
-                const userObj = store.users[deviceId] || {};
+                const rawDeviceId = String(req.query?.deviceId || urlParams.get('deviceId') || body.deviceId || 'anonymous').replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 80);
+                const deviceId = (!rawDeviceId || rawDeviceId === '__proto__' || rawDeviceId === 'constructor' || rawDeviceId === 'prototype') ? 'anonymous' : rawDeviceId;
+                const userObj = Object.prototype.hasOwnProperty.call(store.users, deviceId) ? store.users[deviceId] : {};
                 const userOverrides = userObj.customOverrides || {};
 
                 // Compute merged permissions (Global Defaults + User Overrides)
@@ -191,12 +161,63 @@ module.exports = async function handler(req, res) {
 
             case 'track':
             case 'ping': {
-                const deviceId = body.deviceId || req.query?.deviceId || 'anonymous';
-                const nickname = body.nickname || 'Anonymous User';
-                const deviceInfo = body.deviceInfo || 'Unknown Device';
-                const currentAction = body.userAction || 'Active Session';
+                if (req.method !== 'POST') {
+                    return res.status(405).json({ success: false, error: 'POST required for tracking.' });
+                }
+                // Require verified admin, signed device token, or verified Arix session to prevent unauthenticated record overwrite/eviction
+                let scopedDeviceId = '';
+                if (isAdmin) {
+                    const rawAdminDid = String(body.deviceId || 'anonymous').replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 80);
+                    scopedDeviceId = (!rawAdminDid || rawAdminDid === '__proto__' || rawAdminDid === 'constructor' || rawAdminDid === 'prototype') ? 'anonymous' : rawAdminDid;
+                } else {
+                    try {
+                        const { resolveAuthenticatedUserId } = await import('../../lib/jarvis/auth-guard.js');
+                        const tokAuth = resolveAuthenticatedUserId(req, '', '');
+                        if (tokAuth.ok && tokAuth.authenticated) {
+                            scopedDeviceId = String(tokAuth.deviceId || tokAuth.userId || '').replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 80);
+                        }
+                    } catch { /* ignore */ }
+                    if (!scopedDeviceId) {
+                        try {
+                            const toAuthReq = (nodeReq) => {
+                                if (nodeReq?.headers && typeof nodeReq.headers.get === 'function') return nodeReq;
+                                const headers = new Headers();
+                                for (const [k, v] of Object.entries(nodeReq?.headers || {})) {
+                                    if (v === undefined || v === null) continue;
+                                    if (Array.isArray(v)) {
+                                        for (const item of v) headers.append(k, String(item));
+                                    } else {
+                                        headers.set(k, String(v));
+                                    }
+                                }
+                                const proto = String(headers.get('x-forwarded-proto') || 'https').split(',')[0].trim() || 'https';
+                                const host = String(headers.get('x-forwarded-host') || headers.get('host') || 'localhost').split(',')[0].trim() || 'localhost';
+                                const rawUrl = String(nodeReq?.url || '/');
+                                const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `${proto}://${host}${rawUrl.startsWith('/') ? rawUrl : '/' + rawUrl}`;
+                                return { method: nodeReq?.method || 'GET', url, headers };
+                            };
+                            const { authenticateArixSession } = await import('./otp.js');
+                            const sess = await authenticateArixSession(toAuthReq(req));
+                            if (sess?.authenticated && (sess.user?.id || sess.user?.uid)) {
+                                scopedDeviceId = `u:${String(sess.user.id || sess.user.uid).replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 76)}`;
+                            }
+                        } catch { /* ignore */ }
+                    }
+                    if (!scopedDeviceId || scopedDeviceId === '__proto__' || scopedDeviceId === 'constructor' || scopedDeviceId === 'prototype') {
+                        return res.status(401).json({ success: false, error: 'Authentication required to record user activity.' });
+                    }
+                }
+                const deviceId = scopedDeviceId;
+                const nickname = String(body.nickname || 'Anonymous User').slice(0, 80);
+                const deviceInfo = String(body.deviceInfo || 'Unknown Device').slice(0, 120);
+                const currentAction = String(body.userAction || 'Active Session').slice(0, 120);
 
-                if (!store.users[deviceId]) {
+                if (!Object.prototype.hasOwnProperty.call(store.users, deviceId)) {
+                    const userKeys = Object.keys(store.users);
+                    if (userKeys.length >= 2000) {
+                        const oldest = userKeys.sort((a, b) => (store.users[a]?.lastSeen || 0) - (store.users[b]?.lastSeen || 0))[0];
+                        if (oldest) delete store.users[oldest];
+                    }
                     store.users[deviceId] = {
                         deviceId: deviceId,
                         nickname: nickname,
@@ -261,11 +282,13 @@ module.exports = async function handler(req, res) {
                     return res.status(400).json({ success: false, error: 'Invalid defaults payload' });
                 }
 
+                const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
                 Object.keys(newDefaults).forEach(key => {
-                    if (store.globalDefaults[key]) {
-                        store.globalDefaults[key].visible = !!newDefaults[key].visible;
-                        store.globalDefaults[key].enabled = !!newDefaults[key].enabled;
-                    }
+                    if (BLOCKED_KEYS.has(key) || !Object.hasOwn(store.globalDefaults, key)) return;
+                    const entry = newDefaults[key];
+                    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+                    store.globalDefaults[key].visible = Boolean(entry.visible);
+                    store.globalDefaults[key].enabled = Boolean(entry.enabled);
                 });
 
                 await saveStore(store);
@@ -281,11 +304,26 @@ module.exports = async function handler(req, res) {
                     return res.status(401).json({ success: false, error: 'Unauthorized Access' });
                 }
                 const { targetDeviceId, customOverrides } = body;
-                if (!targetDeviceId || !store.users[targetDeviceId]) {
+                const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+                if (typeof targetDeviceId !== 'string' || !targetDeviceId || BLOCKED_KEYS.has(targetDeviceId) || !Object.hasOwn(store.users, targetDeviceId)) {
                     return res.status(404).json({ success: false, error: 'User device ID not found' });
                 }
+                if (customOverrides !== undefined && (typeof customOverrides !== 'object' || customOverrides === null || Array.isArray(customOverrides))) {
+                    return res.status(400).json({ success: false, error: 'Invalid customOverrides schema.' });
+                }
+                const sanitizedOverrides = {};
+                if (customOverrides && typeof customOverrides === 'object') {
+                    for (const [k, v] of Object.entries(customOverrides)) {
+                        if (BLOCKED_KEYS.has(k) || !Object.hasOwn(DEFAULT_FEATURE_CONFIG, k)) continue;
+                        if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+                        const cleanEntry = {};
+                        if (typeof v.visible === 'boolean') cleanEntry.visible = v.visible;
+                        if (typeof v.enabled === 'boolean') cleanEntry.enabled = v.enabled;
+                        if (Object.keys(cleanEntry).length > 0) sanitizedOverrides[k] = cleanEntry;
+                    }
+                }
 
-                store.users[targetDeviceId].customOverrides = customOverrides || {};
+                store.users[targetDeviceId].customOverrides = sanitizedOverrides;
                 await saveStore(store);
 
                 return res.status(200).json({
@@ -300,7 +338,7 @@ module.exports = async function handler(req, res) {
                     return res.status(401).json({ success: false, error: 'Unauthorized Access' });
                 }
                 const { targetDeviceId } = body;
-                if (targetDeviceId && store.users[targetDeviceId]) {
+                if (targetDeviceId && Object.hasOwn(store.users, targetDeviceId)) {
                     store.users[targetDeviceId].customOverrides = {};
                     await saveStore(store);
                 }
@@ -312,6 +350,6 @@ module.exports = async function handler(req, res) {
         }
     } catch (err) {
         console.error("UserTracker Handler Exception:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: 'Internal usertracker error.' });
     }
 };

@@ -83,6 +83,9 @@
     </div>
 
     <script>
+function escHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function escJsArg(s){return escHtml(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'));}
+
         let adminPass = '';
 
         async function login() {
@@ -133,14 +136,14 @@
                             <div class="glass-panel p-4 rounded-xl border border-gray-800 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                                 <div>
                                     <div class="flex items-center gap-2 mb-1">
-                                        <span class="bg-gray-800 text-gray-300 text-[10px] px-2 py-1 rounded-md font-mono">${req.userId}</span>
+                                        <span class="bg-gray-800 text-gray-300 text-[10px] px-2 py-1 rounded-md font-mono">${escHtml(req.userId)}</span>
                                         <span class="text-gray-500 text-xs">${new Date(req.timestamp).toLocaleString()}</span>
                                     </div>
-                                    <p class="text-gray-200 text-sm">"${req.message}"</p>
+                                    <p class="text-gray-200 text-sm">"${escHtml(req.message)}"</p>
                                 </div>
                                 <div class="flex gap-2 w-full md:w-auto shrink-0">
-                                    <button onclick="processRequest('${req.userId}', 'premium_10x', '${encodeURIComponent(JSON.stringify(req))}')" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs px-3 py-2 rounded-lg transition-colors flex-1 md:flex-none">Accept & Upgrade</button>
-                                    <button onclick="deleteRequest('${encodeURIComponent(JSON.stringify(req))}')" class="bg-gray-800 hover:bg-red-900/50 hover:text-red-400 text-gray-400 text-xs px-3 py-2 rounded-lg transition-colors flex-1 md:flex-none">Dismiss</button>
+                                    <button onclick="processRequest('${escJsArg(req.userId)}', 'premium_10x', '${escJsArg(encodeURIComponent(JSON.stringify(req)))}')" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs px-3 py-2 rounded-lg transition-colors flex-1 md:flex-none">Accept & Upgrade</button>
+                                    <button onclick="deleteRequest('${escJsArg(encodeURIComponent(JSON.stringify(req)))}')" class="bg-gray-800 hover:bg-red-900/50 hover:text-red-400 text-gray-400 text-xs px-3 py-2 rounded-lg transition-colors flex-1 md:flex-none">Dismiss</button>
                                 </div>
                             </div>
                         `).join('');
@@ -156,15 +159,15 @@
                             return `
                                 <div class="bg-[#0a0a0a] border border-gray-800 p-3 rounded-lg flex flex-col gap-2 transition-all hover:bg-[#111]">
                                     <div class="flex justify-between items-center">
-                                        <span class="text-gray-300 text-xs font-mono truncate mr-2" title="${uid}">${uid.substring(0,20)}${uid.length>20?'...':''}</span>
-                                        <span class="border text-[9px] px-1.5 py-0.5 rounded ${badgeColor} uppercase tracking-wider">${config.type.replace('_', ' ')}</span>
+                                        <span class="text-gray-300 text-xs font-mono truncate mr-2" title="${escHtml(uid)}">${escHtml(uid.substring(0,20))}${uid.length>20?'...':''}</span>
+                                        <span class="border text-[9px] px-1.5 py-0.5 rounded ${badgeColor} uppercase tracking-wider">${escHtml(String(config.type || '').replace('_', ' '))}</span>
                                     </div>
                                     <div class="flex justify-between items-center mt-1">
                                         <span class="text-gray-600 text-[10px]">${expText}</span>
                                         <div class="flex gap-1">
-                                            <button onclick="quickOverride('${uid}', 'blocked')" class="text-[9px] bg-red-900/30 hover:bg-red-900/60 text-red-400 px-2 py-1 rounded transition-colors" title="Block User">BLOCK</button>
-                                            <button onclick="quickOverride('${uid}', 'reset')" class="text-[9px] bg-gray-800 hover:bg-gray-700 text-gray-300 px-2 py-1 rounded transition-colors" title="Remove Rule / Unblock">RESET</button>
-                                            <button onclick="fillOverrideForm('${uid}', '${config.type}')" class="text-[9px] bg-cyan-900/30 hover:bg-cyan-900/60 text-cyan-400 px-2 py-1 rounded transition-colors" title="Edit Rule">EDIT</button>
+                                            <button onclick="quickOverride('${escJsArg(uid)}', 'blocked')" class="text-[9px] bg-red-900/30 hover:bg-red-900/60 text-red-400 px-2 py-1 rounded transition-colors" title="Block User">BLOCK</button>
+                                            <button onclick="quickOverride('${escJsArg(uid)}', 'reset')" class="text-[9px] bg-gray-800 hover:bg-gray-700 text-gray-300 px-2 py-1 rounded transition-colors" title="Remove Rule / Unblock">RESET</button>
+                                            <button onclick="fillOverrideForm('${escJsArg(uid)}', '${escJsArg(config.type)}')" class="text-[9px] bg-cyan-900/30 hover:bg-cyan-900/60 text-cyan-400 px-2 py-1 rounded transition-colors" title="Edit Rule">EDIT</button>
                                         </div>
                                     </div>
                                 </div>

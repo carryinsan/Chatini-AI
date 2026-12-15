@@ -1,5 +1,5 @@
 /**
- * Arix JARVIS V44.2 — Real Gmail & Google Calendar OAuth Connector API
+ * Arix JARVIS V45 — Real Gmail, Google Calendar & Google Tasks OAuth Connector API
  * Route: /api/google-connect
  */
 import {
@@ -8,9 +8,36 @@ import {
   getGoogleConnectionStatus,
   disconnectGoogleAccount,
   fetchUpcomingCalendarEvents,
+  createCalendarEvent,
   fetchRecentGmailMessages,
+  createGmailDraft,
+  sendGmailMessage,
+  listGoogleTasks,
+  createGoogleTask,
   syncGoogleContextToMemory
 } from '../../lib/jarvis/google-connectors.js';
+import { resolveAuthenticatedUserId, sanitizeUserId } from '../../lib/jarvis/auth-guard.js';
+import { authenticateArixSession } from './otp.js';
+
+async function resolveRouteAuth(request, requestedUserId) {
+  const auth = resolveAuthenticatedUserId(request, requestedUserId, 'owner');
+  if (auth.ok && auth.authenticated) return auth;
+  if (auth.source === 'invalid_bearer' || auth.source === 'invalid_admin') return auth;
+  try {
+    const sess = await authenticateArixSession(request);
+    if (sess?.authenticated && (sess.user?.id || sess.user?.uid)) {
+      return {
+        ok: true,
+        authenticated: true,
+        source: 'arix_session',
+        deviceId: auth.deviceId || '',
+        userId: sanitizeUserId(sess.user.id || sess.user.uid, 'owner')
+      };
+    }
+  } catch { /* ignore */ }
+  return auth;
+}
+import { verifyAndConsumeConfirmationToken, issueConfirmationToken } from '../../lib/jarvis/security-guardrails.js';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -57,19 +84,27 @@ export default async function handler(request) {
       const sync = await syncGoogleContextToMemory(ex.userId);
       return htmlPage(
         'Arix JARVIS Connected',
-        `<p>Connected <strong>${escapeHtml(ex.email || 'Google Account')}</strong> to Gmail &amp; Calendar.</p><p>Synced ${sync.syncedEvents || 0} upcoming calendar events and ${sync.syncedEmails || 0} recent emails into your vector memory.</p><p>You can close this window and return to Arix Klyq.</p>`
+        `<p>Connected <strong>${escapeHtml(ex.email || 'Google Account')}</strong> to Gmail, Calendar &amp; Tasks.</p><p>Synced ${sync.syncedEvents || 0} upcoming calendar events and ${sync.syncedEmails || 0} recent emails into your vector memory.</p><p>You can close this window and return to Arix Klyq.</p>`
       );
     }
 
+    const auth = await resolveRouteAuth(request, qUser);
+    if (!auth.ok) return json({ ok: false, error: auth.error }, 401);
+
     if (qAction === 'auth_url' || qAction === 'connect') {
-      const res = buildGoogleAuthUrl({ userId: qUser, origin });
+      const res = await buildGoogleAuthUrl({ userId: auth.userId, origin });
       if (res.ok && url.searchParams.get('redirect') === '1') {
         return Response.redirect(res.authUrl, 302);
       }
       return json(res, res.ok ? 200 : 400);
     }
 
-    const status = await getGoogleConnectionStatus(qUser, origin);
+    if (qAction === 'sync') {
+      const sync = await syncGoogleContextToMemory(auth.userId);
+      return json(sync, sync.ok ? 200 : 400);
+    }
+
+    const status = await getGoogleConnectionStatus(auth.userId, origin);
     return json({ ok: true, ...status });
   }
 
@@ -83,14 +118,16 @@ export default async function handler(request) {
   }
 
   const action = String(body.action || qAction || 'status').toLowerCase();
-  const userId = String(body.userId || qUser || 'owner');
+  const auth = await resolveRouteAuth(request, body.userId || qUser);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, 401);
+  const userId = auth.userId;
 
   if (action === 'status') {
     const status = await getGoogleConnectionStatus(userId, origin);
     return json({ ok: true, ...status });
   }
   if (action === 'auth_url' || action === 'connect') {
-    const res = buildGoogleAuthUrl({ userId, origin });
+    const res = await buildGoogleAuthUrl({ userId, origin });
     return json(res, res.ok ? 200 : 400);
   }
   if (action === 'sync') {
@@ -104,12 +141,42 @@ export default async function handler(request) {
     });
     return json({ ok: true, ...cal });
   }
+  if (action === 'create_event') {
+    const res = await createCalendarEvent(userId, body);
+    return json(res, res.ok ? 200 : 400);
+  }
   if (action === 'gmail') {
     const mail = await fetchRecentGmailMessages(userId, {
       query: String(body.query || 'newer_than:7d'),
       maxResults: Number(body.maxResults || 12)
     });
     return json({ ok: true, ...mail });
+  }
+  if (action === 'draft_gmail') {
+    const res = await createGmailDraft(userId, body);
+    return json(res, res.ok ? 200 : 400);
+  }
+  if (action === 'send_gmail') {
+    const emailPayload = { to: body.to, subject: body.subject, body: body.body || body.text || '' };
+    const check = await verifyAndConsumeConfirmationToken(body.confirmationToken, 'send_email', emailPayload, { userId });
+    if (!check.valid) {
+      return json({
+        ok: false,
+        requiresConfirmation: true,
+        confirmationToken: issueConfirmationToken('send_email', emailPayload, 180, { userId }),
+        error: 'Tier 2 confirmation required before sending email.'
+      }, 403);
+    }
+    const res = await sendGmailMessage(userId, body);
+    return json(res, res.ok ? 200 : 400);
+  }
+  if (action === 'tasks') {
+    if (body.title) {
+      const res = await createGoogleTask(userId, body);
+      return json(res, res.ok ? 200 : 400);
+    }
+    const res = await listGoogleTasks(userId, { maxResults: Number(body.maxResults || 15) });
+    return json({ ok: true, ...res });
   }
   if (action === 'disconnect') {
     const res = await disconnectGoogleAccount(userId);

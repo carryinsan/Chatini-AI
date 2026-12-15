@@ -10,6 +10,9 @@
 <script src="https://unpkg.com/@phosphor-icons/web"></script>
 
 <script>
+function escHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function escJsArg(s){return escHtml(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'));}
+
 tailwind.config = {
     darkMode: 'class',
     theme: {
@@ -491,17 +494,17 @@ function renderUserList(filterQuery = "") {
             <div class="bg-white border border-slate-200 rounded-3xl p-5 shadow-sm hover:border-brand-300 transition-all flex flex-col justify-between group">
                 <div>
                     <div class="flex items-center justify-between mb-3">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 bg-slate-100 px-2.5 py-0.5 rounded-full">${user.deviceInfo || 'Desktop'}</span>
+                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 bg-slate-100 px-2.5 py-0.5 rounded-full">${escHtml(user.deviceInfo || 'Desktop')}</span>
                         ${hasOverrides ? `<span class="text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-full">Custom Overrides Active</span>` : `<span class="text-[10px] font-semibold text-slate-400">Inherits Global Defaults</span>`}
                     </div>
-                    <h4 class="font-bold text-slate-900 text-sm truncate">${user.nickname || 'Anonymous User'}</h4>
-                    <p class="text-[11px] font-mono text-slate-400 truncate mt-0.5" title="${user.deviceId}">ID: ${user.deviceId}</p>
+                    <h4 class="font-bold text-slate-900 text-sm truncate">${escHtml(user.nickname || 'Anonymous User')}</h4>
+                    <p class="text-[11px] font-mono text-slate-400 truncate mt-0.5" title="${escHtml(user.deviceId)}">ID: ${escHtml(user.deviceId)}</p>
                     <div class="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-500 font-medium flex items-center gap-1.5">
                         <i class="ph-bold ph-clock text-slate-400"></i> Last Active: ${lastSeenDate}
                     </div>
                 </div>
 
-                <button onclick="openUserModal('${user.deviceId}')" class="mt-4 w-full bg-slate-100 hover:bg-brand-50 hover:text-brand-600 text-slate-700 font-bold py-2.5 rounded-xl text-xs transition-colors flex items-center justify-center gap-2">
+                <button onclick="openUserModal('${escJsArg(user.deviceId)}')" class="mt-4 w-full bg-slate-100 hover:bg-brand-50 hover:text-brand-600 text-slate-700 font-bold py-2.5 rounded-xl text-xs transition-colors flex items-center justify-center gap-2">
                     <i class="ph-bold ph-sliders-horizontal"></i> Configure Overrides
                 </button>
             </div>
@@ -655,9 +658,9 @@ function renderActivityLogs() {
         tbody.innerHTML += `
             <tr class="hover:bg-slate-50/80 transition-colors">
                 <td class="p-3.5 font-mono text-slate-400 text-[11px]">${timeStr}</td>
-                <td class="p-3.5 font-bold text-slate-800">${log.nickname || 'Anonymous'}</td>
-                <td class="p-3.5 font-mono text-slate-400 text-[11px]">${log.deviceId}</td>
-                <td class="p-3.5"><span class="bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg text-[11px] font-semibold">${log.action}</span></td>
+                <td class="p-3.5 font-bold text-slate-800">${escHtml(log.nickname || 'Anonymous')}</td>
+                <td class="p-3.5 font-mono text-slate-400 text-[11px]">${escHtml(log.deviceId)}</td>
+                <td class="p-3.5"><span class="bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg text-[11px] font-semibold">${escHtml(log.action)}</span></td>
             </tr>
         `;
     });

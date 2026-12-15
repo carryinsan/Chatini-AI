@@ -11,6 +11,7 @@
 //   secondary embedded images, and speaker notes.
 // ============================================================================
 import zlib from 'node:zlib';
+import { verifyAndLimit } from './auth.js';
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -312,8 +313,37 @@ function buildNativeTableXml(id, x, y, cx, cy, headers, rows, pal) {
  * so slides inherit it permanently via showMasterSp="1" and users cannot accidentally
  * click, move, or delete it on normal slides.
  */
-function buildMasterWatermarkShapesXml() {
-  return '';
+function buildMasterWatermarkShapesXml(pal = {}) {
+  const wmColor = pal?.isLight ? 'CBD5E1' : '334155';
+  const wmOpacity = pal?.isLight ? '42000' : '48000';
+  return `<p:sp>
+    <p:nvSpPr>
+      <p:cNvPr id="9001" name="ArixAI_Locked_Watermark_Badge"/>
+      <p:cNvSpPr txBox="1">
+        <a:spLocks noSelect="1" noMove="1" noResize="1" noTextEdit="1" noGrp="1"/>
+      </p:cNvSpPr>
+      <p:nvPr/>
+    </p:nvSpPr>
+    <p:spPr>
+      <a:xfrm><a:off x="10800000" y="6520000"/><a:ext cx="1220000" cy="240000"/></a:xfrm>
+      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+      <a:noFill/>
+    </p:spPr>
+    <p:txBody>
+      <a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0"/>
+      <a:lstStyle/>
+      <a:p>
+        <a:pPr algn="r"/>
+        <a:r>
+          <a:rPr lang="en-US" sz="900" b="1" dirty="0">
+            <a:solidFill><a:srgbClr val="${wmColor}"><a:alpha val="${wmOpacity}"/></a:srgbClr></a:solidFill>
+            <a:latin typeface="Calibri"/>
+          </a:rPr>
+          <a:t>ArixAI</a:t>
+        </a:r>
+      </a:p>
+    </p:txBody>
+  </p:sp>`;
 }
 
 function parseDataUriImage(dataUri) {
@@ -887,6 +917,18 @@ export function buildFailsafePptxBuffer(payload) {
   return createZipBuffer(entries);
 }
 
+function toAuthReq(req) {
+  if (req?.headers && typeof req.headers.get === 'function') return req;
+  const h = new Headers();
+  for (const [k, v] of Object.entries(req?.headers || {})) {
+    if (v !== undefined) h.set(k, Array.isArray(v) ? v.join(', ') : String(v));
+  }
+  const proto = h.get('x-forwarded-proto') || 'https';
+  const host = h.get('host') || 'localhost';
+  const url = String(req?.url || '/').startsWith('http') ? req.url : `${proto}://${host}${req?.url || '/'}`;
+  return { method: req?.method || 'POST', url, headers: h };
+}
+
 export default async function handler(req, res) {
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
@@ -900,12 +942,20 @@ export default async function handler(req, res) {
     return;
   }
 
+  const auth = await verifyAndLimit(toAuthReq(req), 'none', 'presentation');
+  if (!auth.authorized && !auth.isCreator) {
+    res.statusCode = auth.status || 401;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ error: auth.error || 'Unauthorized' }));
+    return;
+  }
+
   try {
     const payload = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-    if (!payload || !Array.isArray(payload.slides) || payload.slides.length === 0) {
+    if (!payload || !Array.isArray(payload.slides) || payload.slides.length === 0 || payload.slides.length > 60) {
       res.statusCode = 400;
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ error: 'Invalid presentation payload: slides[] required' }));
+      res.end(JSON.stringify({ error: 'Invalid presentation payload: 1-60 slides required' }));
       return;
     }
 

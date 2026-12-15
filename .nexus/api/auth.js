@@ -9,7 +9,7 @@ const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPS
 const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
 
 // Strict hostname allowlist for Web App (Modal) Quota System (prevents substring Origin/Referer spoofing)
-const ALLOWED_HOSTNAMES = new Set(['arix-ai.vercel.app', 'arix.ai', 'localhost', '127.0.0.1', '::1']);
+const ALLOWED_HOSTNAMES = new Set(['lexis-ai-chatini.vercel.app', 'arix-ai.vercel.app', 'arix.ai']);
 
 // Atomic Redis Lua script: checks limit and increments only when current < limit (eliminates race conditions)
 const ATOMIC_CHECK_AND_INCR_LUA = `
@@ -33,17 +33,20 @@ function isVerifiedExtensionClient(req) {
 }
 
 export function isVerifiedWebAppOrigin(req) {
-    const secFetchSite = String(req.headers.get('sec-fetch-site') || '').trim().toLowerCase();
     const rawOrigin = String(req.headers.get('origin') || req.headers.get('referer') || '').trim();
     if (!rawOrigin) {
-        return secFetchSite === 'same-origin';
+        return false;
     }
     try {
         const parsed = new URL(rawOrigin);
-        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+        const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
         const host = parsed.hostname.toLowerCase();
+        if (!isProd && (host === 'localhost' || host === '127.0.0.1' || host === '::1') && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
+            return true;
+        }
+        if (parsed.protocol !== 'https:') return false;
         if (ALLOWED_HOSTNAMES.has(host) || host.endsWith('.arix.ai')) return true;
-        const reqHost = String(req.headers.get('x-forwarded-host') || req.headers.get('host') || '').split(',')[0].trim().toLowerCase().split(':')[0];
+        const reqHost = String(req.headers.get('host') || '').split(',')[0].trim().toLowerCase().split(':')[0];
         if (reqHost && host === reqHost) return true;
         if (req.url) {
             try {
@@ -60,13 +63,49 @@ export function isVerifiedWebAppOrigin(req) {
     }
 }
 
+function isPrivateIp(ip) {
+    const s = String(ip || '').trim().toLowerCase().replace(/^::ffff:/, '');
+    if (!s) return true;
+    if (s === '::1' || s === '::' || s === '0.0.0.0') return true;
+    if (s.startsWith('127.') || s.startsWith('10.') || s.startsWith('192.168.') || s.startsWith('169.254.')) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(s)) return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(s)) return true;
+    if (s.startsWith('fc') || s.startsWith('fd') || s.startsWith('fe8') || s.startsWith('fe9') || s.startsWith('fea') || s.startsWith('feb')) return true;
+    return false;
+}
+
+function pickRightmostIp(raw) {
+    const parts = String(raw || '').split(',').map(s => s.trim()).filter(s => s && s.length <= 64);
+    if (!parts.length) return '';
+    for (let i = parts.length - 1; i >= 0; i--) {
+        if (!isPrivateIp(parts[i])) return parts[i];
+    }
+    return parts[parts.length - 1];
+}
+
 export function getTrustedClientIp(req) {
-    // Prioritize Vercel-verified headers over spoofable x-forwarded-for
-    const raw = req.headers.get('x-real-ip')
-        || req.headers.get('x-vercel-forwarded-for')
-        || req.headers.get('x-forwarded-for')
-        || 'unknown_ip';
-    return String(raw).split(',')[0].trim().slice(0, 64) || 'unknown_ip';
+    // Prioritize platform-verified edge headers; fall back to rightmost non-private X-Forwarded-For hop
+    const vxff = req.headers.get('x-vercel-forwarded-for');
+    if (vxff) {
+        const picked = pickRightmostIp(vxff);
+        if (picked) return picked;
+    }
+    const cfIp = req.headers.get('cf-connecting-ip');
+    if (cfIp) {
+        const clean = String(cfIp).split(',')[0].trim().slice(0, 64);
+        if (clean) return clean;
+    }
+    const realIp = req.headers.get('x-real-ip');
+    if (realIp) {
+        const clean = String(realIp).split(',')[0].trim().slice(0, 64);
+        if (clean) return clean;
+    }
+    const xff = req.headers.get('x-forwarded-for');
+    if (xff) {
+        const picked = pickRightmostIp(xff);
+        if (picked) return picked;
+    }
+    return 'unknown_ip';
 }
 
 /**
@@ -117,10 +156,20 @@ export async function enforceAiEndpointAccess(req, {
         authResult = { authenticated: false, user: null, session: null };
     }
 
-    if (skipQuota || route === 'pilot' || route === 'klyq') {
+    if (skipQuota) {
+        const authed = Boolean(authResult.authenticated && (authResult.user?.id || authResult.user?.uid));
+        if (requireAuth && !authed) {
+            return {
+                authorized: false,
+                status: 401,
+                isGuest: true,
+                user: null,
+                error: 'Authentication required. Please sign in to your ArixAI account.'
+            };
+        }
         return {
             authorized: true,
-            isGuest: !(authResult.authenticated && authResult.user?.id),
+            isGuest: !authed,
             user: authResult.user || null,
             ip: getTrustedClientIp(req)
         };
@@ -128,8 +177,8 @@ export async function enforceAiEndpointAccess(req, {
 
     const hourBucket = Math.floor(Date.now() / 3600000);
 
-    if (authResult.authenticated && authResult.user?.id) {
-        const key = `arix:aiquota:u:${authResult.user.id}:${route}:${hourBucket}`;
+    if (authResult.authenticated && (authResult.user?.id || authResult.user?.uid)) {
+        const key = `arix:aiquota:u:${(authResult.user.id || authResult.user.uid)}:${route}:${hourBucket}`;
         const quota = await atomicConsumeQuota(key, userPerHour, 3700);
         if (!quota.allowed) {
             return {
@@ -184,30 +233,36 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
     try {
         if (req.method === 'OPTIONS') return { authorized: true, isCreator: false, isOptions: true };
 
-        // 1. SPARK BYPASS (Always 100% Free & Unlimited for Everyone)
-        if (requestedModel === 'spark') return { authorized: true, isCreator: false };
+        // 1. SPARK BYPASS (Free chat only when no metered feature is requested)
+        if (requestedModel === 'spark' && (!requestedFeature || requestedFeature === 'none')) return { authorized: true, isCreator: false };
 
         let hasArixSession = false;
+        let sessionUserId = '';
         let isWebAppOrigin = isVerifiedWebAppOrigin(req) || isVerifiedExtensionClient(req);
-        if (!isWebAppOrigin) {
-            try {
-                const sess = await authenticateArixSession(req);
-                if (sess?.authenticated && sess?.user?.id) {
-                    hasArixSession = true;
-                    isWebAppOrigin = true;
-                }
-            } catch { /* ignore */ }
-        }
+        try {
+            const sess = await authenticateArixSession(req);
+            if (sess?.authenticated && (sess?.user?.id || sess?.user?.uid)) {
+                hasArixSession = true;
+                sessionUserId = String(sess.user.id || sess.user.uid);
+                isWebAppOrigin = true;
+            }
+        } catch { /* ignore */ }
         const today = new Date().toISOString().split('T')[0];
 
         // ====================================================================
         // PATH A: WEB APP & VERIFIED EXTENSION USERS (Triggers the Pop-up Modal)
         // ====================================================================
         if (isWebAppOrigin) {
-            const userId = getTrustedClientIp(req);
+            const clientIp = getTrustedClientIp(req);
+            const userId = hasArixSession && sessionUserId ? `u:${sessionUserId}` : clientIp;
 
-            // 1. Check Admin Dashboard Overrides
-            const overrideRaw = await executeUpstashCommand(["HGET", "arix:quota_overrides", userId]);
+            // 1. Check Admin Dashboard Overrides (check both user ID and IP so admin overrides apply to signed-in users too)
+            let overrideKey = userId;
+            let overrideRaw = await executeUpstashCommand(["HGET", "arix:quota_overrides", userId]);
+            if (!overrideRaw && userId !== clientIp) {
+                overrideKey = clientIp;
+                overrideRaw = await executeUpstashCommand(["HGET", "arix:quota_overrides", clientIp]);
+            }
             let multiplier = 1;
 
             if (overrideRaw) {
@@ -216,7 +271,7 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                     if (typeof config === 'string') config = JSON.parse(config);
 
                     if (config.expiresAt && Date.now() > config.expiresAt) {
-                        await executeUpstashCommand(["HDEL", "arix:quota_overrides", userId]);
+                        await executeUpstashCommand(["HDEL", "arix:quota_overrides", overrideKey]);
                     } else {
                         if (config.type === 'blocked') return { authorized: false, error: "QUOTA_EXCEEDED | Feature: Account Suspended | Contact: thestarsofstarsptpn@gmail.com" };
                         if (config.type === 'unlimited') {
@@ -235,11 +290,13 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                 'oracle': 2 * multiplier,
                 'flux': 5 * multiplier,
                 'image': 5 * multiplier,
+                'image_search': 60 * multiplier,
                 'presentation': 5 * multiplier,
                 'research': 3 * multiplier,
                 'podcast': 5 * multiplier,
                 'app': 5 * multiplier,
-                'study': 5 * multiplier
+                'study': 5 * multiplier,
+                'accessibility': 10 * multiplier
             };
 
             const maxLimit = LIMITS[targetFeature] || (5 * multiplier);
@@ -252,11 +309,13 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                     'oracle': 'Oracle 2.0 Mode',
                     'flux': 'Flux 1.5 Mode',
                     'image': 'Visual Engine',
+                    'image_search': 'Image Search',
                     'presentation': 'Premium Slides',
                     'research': 'Deep Research',
                     'podcast': 'Audio Producer',
                     'app': 'App Builder',
-                    'study': 'Study Deck Generator'
+                    'study': 'Study Deck Generator',
+                    'accessibility': 'Accessibility Toolkit'
                 };
                 const fName = displayNames[targetFeature] || 'Premium Feature';
 
@@ -327,7 +386,9 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
         }
 
         if (requestedFeature && requestedFeature !== 'none') {
-            const featureLimit = keyConfig.limits.features?.[requestedFeature] ? parseInt(keyConfig.limits.features[requestedFeature], 10) : 0;
+            const rawFeatureLimit = keyConfig.limits.features?.[requestedFeature]
+                ?? (requestedFeature === 'image_search' ? keyConfig.limits.features?.image : undefined);
+            const featureLimit = rawFeatureLimit ? parseInt(rawFeatureLimit, 10) : 0;
             const featureTrackerKey = `usage:${apiKey}:${today}:feat:${requestedFeature}`;
             const featCheck = await atomicConsumeQuota(featureTrackerKey, featureLimit, 86400);
             if (!featCheck.allowed) {

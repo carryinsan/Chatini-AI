@@ -45,7 +45,9 @@ SCHEMA:
             const res = await fetch(streamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(25000) });
             if (res.ok) {
                 const data = await res.json();
-                return data.candidates[0].content.parts[0].text;
+                const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (txt) return txt;
+                finalError = 'Empty response from Gemini API';
             } else {
                 finalError = await res.text();
                 if (res.status === 429 || res.status === 503) continue;
@@ -66,8 +68,12 @@ export default async function handler(req) {
         if (!access.authorized) {
             return new Response(JSON.stringify({ success: false, error: access.error }), { status: access.status || 401, headers: { 'Content-Type': 'application/json' } });
         }
-        const { textContext } = await req.json();
-        if (typeof textContext === 'string' && textContext.length > 60000) {
+        const body = (await req.json().catch(() => ({}))) || {};
+        const rawTextContext = body.textContext;
+        const textContext = typeof rawTextContext === 'string'
+            ? rawTextContext
+            : (rawTextContext === null || rawTextContext === undefined ? '' : JSON.stringify(rawTextContext));
+        if (textContext.length > 60000) {
             return new Response(JSON.stringify({ success: false, error: 'textContext exceeds maximum size limit.' }), { status: 413, headers: { 'Content-Type': 'application/json' } });
         }
         const GEMINI_KEYS = [
@@ -78,7 +84,7 @@ export default async function handler(req) {
         ].filter(Boolean);
 
         if (GEMINI_KEYS.length === 0) throw new Error("Server missing Gemini API keys.");
-        if (!textContext) throw new Error("No context provided for study extraction.");
+        if (!textContext.trim()) throw new Error("No context provided for study extraction.");
 
         const safeContext = textContext.length > 80000 ? textContext.substring(0, 80000) + "\n[TRUNCATED]" : textContext;
 

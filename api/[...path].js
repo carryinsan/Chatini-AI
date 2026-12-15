@@ -234,6 +234,134 @@ function sendJson(res, status, payload, secCtx, extraHeaders = {}) {
   res.end(scrubSecretsFromText(JSON.stringify(payload)));
 }
 
+
+const GENUINE_OTP_AUTH_ACTIONS = new Set(['verify', 'verify_otp', 'login', 'signin', 'sign_in', 'password_login']);
+const GENUINE_KEYS_AUTH_ACTIONS = new Set(['login', 'verify', 'admin_stats', 'admin_modify']);
+const GENUINE_SUB_ADMIN_ACTIONS = new Set(['get_requests', 'set_override', 'delete_request']);
+const GENUINE_USERTRACKER_ADMIN_ACTIONS = new Set([
+  'admin_login', 'admin_get_state', 'admin_update_global_defaults',
+  'admin_update_user_permissions', 'admin_reset_user_permissions'
+]);
+
+function safeParseCompactJson(rawText) {
+  if (!rawText || typeof rawText !== 'string') return null;
+  try {
+    const parsed = JSON.parse(rawText);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isVerifiedAuthResetEligible(route, method, url, headers, parsedBody) {
+  const m = String(method || 'GET').toUpperCase();
+  const body = parsedBody && typeof parsedBody === 'object' ? parsedBody : {};
+  const action = String(body.action || url?.searchParams?.get('action') || '').trim().toLowerCase();
+  const hasAdminHdr = Boolean(headers?.['x-admin-password']);
+  const hasAdminBody = Boolean(body.adminPassword || body.password || body.secretKey || body.adminSecret);
+
+  if (route === 'admin') {
+    return m === 'POST' && (hasAdminHdr || hasAdminBody);
+  }
+  if (route === 'subscription') {
+    return m === 'POST' && GENUINE_SUB_ADMIN_ACTIONS.has(action) && Boolean(body.password);
+  }
+  if (route === 'keys') {
+    return m === 'POST' && GENUINE_KEYS_AUTH_ACTIONS.has(action);
+  }
+  if (route === 'otp') {
+    return m === 'POST' && GENUINE_OTP_AUTH_ACTIONS.has(action);
+  }
+  if (route === 'usertracker') {
+    return m === 'POST' && GENUINE_USERTRACKER_ADMIN_ACTIONS.has(action) && (hasAdminHdr || Boolean(body.adminPassword));
+  }
+  if (route === 'analytics') {
+    return (hasAdminHdr || hasAdminBody) && action !== 'health' && action !== 'ping';
+  }
+  return false;
+}
+
+function isScrubbableNodeContentType(ct, statusCode) {
+  const lower = String(ct || '').toLowerCase();
+  if (
+    lower.includes('text/event-stream') ||
+    lower.includes('octet-stream') ||
+    lower.includes('openxmlformats') ||
+    lower.includes('application/zip') ||
+    lower.startsWith('image/') ||
+    lower.startsWith('audio/') ||
+    lower.startsWith('video/')
+  ) {
+    return false;
+  }
+  return lower.includes('application/json') || lower.includes('text/plain') || Number(statusCode) >= 400;
+}
+
+function wrapNodeResponse(res, secCtx) {
+  if (res._arixWrapped) return;
+  res._arixWrapped = true;
+
+  const origSetHeader = res.setHeader.bind(res);
+  const origWriteHead = res.writeHead.bind(res);
+  const origEnd = res.end.bind(res);
+
+  res.setHeader = function wrappedSetHeader(name, value) {
+    if (STRIPPED_RESPONSE_HEADERS.has(String(name || '').toLowerCase())) {
+      return res;
+    }
+    return origSetHeader(name, value);
+  };
+
+  res.writeHead = function wrappedWriteHead(statusCode, ...args) {
+    if (args.length > 0) {
+      const hdrIdx = typeof args[0] === 'string' ? 1 : 0;
+      const hdrObj = args[hdrIdx];
+      if (hdrObj && typeof hdrObj === 'object' && !Array.isArray(hdrObj)) {
+        const cleaned = {};
+        for (const [k, v] of Object.entries(hdrObj)) {
+          if (!STRIPPED_RESPONSE_HEADERS.has(k.toLowerCase())) cleaned[k] = v;
+        }
+        args[hdrIdx] = cleaned;
+      }
+    }
+    applySecurityHeaders(res, secCtx);
+    return origWriteHead(statusCode, ...args);
+  };
+
+  res.end = function wrappedEnd(chunk, encoding, cb) {
+    if (!res.headersSent) {
+      applySecurityHeaders(res, secCtx);
+    }
+    if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+      const ct = res.getHeader('content-type');
+      const status = res.statusCode || 200;
+      const isTextOrBuf = typeof chunk === 'string' || Buffer.isBuffer(chunk);
+      if (isTextOrBuf && chunk.length <= 2 * 1024 * 1024 && isScrubbableNodeContentType(ct, status)) {
+        const rawText = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk;
+        let scrubbed = scrubSecretsFromText(rawText, { allowPublicJwt: Boolean(secCtx?.isPublicCacheable) });
+        if (status >= 500 && String(ct || '').toLowerCase().includes('application/json')) {
+          try {
+            const parsed = JSON.parse(scrubbed);
+            if (parsed && typeof parsed === 'object') {
+              if (typeof parsed.error === 'string') {
+                parsed.error = sanitizeErrorMessage(new Error(parsed.error), status);
+              } else if (parsed.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string') {
+                parsed.error.message = sanitizeErrorMessage(new Error(parsed.error.message), status);
+              }
+              scrubbed = JSON.stringify(parsed);
+            }
+          } catch { /* keep scrubbed text */ }
+        }
+        if (!res.headersSent) res.removeHeader('content-length');
+        return origEnd(scrubbed, typeof encoding === 'function' ? encoding : 'utf8', cb);
+      }
+    }
+    return origEnd(chunk, encoding, cb);
+  };
+
+  applySecurityHeaders(res, secCtx);
+}
+
 function respondError(res, error, secCtx) {
   if (res.headersSent) return res.end();
   const status = Number(error?.status) || 500;
@@ -275,7 +403,7 @@ export default async function handler(req, res) {
       res.statusCode = 204;
       applySecurityHeaders(res, secCtx);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Arix-Extension, X-Share-Revoke-Token, X-Device-Id, X-Chat-Password');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Arix-Extension, X-Share-Revoke-Token, X-Device-Id, X-Chat-Password, X-Arix-Device-Token, X-Arix-User-Id, X-Arix-Device-Id, X-Arix-Worker-Secret');
       res.setHeader('Access-Control-Max-Age', '600');
       return res.end();
     }
@@ -315,6 +443,15 @@ export default async function handler(req, res) {
       headers.delete('cookie');
       headers.delete('x-forwarded-host');
       headers.delete('x-admin-password');
+      headers.delete('authorization');
+      headers.delete('x-arix-key');
+      headers.delete('x-arix-worker-secret');
+      headers.delete('x-arix-device-token');
+      headers.delete('x-chat-password');
+      headers.delete('x-share-revoke-token');
+      headers.delete('x-device-id');
+      headers.delete('x-arix-device-id');
+      headers.delete('x-project-password');
       const init = { method, headers, redirect: 'manual', signal: AbortSignal.timeout(25000) };
       if (method !== 'GET' && method !== 'HEAD') {
         const raw = await readBody(req, 10 * 1024 * 1024);
@@ -341,16 +478,20 @@ export default async function handler(req, res) {
     const mod = await loadModule();
 
     if (EXPRESS_ROUTES.has(route)) {
-      applySecurityHeaders(res, secCtx);
-      res.once('finish', () => { Promise.resolve(recordAuthOutcome(ip, route, res.statusCode || 200)).catch(() => {}); });
+      wrapNodeResponse(res, secCtx);
+      res.once('finish', () => {
+        const verifiedReset = isVerifiedAuthResetEligible(route, method, url, req.headers, req.body);
+        Promise.resolve(recordAuthOutcome(ip, route, res.statusCode || 200, verifiedReset)).catch(() => {});
+      });
       return mod.default(req, res);
     }
 
     if (route === 'usertracker' || NODE_ROUTES.has(route)) {
       await prepareNodeRequest(req, url, maxBytes);
-      applySecurityHeaders(res, secCtx);
+      wrapNodeResponse(res, secCtx);
       const out = await mod.default(req, res);
-      await recordAuthOutcome(ip, route, res.statusCode || 200);
+      const verifiedResetNode = isVerifiedAuthResetEligible(route, method, url, req.headers, req.body);
+      await recordAuthOutcome(ip, route, res.statusCode || 200, verifiedResetNode);
       return out;
     }
 
@@ -369,7 +510,9 @@ export default async function handler(req, res) {
       return sendJson(res, 500, { ok: false, error: 'API handler returned an invalid response.' }, secCtx);
     }
 
-    await recordAuthOutcome(ip, route, result.status);
+    const parsedAuthBody = safeParseCompactJson(rawBodyText);
+    const verifiedResetWeb = isVerifiedAuthResetEligible(route, method, url, req.headers, parsedAuthBody);
+    await recordAuthOutcome(ip, route, result.status, verifiedResetWeb);
     return await writeWebResponse(result, res, secCtx);
   } catch (error) {
     return respondError(res, error, secCtx);

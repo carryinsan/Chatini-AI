@@ -11,7 +11,7 @@ function safeEqual(a, b) {
     return crypto.timingSafeEqual(ba, bb);
 }
 
-const ANALYTICS_ADMIN_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
+const ANALYTICS_ADMIN_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "").trim();
 
 class NativeRedis {
     constructor(cfg) { this.url = cfg.url; this.token = cfg.token; }
@@ -125,7 +125,7 @@ export default async function handler(req, res) {
 
       // Push real event into Upstash Redis List
       const pipeline = redis.pipeline();
-      pipeline.lpush('arix:telemetry:events', sanitizedEvent);
+      pipeline.lpush('arix:telemetry:events', JSON.stringify(sanitizedEvent));
       // Keep only the sliding window of recent events to avoid memory bloat while providing fresh data
       pipeline.ltrim('arix:telemetry:events', 0, MAX_EVENTS_WINDOW - 1);
       
@@ -152,7 +152,7 @@ export default async function handler(req, res) {
   // ============================================================================
   if (req.method === 'GET') {
     const providedPass = String(req.headers['x-admin-password'] || '');
-    if (!safeEqual(providedPass, ANALYTICS_ADMIN_PASSWORD)) {
+    if (!ANALYTICS_ADMIN_PASSWORD || !safeEqual(providedPass, ANALYTICS_ADMIN_PASSWORD)) {
       return res.status(401).json({ error: 'Unauthorized.' });
     }
     try {

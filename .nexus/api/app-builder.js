@@ -1,5 +1,7 @@
 export const config = { runtime: 'edge' };
 
+import { verifyAndLimit } from './auth.js';
+
 import {
   runArixToolsVerification,
   packageProjectWithArixDev,
@@ -2577,6 +2579,14 @@ export default async function handler(req) {
     });
   }
 
+  const auth = await verifyAndLimit(req, 'none', 'app');
+  if (!auth.authorized && !auth.isCreator) {
+    return new Response(JSON.stringify({ ok: false, error: { code: 'UNAUTHORIZED', message: auth.error || 'Unauthorized' } }), {
+      status: auth.status || 401,
+      headers: { 'content-type': 'application/json' }
+    });
+  }
+
   const requestId = crypto.randomUUID();
   try {
     const raw = await req.text();
@@ -2610,11 +2620,11 @@ export default async function handler(req) {
           .then(() => handle(input, emit))
           .then(result => {
             emit({ type: 'result', requestId, result });
-            controller.close();
+            try { controller.close(); } catch {}
           })
           .catch(error => {
             emit({ type: 'fatal_error', requestId, error: cleanText(error.message || String(error), 5_000), message: 'Arix Coder stopped without claiming success.' });
-            controller.close();
+            try { controller.close(); } catch {}
           });
       },
       cancel() {

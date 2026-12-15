@@ -209,9 +209,11 @@ function assertBrowserOrigin(req, { allowNoOrigin = false } = {}) {
 }
 
 function getClientIp(req) {
-  const forwarded = String(req.headers.get('x-forwarded-for') || '').split(',')[0].trim();
   const real = String(req.headers.get('x-real-ip') || '').trim();
-  return (forwarded || real || 'unknown').slice(0, 100);
+  if (real) return real.slice(0, 100);
+  const parts = String(req.headers.get('x-forwarded-for') || '').split(',').map(p => p.trim()).filter(Boolean);
+  const forwarded = parts.length ? parts[parts.length - 1] : '';
+  return (forwarded || 'unknown').slice(0, 100);
 }
 
 function normalizeEmail(raw) {
@@ -503,7 +505,7 @@ function extractBearer(req) {
 async function authenticateSecureSession(req) {
   assertBrowserOrigin(req, { allowNoOrigin: true });
   const bearer = extractBearer(req);
-  const cookieToken = parseCookieHeader(req.headers.get('cookie')).__Host-arix_session || '';
+  const cookieToken = parseCookieHeader(req.headers.get('cookie'))['__Host-arix_session'] || '';
   const token = bearer || cookieToken;
   if (!token) throw new Error('Authentication required.');
   const payload = await verifySessionToken(token);
@@ -513,7 +515,7 @@ async function authenticateSecureSession(req) {
   if (!user || user.status === 'blocked') throw new Error('Account unavailable.');
   if (CONFIG.bindSessionToDevice) {
     const deviceId = normalizeDeviceId(req.headers.get('x-device-id'));
-    if (payload.did && deviceId && payload.did !== deviceId) throw new Error('Session device mismatch.');
+    if (payload.did && (!deviceId || payload.did !== deviceId)) throw new Error('Session device mismatch.');
   }
   return { email, user, payload, token };
 }
@@ -551,7 +553,7 @@ async function verifyLegacySession(req, email, legacyToken, deviceId) {
   }
   if (CONFIG.bindSessionToDevice) {
     const storedDevice = normalizeDeviceId(user.deviceId);
-    if (storedDevice && deviceId && storedDevice !== deviceId) throw new Error('Account device mismatch.');
+    if (storedDevice && (!deviceId || storedDevice !== deviceId)) throw new Error('Account device mismatch.');
   }
   return user;
 }
@@ -848,8 +850,15 @@ async function writeEntitlementFromOrder(order, providerPaymentId, paymentPaidAt
   const lock = await acquireLock(lockKey);
   if (!lock) throw new Error('Account billing lock busy.');
   try {
+    const latestOrder = await parseStoredJson(await redisGet(orderKey(order.orderId)), order);
     const entKey = `billing:entitlement:${order.accountHash}`;
     const current = await parseStoredJson(await redisGet(entKey), null);
+    if (latestOrder?.status === 'refunded') {
+      throw new Error('Cannot activate a refunded order.');
+    }
+    if (latestOrder?.status === 'paid') {
+      return current;
+    }
     const now = Date.now();
     const activeCurrent = current && current.status === 'active' && Number(current.expiresAt) > now;
     const base = activeCurrent ? Number(current.expiresAt) : now;
@@ -866,7 +875,7 @@ async function writeEntitlementFromOrder(order, providerPaymentId, paymentPaidAt
       amountInr: plan.amountInr,
       currency: 'INR',
       monthlyCredits: plan.monthlyCredits,
-      creditBalance: activeCurrent && current.planId === plan.id
+      creditBalance: activeCurrent
         ? Number(current.creditBalance || 0) + Number(plan.monthlyCredits || 0)
         : Number(plan.monthlyCredits || 0),
       startedAt: activeCurrent ? Number(current.startedAt || now) : now,
@@ -1071,10 +1080,12 @@ async function actionIssueSession(req, body) {
 
 async function actionLogout(req) {
   assertBrowserOrigin(req, { allowNoOrigin: true });
-  const cookieToken = parseCookieHeader(req.headers.get('cookie')).__Host_arix_session || '';
-  if (cookieToken) {
+  const cookieToken = parseCookieHeader(req.headers.get('cookie'))['__Host-arix_session'] || '';
+  const authHeader = String(req.headers.get('authorization') || '').trim();
+  const bearerToken = /^Bearer\s+/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+  for (const tok of new Set([cookieToken, bearerToken].filter(Boolean))) {
     try {
-      const tokenHash = await sha256Hex(cookieToken);
+      const tokenHash = await sha256Hex(tok);
       await redisDel(`billing:session:${tokenHash}`);
     } catch {
       // Clear the browser cookie even if the session store is unavailable.

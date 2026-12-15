@@ -31,7 +31,7 @@ export const maxDuration = 300;
 import chatHandler from './chat.js';
 import researchHandler from './research.js';
 import appBuilderHandler from './app-builder.js';
-import { verifyAndLimit } from './auth.js';
+import { verifyAndLimit, enforceAiEndpointAccess } from './auth.js';
 import presentationHandler from './presentation.js';
 import { POST as visualPost } from './image.js';
 import studyHandler from './study.js';
@@ -489,9 +489,11 @@ function collectVisualContent(events) {
   throw new Error('VISUAL_NO_CONTENT');
 }
 async function authorizeExpensiveAdapter(req, taskType) {
-  // presentation.js and image.js do not currently invoke verifyAndLimit themselves.
-  // Workspace therefore enforces the existing ArixAI feature quota immediately
-  // before those real provider calls. chat1/research keep their own auth flow.
+  // presentation.js and image.js now enforce verifyAndLimit themselves;
+  // skip duplicate quota deduction for slides/image/video to prevent double-charging.
+  if (taskType === 'slides' || taskType === 'image' || taskType === 'video') {
+    return { authorized: true, delegated: true };
+  }
   const feature = taskType === 'slides' ? 'presentation' : 'image';
   const auth = await verifyAndLimit(req, 'none', feature);
   if (!auth?.authorized && !auth?.isCreator) {
@@ -1151,7 +1153,39 @@ async function loadWorkflow(workspaceId) {
   catch { throw new Error('WORKSPACE_STATE_CORRUPTED'); }
   return workflow;
 }
+async function loadWorkflowIfExists(workspaceId) {
+  const cleanId = cleanText(workspaceId, 100);
+  if (!cleanId) return null;
+  const result = await redisGet(`arix:workspace:v1:${cleanId}`);
+  if (!result.available || !result.ok || !result.result) return null;
+  try {
+    return typeof result.result === 'string' ? JSON.parse(result.result) : result.result;
+  } catch {
+    throw new Error('WORKSPACE_STATE_CORRUPTED');
+  }
+}
+async function enforceStoredOrSuppliedAccess(req, workflow, suppliedKey) {
+  if (!workflow || typeof workflow !== 'object' || !workflow.workspaceId) throw new Error('WORKSPACE_STATE_INVALID');
+  const stored = await loadWorkflowIfExists(workflow.workspaceId);
+  if (stored) {
+    await ensureAccess(req, stored, suppliedKey);
+    if (stored.keyHash) workflow.keyHash = stored.keyHash;
+    return stored;
+  }
+  await ensureAccess(req, workflow, suppliedKey);
+  return null;
+}
 async function ensureAccess(req, workflow, suppliedKey) {
+  if (!workflow) throw new Error('WORKSPACE_NOT_FOUND');
+  const expectedHash = String(workflow.keyHash || '').trim();
+  if (!expectedHash) return true;
+  const provided = String(suppliedKey || req?.headers?.get?.('x-workspace-key') || '').trim();
+  if (!provided) throw new Error('WORKSPACE_ACCESS_DENIED');
+  const providedHash = await sha256Hex(provided);
+  if (providedHash.length !== expectedHash.length) throw new Error('WORKSPACE_ACCESS_DENIED');
+  let diff = 0;
+  for (let i = 0; i < expectedHash.length; i++) diff |= expectedHash.charCodeAt(i) ^ providedHash.charCodeAt(i);
+  if (diff !== 0) throw new Error('WORKSPACE_ACCESS_DENIED');
   return true;
 }
 async function acquireWorkspaceLock(workspaceId) {
@@ -1277,7 +1311,13 @@ async function createOrGetWorkflow(req, body) {
   if (body.workflow) {
     const existing = body.workflow;
     if (!existing || typeof existing !== 'object' || !existing.workspaceId) throw new Error('WORKSPACE_STATE_INVALID');
-    return existing;
+    return { workflow: existing, created: false };
+  }
+  if (body.workspaceId) {
+    const stored = await loadWorkflowIfExists(body.workspaceId);
+    if (stored) {
+      return { workflow: stored, created: false };
+    }
   }
   const goal = cleanText(body.task || body.prompt || body.goal || '', MAX_PROMPT_CHARS);
   if (!goal) throw new Error('WORKSPACE_TASK_REQUIRED');
@@ -1285,7 +1325,7 @@ async function createOrGetWorkflow(req, body) {
   const plan = await buildPlanner(req, goal, mode, body.plan?.tasks || null);
   const workflow = await newWorkflow(goal, mode, plan);
   await maybePersist(workflow);
-  return workflow;
+  return { workflow, created: true };
 }
 
 async function runAction(req, body) {
@@ -1304,10 +1344,15 @@ async function runAction(req, body) {
         // Initial heartbeat instantly bypasses Cloud/Serverless TTFB limits
         safeEmit({ type: 'task_progress', taskId: null, message: 'Waking orchestrator and compiling DAG plan...' });
 
+        let isNewlyCreated = false;
         if (!workflow) {
-          workflow = await createOrGetWorkflow(req, body);
+          const resolved = await createOrGetWorkflow(req, body);
+          workflow = resolved.workflow;
+          isNewlyCreated = Boolean(resolved.created);
         }
-        await ensureAccess(req, workflow, body.workspaceKey);
+        if (!isNewlyCreated) {
+          await enforceStoredOrSuppliedAccess(req, workflow, body.workspaceKey);
+        }
 
         if (workflow.status === 'completed' || workflow.status === 'completed_with_errors') {
           safeEmit({ type: 'workspace_state', workspaceId: workflow.workspaceId, summary: workflowSummary(workflow), workflow: sanitizeForClient(workflow) });
@@ -1357,7 +1402,7 @@ async function runAction(req, body) {
 async function resumeAction(req, body) {
   let workflow = body.workspaceId ? await loadWorkflow(body.workspaceId) : body.workflow;
   if (!workflow) throw new Error('WORKSPACE_STATE_REQUIRED');
-  await ensureAccess(req, workflow, body.workspaceKey);
+  await enforceStoredOrSuppliedAccess(req, workflow, body.workspaceKey);
   if (body.cancel === true) {
     workflow.status = 'cancelled';
     for (const task of workflow.tasks) if (task.status === 'pending' || task.status === 'running') task.status = 'cancelled';
@@ -1454,9 +1499,11 @@ export default async function handler(req) {
       });
     }
     if (action === 'retry_task') {
+      const access = await enforceAiEndpointAccess(req, { route: 'workspace', userPerHour: 60, guestPerHour: 15 });
+      if (!access.authorized) return jsonResponse({ ok: false, error: access.error || 'UNAUTHORIZED' }, access.status || 401);
       const workflow = body.workspaceId ? await loadWorkflow(body.workspaceId) : body.workflow;
       if (!workflow) throw new Error('WORKSPACE_STATE_REQUIRED');
-      await ensureAccess(req, workflow, body.workspaceKey);
+      await enforceStoredOrSuppliedAccess(req, workflow, body.workspaceKey);
       const targetId = cleanText(body.taskId || '', 80);
       for (const t of workflow.tasks || []) {
         if (t.id === targetId || (t.status === 'blocked' && Array.isArray(t.dependsOn) && t.dependsOn.includes(targetId))) {
@@ -1472,6 +1519,10 @@ export default async function handler(req) {
       const smartPlan = buildSmartFallbackPlan(body.goal || body.prompt || '', body.recipeId);
       body = { ...body, tasks: smartPlan.tasks };
     }
+    if (action === 'plan' || action === 'run' || action === 'start' || action === 'resume' || action === 'continue' || action === 'cancel') {
+      const access = await enforceAiEndpointAccess(req, { route: `workspace-${action}`, userPerHour: 60, guestPerHour: 15 });
+      if (!access.authorized) return jsonResponse({ ok: false, error: access.error || 'UNAUTHORIZED' }, access.status || 401);
+    }
     if (action === 'plan') return await planAction(req, body);
     if (action === 'run' || action === 'start') return await runAction(req, body);
     if (action === 'resume' || action === 'continue') return await resumeAction(req, body);
@@ -1480,7 +1531,7 @@ export default async function handler(req) {
     if (action === 'status') {
       const workflow = body.workspaceId ? await loadWorkflow(body.workspaceId) : body.workflow;
       if (!workflow) throw new Error('WORKSPACE_STATE_REQUIRED');
-      await ensureAccess(req, workflow, body.workspaceKey);
+      await enforceStoredOrSuppliedAccess(req, workflow, body.workspaceKey);
       return jsonResponse({ ok: true, workflow: sanitizeForClient(workflow), summary: workflowSummary(workflow) });
     }
 

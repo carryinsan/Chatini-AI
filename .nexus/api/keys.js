@@ -8,7 +8,7 @@ export const config = {
 
 const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || "https://immortal-eagle-36171.upstash.io").replace(/\/$/, '');
 const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || "AY1LAAIgcDE5MjFiMmNkNGQ4M2M0ODQ2YWNhYjU0YmFmMzlhNjliNw");
-const ADMIN_MASTER_SECRET = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
+const ADMIN_MASTER_SECRET = String(process.env.ARIX_ADMIN_PASSWORD || "").trim();
 
 function safeEqual(a, b) {
     if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -36,24 +36,47 @@ const legacyHashPwd = (pwd) => {
     return Math.abs(hash).toString(16);
 };
 
-// Cryptographic SHA-256 salted hash for new registrations
-async function secureHashPwd(pwd, saltHex) {
+// Cryptographic PBKDF2-HMAC-SHA256 salted hash for new registrations
+async function secureHashPwd(pwd, saltHex, iterations = 100000) {
     const salt = saltHex || [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
-    const data = new TextEncoder().encode(`${salt}:${pwd}:Arix_SECURE_SALT_99`);
+    const enc = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(pwd), { name: 'PBKDF2' }, false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt: enc.encode(salt), iterations, hash: 'SHA-256' },
+        keyMaterial,
+        256
+    );
+    const hex = [...new Uint8Array(bits)].map(b => b.toString(16).padStart(2, '0')).join('');
+    return `pbkdf2:${iterations}:${salt}:${hex}`;
+}
+
+async function legacySha256HashPwd(pwd, saltHex) {
+    const data = new TextEncoder().encode(`${saltHex}:${pwd}:Arix_SECURE_SALT_99`);
     const digest = await crypto.subtle.digest('SHA-256', data);
     const hex = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
-    return `sha256:${salt}:${hex}`;
+    return `sha256:${saltHex}:${hex}`;
 }
 
 async function verifyPassword(pwd, storedHash) {
     if (typeof pwd !== 'string' || typeof storedHash !== 'string' || !storedHash) return false;
+    if (storedHash.startsWith('pbkdf2:')) {
+        const parts = storedHash.split(':');
+        if (parts.length !== 4) return false;
+        const iters = Math.max(10000, Math.min(300000, Number(parts[1]) || 100000));
+        const candidate = await secureHashPwd(pwd, parts[2], iters);
+        return safeEqual(candidate, storedHash);
+    }
     if (storedHash.startsWith('sha256:')) {
         const parts = storedHash.split(':');
         if (parts.length !== 3) return false;
-        const candidate = await secureHashPwd(pwd, parts[1]);
+        const candidate = await legacySha256HashPwd(pwd, parts[1]);
         return safeEqual(candidate, storedHash);
     }
-    return safeEqual(legacyHashPwd(pwd), storedHash);
+    // Transparent legacy verification for pre-v45.4 accounts (migrated to PBKDF2 on successful login)
+    if (/^[0-9a-f]{1,8}$/i.test(storedHash)) {
+        return safeEqual(legacyHashPwd(pwd), storedHash);
+    }
+    return false;
 }
 
 export default async function handler(req) {
@@ -80,9 +103,11 @@ export default async function handler(req) {
             }
 
             let email = username.toLowerCase().replace(/[^a-z0-9_.@-]/g, '');
-            if (!email.includes('@')) email = `${email}@Arix.ai`;
+            if (!email.includes('@')) email = `${email}@arix.ai`;
+            const legacyEmail = email.endsWith('@arix.ai') ? `${email.slice(0, -8)}@Arix.ai` : null;
 
-            const checkData = await executeUpstashCommand(["GET", `account:${email}`]);
+            const checkData = (await executeUpstashCommand(["GET", `account:${email}`])) ||
+                (legacyEmail ? await executeUpstashCommand(["GET", `account:${legacyEmail}`]) : null);
             if (checkData) {
                 return new Response(JSON.stringify({ error: "That @Arix.ai account already exists. Please sign in." }), { status: 409, headers: jsonHeaders() });
             }
@@ -132,10 +157,19 @@ export default async function handler(req) {
                 return new Response(JSON.stringify({ error: "Credentials missing." }), { status: 400, headers: jsonHeaders() });
             }
 
-            let email = username.toLowerCase().replace(/\s/g, '');
-            if (!email.includes('@')) email = `${email}@Arix.ai`;
+            let email = username.toLowerCase().replace(/[^a-z0-9_.@-]/g, '');
+            if (!email.includes('@')) email = `${email}@arix.ai`;
+            const legacyEmail = email.endsWith('@arix.ai') ? `${email.slice(0, -8)}@Arix.ai` : null;
 
-            const accDataRaw = await executeUpstashCommand(["GET", `account:${email}`]);
+            let accountKey = `account:${email}`;
+            let accDataRaw = await executeUpstashCommand(["GET", accountKey]);
+            if (!accDataRaw && legacyEmail) {
+                const legacyRaw = await executeUpstashCommand(["GET", `account:${legacyEmail}`]);
+                if (legacyRaw) {
+                    accDataRaw = legacyRaw;
+                    accountKey = `account:${legacyEmail}`;
+                }
+            }
             if (!accDataRaw) {
                 return new Response(JSON.stringify({ error: "Invalid credentials." }), { status: 401, headers: jsonHeaders() });
             }
@@ -148,11 +182,27 @@ export default async function handler(req) {
             if (!validPwd) {
                 return new Response(JSON.stringify({ error: "Invalid credentials." }), { status: 401, headers: jsonHeaders() });
             }
+            // Check blocked status BEFORE migrating legacy @Arix.ai keys or hashes
+            if (acc.status === 'blocked') {
+                return new Response(JSON.stringify({ error: "Account has been suspended." }), { status: 403, headers: jsonHeaders() });
+            }
 
             const keyDataRaw = await executeUpstashCommand(["GET", `apikey:${acc.api_key}`]);
             if (!keyDataRaw) return new Response(JSON.stringify({ error: "API Key missing from registry." }), { status: 500, headers: jsonHeaders() });
 
             let keyConfig = typeof keyDataRaw === 'string' ? JSON.parse(keyDataRaw) : keyDataRaw;
+            if (keyConfig?.status === 'blocked') {
+                return new Response(JSON.stringify({ error: "Account has been suspended." }), { status: 403, headers: jsonHeaders() });
+            }
+
+            if (!String(acc.password_hash || '').startsWith('pbkdf2:') || accountKey !== `account:${email}`) {
+                acc.email = email;
+                acc.password_hash = await secureHashPwd(password);
+                const migrated = await executeUpstashCommand(["SET", `account:${email}`, JSON.stringify(acc)]).catch(() => null);
+                if (migrated !== null && accountKey !== `account:${email}`) {
+                    await executeUpstashCommand(["DEL", accountKey]).catch(() => {});
+                }
+            }
 
             return new Response(JSON.stringify({
                 success: true, message: "Logged in successfully!", apiKey: acc.api_key, config: keyConfig
@@ -163,7 +213,7 @@ export default async function handler(req) {
         // ACTION 3: ADMIN - FETCH FULL DASHBOARD DATA
         // --------------------------------------------------------------------
         if (action === 'admin_stats') {
-            if (!safeEqual(adminSecret, ADMIN_MASTER_SECRET)) {
+            if (!ADMIN_MASTER_SECRET || !safeEqual(adminSecret, ADMIN_MASTER_SECRET)) {
                 return new Response(JSON.stringify({ error: "Access Denied." }), { status: 401, headers: jsonHeaders() });
             }
 
@@ -226,7 +276,7 @@ export default async function handler(req) {
         // ACTION 4: ADMIN - MODIFY USER LIMITS OR BLOCK
         // --------------------------------------------------------------------
         if (action === 'admin_modify') {
-            if (!safeEqual(adminSecret, ADMIN_MASTER_SECRET)) {
+            if (!ADMIN_MASTER_SECRET || !safeEqual(adminSecret, ADMIN_MASTER_SECRET)) {
                 return new Response(JSON.stringify({ error: "Access Denied." }), { status: 401, headers: jsonHeaders() });
             }
 

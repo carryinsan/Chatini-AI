@@ -588,7 +588,7 @@ async function verifySecureSession(req, { requireAuth = true } = {}) {
   if (!user || user.status === 'blocked') throw new SafeError(403, 'ACCOUNT_UNAVAILABLE', 'Account is unavailable.');
   const deviceId = getDeviceId(req);
   const bindDevice = clean(process.env.ARIX_BIND_SESSION_TO_DEVICE || 'true').toLowerCase() !== 'false';
-  if (bindDevice && payload.did && deviceId && payload.did !== deviceId) throw new SafeError(401, 'DEVICE_MISMATCH', 'Session device verification failed.');
+  if (bindDevice && payload.did && (!deviceId || payload.did !== deviceId)) throw new SafeError(401, 'DEVICE_MISMATCH', 'Session device verification failed.');
   return { authenticated: true, email, user, payload, token, userId: clean(user.id || user.userId || email, 256) };
 }
 
@@ -967,6 +967,9 @@ export async function protectRequest(req, options = {}) {
     if (failClosed && REDIS_ENABLED && [signals.rate.rpm, signals.rate.rph, signals.rate.rpd].some(x => x?.unavailable)) {
       throw new SafeError(503, 'RATE_LIMIT_UNAVAILABLE', 'Rate-limit storage is temporarily unavailable; protected operation is fail-closed.');
     }
+    if (signals.rate.rpm?.ok === false || signals.rate.rph?.ok === false || signals.rate.rpd?.ok === false || signals.rate.account?.ok === false) {
+      throw new SafeError(429, 'RATE_LIMIT_EXCEEDED', 'Rate limit exceeded. Please try again later.');
+    }
 
     const threshold = Number(process.env.ARIX_SAFE_BLOCK_THRESHOLD || 70);
     const shouldBlock = signals.score >= threshold || (signals.aiVerdict?.malicious && signals.aiVerdict.confidence >= 95);
@@ -974,10 +977,8 @@ export async function protectRequest(req, options = {}) {
     if (shouldBlock) {
       const seconds = signals.blockSeconds || 900;
       const set = await setBlock(`arix:safe:block:ip:${signals.ipHash}`, seconds, signals.rules.join(','), signals.score);
-      if (set) { actionTaken = `temporary-block-${seconds}s`; }
-      else if (failClosed) throw new SafeError(429, 'SECURITY_BLOCKED', 'Security protection blocked this request.');
-      else actionTaken = 'observe-only-block-fallback';
-      if (set) throw new SafeError(429, 'SECURITY_BLOCKED', 'Security protection blocked this request.');
+      actionTaken = set ? `temporary-block-${seconds}s` : 'ephemeral-block';
+      throw new SafeError(429, 'SECURITY_BLOCKED', 'Security protection blocked this request.');
     }
 
     const budget = options.costPaise != null ? await enforcePostProviderBudget(parsed.body, action, session, signals, options) : { ok: true, reserved: 0, enforced: false };

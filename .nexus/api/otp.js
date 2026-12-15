@@ -21,11 +21,8 @@ export const config = {
 
 const VERSION = 'arix-otp-1.1.0';
 
-// Temporary one-account OTP bypass. The password is checked server-side only.
-const OTP_BYPASS = Object.freeze({
-    email: 'solankidarshil11082009@gmail.com',
-    password: 'arix-promo-2026@usr2010',
-});
+// OTP bypass disabled (configure strictly via server env if ever needed for local dev)
+const OTP_BYPASS = Object.freeze({ email: '', password: '' });
 
 function constantTimeEqual(a, b) {
     if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -39,6 +36,7 @@ function constantTimeEqual(a, b) {
 }
 
 function isOtpBypassCredential(email, password) {
+    if (!OTP_BYPASS.email || !OTP_BYPASS.password) return false;
     const emailMatch = constantTimeEqual(String(email || '').trim().toLowerCase(), OTP_BYPASS.email);
     const pwdMatch = constantTimeEqual(typeof password === 'string' ? password : '', OTP_BYPASS.password);
     return emailMatch && pwdMatch;
@@ -412,10 +410,11 @@ async function rateLimit(key, limit, ttlSeconds) {
 }
 
 function getClientIp(req) {
-    const forwarded = String(req.headers.get('x-forwarded-for') || '').split(',')[0].trim();
-    if (forwarded) return forwarded.slice(0, 80);
     const real = String(req.headers.get('x-real-ip') || '').trim();
-    return real.slice(0, 80) || 'unknown';
+    if (real) return real.slice(0, 80);
+    const xffParts = String(req.headers.get('x-forwarded-for') || '').split(',').map(p => p.trim()).filter(Boolean);
+    const forwarded = xffParts.length ? xffParts[xffParts.length - 1] : '';
+    return forwarded.slice(0, 80) || 'unknown';
 }
 
 async function hashClientIp(req) {
@@ -439,13 +438,14 @@ function unixDay() {
 }
 
 function sessionCookie(token, maxAgeSeconds) {
+    const maxAge = Math.max(60, Math.min(31536000, Math.floor(Number(maxAgeSeconds) || 86400 * 30)));
     return [
         `arix_session=${token}`,
         'Path=/',
         'HttpOnly',
         'Secure',
         'SameSite=Lax',
-        `Max-Age=31536000`, 
+        `Max-Age=${maxAge}`,
     ].join('; ');
 }
 
@@ -461,7 +461,7 @@ function parseCookies(header) {
         if (i <= 0) continue;
         const key = part.slice(0, i).trim();
         const value = part.slice(i + 1).trim();
-        if (key) out[key] = decodeURIComponent(value);
+        if (key) { try { out[key] = decodeURIComponent(value); } catch { out[key] = value; } }
     }
     return out;
 }
@@ -1116,7 +1116,8 @@ export async function authenticateArixSession(req) {
         await redisDel(`arix:session:${current.tokenHash}`);
         return { authenticated: false, user: null, session: null };
     }
-    return { authenticated: true, user, session: current.session };
+    const normalizedUser = { ...user, id: user.id || user.uid || user.email };
+    return { authenticated: true, user: normalizedUser, session: current.session };
 }
 
 export default async function handler(req) {

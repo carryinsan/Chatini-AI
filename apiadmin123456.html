@@ -7,6 +7,9 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
     <script>
+function escHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function escJsArg(s){return escHtml(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'));}
+
         tailwind.config = {
             darkMode: 'class',
             theme: {
@@ -175,10 +178,10 @@
             
             if(isError) {
                 toast.className = `fixed bottom-6 right-6 bg-red-500 text-white px-8 py-4 rounded-2xl text-sm font-extrabold shadow-2xl transition-all duration-300 z-[100] flex items-center gap-3`;
-                toast.innerHTML = `<i class="ph-bold ph-warning-circle text-xl"></i> <span id="toast-msg">${msg}</span>`;
+                toast.innerHTML = `<i class="ph-bold ph-warning-circle text-xl"></i> <span id="toast-msg">${escHtml(msg)}</span>`;
             } else {
                 toast.className = `fixed bottom-6 right-6 bg-emerald-400 text-black px-8 py-4 rounded-2xl text-sm font-extrabold shadow-2xl transition-all duration-300 z-[100] flex items-center gap-3`;
-                toast.innerHTML = `<i class="ph-bold ph-check-circle text-xl"></i> <span id="toast-msg">${msg}</span>`;
+                toast.innerHTML = `<i class="ph-bold ph-check-circle text-xl"></i> <span id="toast-msg">${escHtml(msg)}</span>`;
             }
 
             toast.classList.remove('opacity-0', 'translate-y-10');
@@ -257,8 +260,8 @@
                 return `
                 <tr class="table-row border-b border-gray-800 transition-colors">
                     <td class="px-6 py-5">
-                        <div class="font-extrabold text-white text-base">${u.email}</div>
-                        <div class="text-[11px] text-gray-500 font-medium mt-1 flex items-center gap-1.5"><i class="ph-bold ph-link text-sky-400"></i> ${u.website || "Local App"}</div>
+                        <div class="font-extrabold text-white text-base">${escHtml(u.email)}</div>
+                        <div class="text-[11px] text-gray-500 font-medium mt-1 flex items-center gap-1.5"><i class="ph-bold ph-link text-sky-400"></i> ${escHtml(u.website || "Local App")}</div>
                     </td>
                     <td class="px-6 py-5">
                         <div class="bg-[#030712] border border-gray-800 px-3 py-1.5 rounded-lg text-xs font-mono text-sky-400 w-fit">
@@ -266,12 +269,12 @@
                         </div>
                     </td>
                     <td class="px-6 py-5 text-center">
-                        <span class="bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 px-4 py-1.5 rounded-lg font-mono text-sm font-bold shadow-inner">${u.endUsersVisitingApp}</span>
+                        <span class="bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 px-4 py-1.5 rounded-lg font-mono text-sm font-bold shadow-inner">${escHtml(u.endUsersVisitingApp)}</span>
                     </td>
                     <td class="px-6 py-5 text-center">${statusBadge}</td>
                     <td class="px-6 py-5 text-right space-x-2">
-                        <button onclick="openEditModal('${u.apiKey}')" class="text-sky-400 hover:text-sky-300 bg-surface border border-gray-700 hover:border-sky-500/50 px-3 py-2 rounded-lg font-bold text-xs transition-all shadow-sm"><i class="ph-bold ph-faders"></i> Edit Quotas</button>
-                        <button onclick="toggleUserStatus('${u.apiKey}', '${toggleAction}')" class="${toggleColor} bg-surface border px-3 py-2 rounded-lg font-bold text-xs transition-all shadow-sm"><i class="ph-bold ${toggleIcon}"></i> ${toggleText}</button>
+                        <button onclick="openEditModal('${escJsArg(u.apiKey)}')" class="text-sky-400 hover:text-sky-300 bg-surface border border-gray-700 hover:border-sky-500/50 px-3 py-2 rounded-lg font-bold text-xs transition-all shadow-sm"><i class="ph-bold ph-faders"></i> Edit Quotas</button>
+                        <button onclick="toggleUserStatus('${escJsArg(u.apiKey)}', '${escJsArg(toggleAction)}')" class="${toggleColor} bg-surface border px-3 py-2 rounded-lg font-bold text-xs transition-all shadow-sm"><i class="ph-bold ${toggleIcon}"></i> ${toggleText}</button>
                     </td>
                 </tr>`;
             }).join("");

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
- * Arix JARVIS V41 — 100% Standalone 24/7 Realtime Worker (Zero External npm Dependencies)
+ * Arix JARVIS V45 — 100% Standalone 24/7 Realtime Worker (Zero External npm Dependencies)
  *
- * Ready for 1-command deployment on Fly.io (`cd jarvis-realtime-worker && fly deploy`):
- *  - Persistent RFC 6455 WebSocket Mesh Hub (stream-buffered framing, Ping/Pong keepalive,
- *    instant Phone <-> Desktop <-> Web command push with zero polling)
- *  - Low-Latency Edge Proxy for ElevenLabs Flash v2.5 (`POST /tts`, pcm_24000 / mp3_44100_128)
- *  - Official Agora AccessToken2 (007) Signer (`POST /agora-token`) + Cloud Agent Lifecycle
- *    (`POST /agora-agent/start`, `POST /agora-agent/stop`)
- *  - 24/7 Proactive Watcher Loop (60s interval: due commitments + 02:00 AM morning brief)
- *  - Zero-Plaintext Sealed Server Vault (Agora + ElevenLabs + Upstash Redis)
+ * V45 Upgrades:
+ *  - Raised MAX_WS_FRAME_BYTES to 1 MB (1048576) & rxBuf cap to 2 MB so VisorArActivity 640x360 JPEGs never drop
+ *  - Upgraded /gemini-live bridge: loads user memory snapshot from Redis, enables input/outputAudioTranscription,
+ *    adds Google Search + 7 real functionDeclarations, executes cloud tools server-side & forwards device tools to APK
+ *  - True chunked streaming /tts (`upstream.body.getReader()` -> `res.write(chunk)`) + OpenAI/client fallback
+ *  - Authenticated internal `POST /mesh-push` endpoint with target-aware routing (`all` / `deviceId` / `platform`)
+ *  - Upgraded 60s Proactive Watcher: fires due Redis reminders (`reminders:<userId>`), pre-meeting briefs & 02:00 AM consolidation
+ *  - Hardened CORS allowlist (reflects trusted origins cleanly while preserving APK & daemon connectivity)
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -17,7 +17,8 @@ import zlib from 'node:zlib';
 
 const PORT = Number(process.env.PORT || 8787);
 const STARTED_AT = Date.now();
-const MAX_WS_FRAME_BYTES = 65536;
+const MAX_WS_FRAME_BYTES = 1048576; // 1 MB — supports VisorArActivity 640x360 JPEG + live audio
+const MAX_RX_BUFFER_BYTES = 2097152; // 2 MB cap
 const HEARTBEAT_MS = 25_000;
 const PROACTIVE_TICK_MS = 60_000;
 
@@ -62,8 +63,170 @@ const getUpstash = () => ({
   token: String(process.env.UPSTASH_REDIS_REST_TOKEN || unseal(_UP_TOK_M, _UP_TOK_S)).trim()
 });
 
+function getWorkerBridgeSecret() {
+  // Matches lib/jarvis/agora-token.js deriveVaultHmacKey('jarvis_worker_bridge_v45') byte-for-byte (zero env vars needed)
+  return crypto.createHmac('sha256', getAgoraCert()).update('arix:vault:jarvis_worker_bridge_v45').digest('hex');
+}
+
+function isAuthorizedWorkerPush(req) {
+  const provided = String(req.headers['x-arix-worker-secret'] || '').trim();
+  if (!provided) return false;
+  const expected = getWorkerBridgeSecret();
+  if (!expected || provided.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
+}
+
+function getDeviceSessionSecret() {
+  return crypto.createHmac('sha256', getAgoraCert()).update('arix:vault:jarvis_device_session_v45').digest('hex');
+}
+
+function verifySignedDeviceToken(rawToken) {
+  try {
+    const tok = String(rawToken || '').trim();
+    if (!tok.startsWith('arix1.')) return { valid: false };
+    const parts = tok.split('.');
+    if (parts.length !== 3) return { valid: false };
+    const [, payloadB64, sig] = parts;
+    if (!payloadB64 || !sig) return { valid: false };
+    const expected = crypto.createHmac('sha256', getDeviceSessionSecret()).update(payloadB64).digest('base64url');
+    if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+      return { valid: false };
+    }
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || !parsed.sub) return { valid: false };
+    if (Math.floor(Date.now() / 1000) > Number(parsed.exp || 0)) return { valid: false, expired: true };
+    return { valid: true, userId: String(parsed.sub).slice(0, 64), deviceId: String(parsed.did || '').slice(0, 64) };
+  } catch {
+    return { valid: false };
+  }
+}
+
+function timingSafeStrEqual(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb || sa.length !== sb.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(sa), Buffer.from(sb));
+}
+
+function authenticateWorkerRequest(req, urlObj = null) {
+  if (isAuthorizedWorkerPush(req)) {
+    return { authorized: true, userId: null, via: 'secret' };
+  }
+  const expected = getWorkerBridgeSecret();
+  const envWorkerSecret = String(process.env.ARIX_WORKER_SECRET || '').trim();
+  const authHdr = String(req.headers['authorization'] || '').trim();
+  const bearer = authHdr.toLowerCase().startsWith('bearer ') ? authHdr.slice(7).trim() : '';
+  const devHdr = String(req.headers['x-arix-device-token'] || '').trim();
+  const queryTok = urlObj ? String(urlObj.searchParams.get('token') || '').trim() : '';
+  const candidates = [devHdr, bearer, queryTok].filter(Boolean);
+  for (const candidate of candidates) {
+    if (timingSafeStrEqual(candidate, expected) || (envWorkerSecret && timingSafeStrEqual(candidate, envWorkerSecret))) {
+      return { authorized: true, userId: null, via: 'secret' };
+    }
+    if (candidate.startsWith('arix1.')) {
+      const verified = verifySignedDeviceToken(candidate);
+      if (verified.valid) {
+        return {
+          authorized: true,
+          userId: verified.userId || null,
+          deviceId: verified.deviceId || null,
+          via: 'token'
+        };
+      }
+    }
+  }
+  return { authorized: false, userId: null, via: 'none' };
+}
+
+function isAuthorizedWorkerRequest(req, urlObj = null) {
+  return authenticateWorkerRequest(req, urlObj).authorized;
+}
+
+function isAuthorizedTwilioStreamRequest(req, urlObj) {
+  // 1. Standard worker secret or signed device token (header or query)
+  if (authenticateWorkerRequest(req, urlObj).authorized) return true;
+
+  // 2. Twilio X-Twilio-Signature verification when TWILIO_AUTH_TOKEN is configured
+  const twilioAuthToken = String(process.env.TWILIO_AUTH_TOKEN || '').trim();
+  const twilioSig = String(req.headers['x-twilio-signature'] || '').trim();
+  if (twilioAuthToken && twilioSig) {
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    const rawPath = String(req.url || '/twilio-stream');
+    if (host) {
+      for (const proto of ['https', 'wss', 'http', 'ws']) {
+        const candidateUrl = `${proto}://${host}${rawPath}`;
+        const expectedSig = crypto.createHmac('sha1', twilioAuthToken).update(candidateUrl).digest('base64');
+        if (timingSafeStrEqual(twilioSig, expectedSig)) return true;
+      }
+    }
+  }
+
+  // 3. Signed stream HMAC token via ?sig= (or ?token=) verified against ARIX_WORKER_SECRET / bridge secret / TWILIO_AUTH_TOKEN
+  const sigParam = urlObj ? String(urlObj.searchParams.get('sig') || urlObj.searchParams.get('token') || '').trim() : '';
+  if (sigParam) {
+    const secrets = [
+      String(process.env.ARIX_WORKER_SECRET || '').trim(),
+      getWorkerBridgeSecret(),
+      twilioAuthToken
+    ].filter(Boolean);
+    const callId = urlObj ? String(urlObj.searchParams.get('callId') || '').trim() : '';
+    const tsParam = urlObj ? String(urlObj.searchParams.get('ts') || '').trim() : '';
+    const msgCandidates = [
+      callId && tsParam ? `${callId}:${tsParam}` : '',
+      callId,
+      urlObj?.pathname || '/twilio-stream',
+      'twilio-stream'
+    ].filter(Boolean);
+    for (const sec of secrets) {
+      if (timingSafeStrEqual(sigParam, sec)) return true;
+      for (const msg of msgCandidates) {
+        const hex = crypto.createHmac('sha256', sec).update(msg).digest('hex');
+        const b64u = crypto.createHmac('sha256', sec).update(msg).digest('base64url');
+        if (timingSafeStrEqual(sigParam, hex) || timingSafeStrEqual(sigParam, b64u)) return true;
+      }
+    }
+  }
+
+  // Fail closed when unauthenticated
+  return false;
+}
+
+function getCorsOrigin(req) {
+  const origin = String(req.headers.origin || '').trim();
+  if (!origin) return 'https://lexis-ai-chatini.vercel.app';
+  const extra = String(process.env.ARIX_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const allowed = new Set([
+    'https://lexis-ai-chatini.vercel.app',
+    'http://localhost:3000',
+    'http://localhost:8787',
+    'http://127.0.0.1:3000',
+    ...extra
+  ]);
+  if (allowed.has(origin)) return origin;
+  return 'https://lexis-ai-chatini.vercel.app';
+}
+
 // ── 2. Upstash Redis REST Client (3s timeout + warm memory fallback) ─────────
 const memFallback = new Map();
+const MAX_MEM_FALLBACK_ENTRIES = 500;
+function memFallbackGet(k) {
+  const entry = memFallback.get(k);
+  if (!entry) return undefined;
+  if (entry.exp && Date.now() > entry.exp) {
+    memFallback.delete(k);
+    return undefined;
+  }
+  return entry.v;
+}
+function memFallbackSet(k, v, ttlSec = 86400) {
+  if (memFallback.has(k)) memFallback.delete(k);
+  const exp = ttlSec > 0 ? Date.now() + ttlSec * 1000 : 0;
+  memFallback.set(k, { v, exp });
+  while (memFallback.size > MAX_MEM_FALLBACK_ENTRIES) {
+    const oldest = memFallback.keys().next().value;
+    memFallback.delete(oldest);
+  }
+}
 
 async function upstashCmd(args) {
   const { url, token } = getUpstash();
@@ -89,13 +252,48 @@ async function kvGetJson(key, fallback = null) {
   if (raw != null) {
     try { return JSON.parse(raw); } catch { return fallback; }
   }
-  return memFallback.has(k) ? memFallback.get(k) : fallback;
+  const localVal = memFallbackGet(k);
+  return localVal !== undefined ? localVal : fallback;
 }
 
 async function kvSetJson(key, value, ttlSec = 86400 * 14) {
   const k = `arix:jarvis:${key}`;
-  memFallback.set(k, value);
+  memFallbackSet(k, value, ttlSec);
   await upstashCmd(['SET', k, JSON.stringify(value), 'EX', String(ttlSec)]);
+}
+
+async function kvSetIfNotExists(key, value, ttlSec = 180) {
+  const k = `arix:jarvis:${key}`;
+  const up = getUpstash();
+  if (up.url && up.token) {
+    const res = await upstashCmd(['SET', k, JSON.stringify(value), 'EX', String(ttlSec), 'NX']);
+    if (res === 'OK') {
+      memFallbackSet(k, value, ttlSec);
+      return true;
+    }
+    if (res === null) return false;
+  }
+  if (memFallbackGet(k) !== undefined) return false;
+  memFallbackSet(k, value, ttlSec);
+  return true;
+}
+
+const ipRateWindows = new Map();
+function checkIpRateLimit(req, bucket, maxPerMin = 30) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const ip = String(req.headers['fly-client-ip'] || (xff.length ? xff[xff.length - 1] : '') || req.socket?.remoteAddress || 'unknown').trim();
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const arr = (ipRateWindows.get(key) || []).filter((ts) => now - ts < 60_000);
+  if (arr.length >= maxPerMin) return false;
+  arr.push(now);
+  ipRateWindows.set(key, arr);
+  if (ipRateWindows.size > 2000) {
+    for (const [k, v] of ipRateWindows.entries()) {
+      if (!v.length || now - v[v.length - 1] > 60_000) ipRateWindows.delete(k);
+    }
+  }
+  return true;
 }
 
 async function kvPing() {
@@ -161,6 +359,7 @@ const wsEncodeText = (text) => wsEncodeFrame(0x1, Buffer.from(String(text), 'utf
 
 function wsTryConsumeFrame(buf) {
   if (buf.length < 2) return null;
+  const fin = (buf[0] & 0x80) !== 0;
   const opcode = buf[0] & 0x0f;
   const masked = (buf[1] & 0x80) !== 0;
   let payloadLen = buf[1] & 0x7f;
@@ -186,7 +385,7 @@ function wsTryConsumeFrame(buf) {
   for (let i = 0; i < payloadLen; i++) {
     data[i] = masked ? (buf[offset + i] ^ maskKey[i % 4]) : buf[offset + i];
   }
-  return { opcode, payload: data, consumed: offset + payloadLen };
+  return { fin, opcode, payload: data, consumed: offset + payloadLen };
 }
 
 function safeWrite(sock, frame) {
@@ -196,13 +395,17 @@ function safeWrite(sock, frame) {
   return false;
 }
 
-function broadcastToUser(userId, msgObj, excludeSocket = null) {
+function broadcastToUser(userId, msgObj, excludeSocket = null, targetDeviceId = 'all') {
   const frame = wsEncodeText(JSON.stringify(msgObj));
+  const target = String(targetDeviceId || 'all').toLowerCase();
   let delivered = 0;
   for (const [sock, meta] of clients.entries()) {
-    if (sock !== excludeSocket && meta.userId === userId) {
-      if (safeWrite(sock, frame)) delivered++;
-    }
+    if (sock === excludeSocket || meta.userId !== userId) continue;
+    const matchesTarget =
+      target === 'all' ||
+      meta.deviceId.toLowerCase() === target ||
+      meta.platform.toLowerCase() === target;
+    if (matchesTarget && safeWrite(sock, frame)) delivered++;
   }
   return delivered;
 }
@@ -213,19 +416,20 @@ async function readJsonBody(req) {
   let total = 0;
   for await (const c of req) {
     total += c.length;
-    if (total > 262144) throw new Error('Body too large');
+    if (total > 524288) throw new Error('Body too large');
     chunks.push(c);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   return raw ? JSON.parse(raw) : {};
 }
 
-function sendJson(res, status, obj) {
+function sendJson(req, res, status, obj) {
   res.writeHead(status, {
     'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+    'Access-Control-Allow-Origin': getCorsOrigin(req),
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Arix-Worker-Secret, X-Arix-Device-Token, X-Arix-User-Id',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    Vary: 'Origin'
   });
   res.end(JSON.stringify(obj));
 }
@@ -233,9 +437,10 @@ function sendJson(res, status, obj) {
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+      'Access-Control-Allow-Origin': getCorsOrigin(req),
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Arix-Worker-Secret, X-Arix-Device-Token, X-Arix-User-Id',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      Vary: 'Origin'
     });
     res.end();
     return;
@@ -243,15 +448,16 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url || '/', `http://localhost:${PORT}`);
   if (url.pathname === '/twilio-stream' || url.pathname === '/gemini-live') {
-    return sendJson(res, 426, { ok: false, error: 'WebSocket Upgrade required for realtime media stream.' });
+    return sendJson(req, res, 426, { ok: false, error: 'WebSocket Upgrade required for realtime media stream.' });
   }
 
   if (url.pathname === '/' || url.pathname === '/health') {
     const redisOk = await kvPing();
-    return sendJson(res, 200, {
+    return sendJson(req, res, 200, {
       ok: true,
-      service: 'arix-jarvis-realtime-worker-v44-exoskeleton',
+      service: 'arix-jarvis-realtime-worker-v45-exoskeleton',
       uptimeSec: Math.floor((Date.now() - STARTED_AT) / 1000),
+      maxWsFrameBytes: MAX_WS_FRAME_BYTES,
       connectedSockets: clients.size,
       activeTwilioStreams: twilioStreams.size,
       activeLiveStreams: liveStreams.size,
@@ -264,23 +470,47 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  // V45: Authenticated Internal Mesh & Proactive Push Bridge from Vercel Serverless
+  if (url.pathname === '/mesh-push' && req.method === 'POST') {
+    if (!isAuthorizedWorkerPush(req)) {
+      return sendJson(req, res, 401, { ok: false, error: 'Unauthorized worker push.' });
+    }
+    try {
+      const b = await readJsonBody(req);
+      const userId = String(b.userId || 'owner');
+      const targetDeviceId = String(b.targetDeviceId || 'all');
+      const frameObj = b.type === 'proactive_alert'
+        ? { type: 'proactive_alert', alert: b.alert || b.payload || {} }
+        : { type: b.type || 'mesh_command', command: b.command || b.payload || {} };
+      const pushed = broadcastToUser(userId, frameObj, null, targetDeviceId);
+      return sendJson(req, res, 200, { ok: true, pushedSockets: pushed, targetDeviceId });
+    } catch (e) {
+      return sendJson(req, res, 400, { ok: false, error: e?.message || 'Bad mesh-push payload' });
+    }
+  }
+
   if (url.pathname === '/agora-token' && req.method === 'POST') {
+    if (!isAuthorizedWorkerRequest(req, url)) return sendJson(req, res, 401, { ok: false, error: 'Unauthorized.' });
+    if (!checkIpRateLimit(req, 'agora_token', 25)) return sendJson(req, res, 429, { ok: false, error: 'Rate limit exceeded.' });
     try {
       const b = await readJsonBody(req);
       const ch = String(b.channelName || `arix_live_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
       const uid = Number(b.uid || crypto.randomInt(1000, 99999));
       const token = buildAgoraToken007({ channelName: ch, uid, expireSeconds: 3600 });
-      return sendJson(res, 200, { ok: true, appId: getAgoraAppId(), channelName: ch, uid, token });
+      return sendJson(req, res, 200, { ok: true, appId: getAgoraAppId(), channelName: ch, uid, token });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e?.message || 'Bad request' });
+      return sendJson(req, res, 400, { ok: false, error: e?.message || 'Bad request' });
     }
   }
 
+  // V45: True Chunked Streaming /tts (zero full-buffer latency) + OpenAI fallback
   if (url.pathname === '/tts' && req.method === 'POST') {
+    if (!isAuthorizedWorkerRequest(req, url)) return sendJson(req, res, 401, { ok: false, error: 'Unauthorized.' });
+    if (!checkIpRateLimit(req, 'tts', 30)) return sendJson(req, res, 429, { ok: false, error: 'TTS rate limit exceeded.' });
     try {
       const b = await readJsonBody(req);
       const text = String(b.text || '').trim().slice(0, 1200);
-      if (!text) return sendJson(res, 400, { ok: false, error: 'Missing text' });
+      if (!text) return sendJson(req, res, 400, { ok: false, error: 'Missing text' });
       const format = b.format === 'pcm_24000' ? 'pcm_24000' : 'mp3_44100_128';
       const voiceId = String(b.voiceId || process.env.ELEVENLABS_VOICE_ID || 'nPczCjzI2devNBz1zQrb');
       const prosody = String(b.prosody || 'warm');
@@ -306,32 +536,67 @@ const server = http.createServer(async (req, res) => {
             Accept: format === 'pcm_24000' ? 'application/octet-stream' : 'audio/mpeg'
           },
           body: payload,
-          signal: AbortSignal.timeout(12_000)
+          signal: AbortSignal.timeout(15_000)
         });
         if (upstream.ok || (upstream.status < 500 && upstream.status !== 429)) break;
       }
 
-      if (!upstream || !upstream.ok) {
-        return sendJson(res, 502, { ok: false, error: `Upstream TTS status ${upstream?.status || 500}` });
+      // Secondary fallback: OpenAI TTS-1 if ElevenLabs quota exhausted
+      if ((!upstream || !upstream.ok) && process.env.OPENAI_API_KEY) {
+        upstream = await fetch('https://api.openai.com/v1/audio/speech', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: 'tts-1',
+            voice: 'onyx',
+            input: text,
+            response_format: format === 'pcm_24000' ? 'pcm' : 'mp3'
+          }),
+          signal: AbortSignal.timeout(15_000)
+        });
       }
-      const buf = Buffer.from(await upstream.arrayBuffer());
+
+      if (!upstream || !upstream.ok || !upstream.body) {
+        return sendJson(req, res, 502, { ok: false, fallbackClientTts: true, error: `Upstream TTS status ${upstream?.status || 500}` });
+      }
+
       res.writeHead(200, {
         'Content-Type': format === 'pcm_24000' ? 'audio/pcm;rate=24000;channels=1' : 'audio/mpeg',
-        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Origin': getCorsOrigin(req),
+        'Transfer-Encoding': 'chunked',
         'Cache-Control': 'no-store'
       });
-      res.end(buf);
+
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0 && !res.destroyed) {
+            res.write(Buffer.from(value));
+          }
+        }
+      } finally {
+        if (!res.destroyed) res.end();
+      }
       return;
     } catch (e) {
-      return sendJson(res, 500, { ok: false, error: e?.message || 'TTS error' });
+      if (!res.headersSent) return sendJson(req, res, 500, { ok: false, error: e?.message || 'TTS error' });
+      try { res.end(); } catch {}
+      return;
     }
   }
 
   if (url.pathname === '/agora-agent/start' && req.method === 'POST') {
+    if (!isAuthorizedWorkerRequest(req, url)) return sendJson(req, res, 401, { ok: false, error: 'Unauthorized.' });
+    if (!checkIpRateLimit(req, 'agora_agent_start', 15)) return sendJson(req, res, 429, { ok: false, error: 'Rate limit exceeded.' });
     try {
       const b = await readJsonBody(req);
       const channelName = String(b.channelName || '').trim();
-      if (!channelName) return sendJson(res, 400, { ok: false, error: 'Missing channelName' });
+      if (!channelName) return sendJson(req, res, 400, { ok: false, error: 'Missing channelName' });
       const agentUid = Number(b.agentUid || 999001);
       const agentToken = buildAgoraToken007({ channelName, uid: agentUid, expireSeconds: 3600 });
       const custId = String(process.env.AGORA_CUSTOMER_ID || '').trim();
@@ -355,26 +620,20 @@ const server = http.createServer(async (req, res) => {
                 remote_rtc_uids: ['*'],
                 idle_timeout: 180,
                 enable_string_uid: false,
-                asr: {
-                  language: String(b.language || 'en-US')
-                },
+                asr: { language: String(b.language || 'en-US') },
                 llm: {
                   url: process.env.GROQ_API_KEY
                     ? 'https://api.groq.com/openai/v1/chat/completions'
                     : 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
                   api_key: String(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || '').trim(),
-                  system_messages: [
-                    {
-                      role: 'system',
-                      content: 'You are Arix JARVIS, an ultra-responsive personal AI exoskeleton. Speak naturally, concisely (1-3 sentences), with warm human cadence and zero markdown.'
-                    }
-                  ],
+                  system_messages: [{
+                    role: 'system',
+                    content: 'You are Arix JARVIS, an ultra-responsive personal AI exoskeleton. Speak naturally, concisely (1-3 sentences), with warm human cadence and zero markdown.'
+                  }],
                   greeting_message: String(b.greeting || 'Arix online. How can I help?'),
                   failure_message: 'Hold on, reconnecting my neural link.',
                   max_history: 16,
-                  params: {
-                    model: process.env.GROQ_API_KEY ? 'llama-3.3-70b-versatile' : 'gemini-2.5-flash'
-                  }
+                  params: { model: process.env.GROQ_API_KEY ? 'llama-3.3-70b-versatile' : 'gemini-2.5-flash' }
                 },
                 tts: {
                   vendor: 'elevenlabs',
@@ -393,19 +652,19 @@ const server = http.createServer(async (req, res) => {
             agentId = d.agent_id || agentId;
             mode = 'agora_conversational_ai_managed';
           }
-        } catch {
-          // Graceful fallback to hybrid Agora RTC + ElevenLabs PCM streaming
-        }
+        } catch {}
       }
 
       await kvSetJson(`agora_agent:${channelName}`, { agentId, channelName, mode, startedAt: new Date().toISOString() }, 7200);
-      return sendJson(res, 200, { ok: true, agentId, channelName, mode });
+      return sendJson(req, res, 200, { ok: true, agentId, channelName, mode });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e?.message || 'Agent start failed' });
+      return sendJson(req, res, 400, { ok: false, error: e?.message || 'Agent start failed' });
     }
   }
 
   if (url.pathname === '/agora-agent/stop' && req.method === 'POST') {
+    if (!isAuthorizedWorkerRequest(req, url)) return sendJson(req, res, 401, { ok: false, error: 'Unauthorized.' });
+    if (!checkIpRateLimit(req, 'agora_agent_stop', 15)) return sendJson(req, res, 429, { ok: false, error: 'Rate limit exceeded.' });
     try {
       const b = await readJsonBody(req);
       const channelName = String(b.channelName || '').trim();
@@ -421,13 +680,16 @@ const server = http.createServer(async (req, res) => {
         }).catch(() => {});
       }
       if (channelName) await kvSetJson(`agora_agent:${channelName}`, { stopped: true, stoppedAt: new Date().toISOString() }, 300);
-      return sendJson(res, 200, { ok: true, stopped: true });
+      return sendJson(req, res, 200, { ok: true, stopped: true });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e?.message || 'Agent stop failed' });
+      return sendJson(req, res, 400, { ok: false, error: e?.message || 'Agent stop failed' });
     }
   }
 
   if (url.pathname === '/mesh/dispatch' && req.method === 'POST') {
+    if (!isAuthorizedWorkerPush(req)) {
+      return sendJson(req, res, 401, { ok: false, error: 'Unauthorized mesh dispatch.' });
+    }
     try {
       const b = await readJsonBody(req);
       const userId = String(b.userId || 'owner');
@@ -443,16 +705,15 @@ const server = http.createServer(async (req, res) => {
       const mesh = (await kvGetJson(`mesh:${userId}`, { devices: {}, queue: [] })) || { devices: {}, queue: [] };
       mesh.queue = [...(mesh.queue || []), cmd].slice(-50);
       await kvSetJson(`mesh:${userId}`, mesh, 86400 * 14);
-      const pushed = broadcastToUser(userId, { type: 'mesh_command', command: cmd });
-      return sendJson(res, 200, { ok: true, command: cmd, pushedSockets: pushed });
+      const pushed = broadcastToUser(userId, { type: 'mesh_command', command: cmd }, null, cmd.targetDeviceId);
+      return sendJson(req, res, 200, { ok: true, command: cmd, pushedSockets: pushed });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e?.message || 'Dispatch error' });
+      return sendJson(req, res, 400, { ok: false, error: e?.message || 'Dispatch error' });
     }
   }
 
-  return sendJson(res, 404, { ok: false, error: 'Not found' });
+  return sendJson(req, res, 404, { ok: false, error: 'Not found' });
 });
-
 
 // ── 5b. Twilio Media Streams Real-Time Voice Pipeline (/twilio-stream) ──────
 const twilioStreams = new Map();
@@ -499,7 +760,6 @@ async function streamElevenLabsUlawToTwilio(socket, streamSid, text) {
     });
     if (!resp.ok) return;
     const ulawBuf = Buffer.from(await resp.arrayBuffer());
-    // Send 160-byte (20ms at 8kHz) Twilio media frames
     for (let off = 0; off < ulawBuf.length; off += 160) {
       if (socket.destroyed) break;
       const chunk = ulawBuf.subarray(off, Math.min(off + 160, ulawBuf.length));
@@ -509,7 +769,7 @@ async function streamElevenLabsUlawToTwilio(socket, streamSid, text) {
         media: { payload: chunk.toString('base64') }
       })));
     }
-  } catch { /* ignore */ }
+  } catch {}
 }
 
 async function transcribeTwilioWav(wavBuf) {
@@ -534,11 +794,11 @@ async function transcribeTwilioWav(wavBuf) {
 }
 
 async function generateTwilioReply(session, userText) {
-  const vercelBase = String(process.env.ARIX_VERCEL_URL || 'https://lexis-ai-chatini.vercel.app').replace(/\/+$/, '');
+  const vercelBase = String(process.env.ARIX_VERCEL_URL || VERCEL_BASE_URL).replace(/\/+$/, '');
   try {
     const resp = await fetch(`${vercelBase}/api/pstn-call`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Arix-Worker-Secret': getWorkerBridgeSecret() },
       body: JSON.stringify({
         action: 'turn',
         callId: session.callId,
@@ -553,7 +813,7 @@ async function generateTwilioReply(session, userText) {
       const d = await resp.json();
       if (d.spokenText) return String(d.spokenText);
     }
-  } catch { /* fallback */ }
+  } catch {}
   return 'Understood. Could you please confirm that detail?';
 }
 
@@ -572,8 +832,16 @@ function attachTwilioMediaStream(socket) {
   };
   twilioStreams.set(socket, session);
 
-  socket.on('data', async (chunk) => {
+  session.msgQueue = Promise.resolve();
+  socket.on('data', (chunk) => {
     session.rxBuf = Buffer.concat([session.rxBuf, chunk]);
+    if (session.rxBuf.length > MAX_RX_BUFFER_BYTES) {
+      twilioStreams.delete(socket);
+      socket.destroy();
+      return;
+    }
+    const frames = [];
+    if (!session.fragChunks) { session.fragChunks = []; session.fragOpcode = 0; session.fragBytes = 0; }
     while (session.rxBuf.length >= 2) {
       const parsed = wsTryConsumeFrame(session.rxBuf);
       if (!parsed) break;
@@ -581,10 +849,33 @@ function attachTwilioMediaStream(socket) {
       session.rxBuf = session.rxBuf.subarray(parsed.consumed);
       if (parsed.opcode === 0x8) { twilioStreams.delete(socket); socket.end(); return; }
       if (parsed.opcode === 0x9) { safeWrite(socket, wsEncodeFrame(0xA, parsed.payload)); continue; }
-      if (parsed.opcode !== 0x1) continue;
-
+      if (parsed.opcode === 0xA) continue;
+      let fullPayload = null;
+      let effectiveOpcode = parsed.opcode;
+      if (parsed.opcode === 0x0) {
+        if (!session.fragOpcode) continue;
+        session.fragBytes += parsed.payload.length;
+        if (session.fragBytes > MAX_WS_FRAME_BYTES) { twilioStreams.delete(socket); socket.destroy(); return; }
+        session.fragChunks.push(parsed.payload);
+        if (parsed.fin) {
+          fullPayload = Buffer.concat(session.fragChunks);
+          effectiveOpcode = session.fragOpcode;
+          session.fragChunks = []; session.fragOpcode = 0; session.fragBytes = 0;
+        }
+      } else if (!parsed.fin) {
+        session.fragOpcode = parsed.opcode;
+        session.fragChunks = [parsed.payload];
+        session.fragBytes = parsed.payload.length;
+      } else {
+        fullPayload = parsed.payload;
+      }
+      if (!fullPayload || effectiveOpcode !== 0x1) continue;
+      frames.push(fullPayload.toString('utf8'));
+    }
+    for (const frameText of frames) {
+      session.msgQueue = session.msgQueue.then(async () => {
       try {
-        const ev = JSON.parse(parsed.payload.toString('utf8'));
+        const ev = JSON.parse(frameText);
         if (ev.event === 'start' && ev.start) {
           session.streamSid = String(ev.start.streamSid || '');
           const cp = ev.start.customParameters || {};
@@ -607,17 +898,16 @@ function attachTwilioMediaStream(socket) {
           const rms = Math.sqrt(sumSq / Math.max(1, ulaw.length));
           if (rms > 650) {
             if (session.speaking && session.streamSid) {
-              // Instant <80ms caller barge-in: clear Twilio outbound audio queue
               session.speaking = false;
               safeWrite(socket, wsEncodeText(JSON.stringify({ event: 'clear', streamSid: session.streamSid })));
             }
             session.inSpeech = true;
             session.silentFrames = 0;
-            session.pcmChunks.push(pcm);
+            if (session.pcmChunks.length < 300) session.pcmChunks.push(pcm);
           } else if (session.inSpeech) {
-            session.pcmChunks.push(pcm);
+            if (session.pcmChunks.length < 300) session.pcmChunks.push(pcm);
             session.silentFrames++;
-            if (session.silentFrames >= 24) { // ~480ms silence -> end of caller turn
+            if (session.silentFrames >= 24) {
               session.inSpeech = false;
               session.silentFrames = 0;
               const wav = buildWavFromPcm16(session.pcmChunks, 8000);
@@ -635,7 +925,8 @@ function attachTwilioMediaStream(socket) {
           twilioStreams.delete(socket);
           socket.end();
         }
-      } catch { /* ignore malformed Twilio event */ }
+      } catch {}
+      });
     }
   });
 
@@ -643,18 +934,125 @@ function attachTwilioMediaStream(socket) {
   socket.on('error', () => twilioStreams.delete(socket));
 }
 
-// ── 5b. Native Multimodal Live Speech-to-Speech + Live Video Proxy (/gemini-live) ──
+// ── 5c. V45 Native Multimodal Live Speech-to-Speech + Vision + Tools Proxy (/gemini-live) ──
 const liveStreams = new Set();
 const activeUsers = new Set(['owner']);
+function trackActiveUser(uid) {
+  const u = String(uid || '').trim();
+  if (!u) return;
+  if (activeUsers.has(u)) activeUsers.delete(u);
+  activeUsers.add(u);
+  while (activeUsers.size > 200) {
+    const oldest = activeUsers.values().next().value;
+    activeUsers.delete(oldest);
+  }
+}
 const VERCEL_BASE_URL = String(process.env.ARIX_VERCEL_BASE_URL || 'https://lexis-ai-chatini.vercel.app').replace(/\/+$/, '');
 const DEFAULT_TZ = String(process.env.ARIX_TIMEZONE || 'Asia/Kolkata');
 
-function attachGeminiLiveBridge(socket, url) {
-  const userId = url.searchParams.get('userId') || 'owner';
-  activeUsers.add(userId);
+const GEMINI_LIVE_FUNCTION_DECLARATIONS = [
+  {
+    name: 'search_memory',
+    description: 'Search user personal memory, commitments, people, and visual snapshots.',
+    parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } }, required: ['query'] }
+  },
+  {
+    name: 'check_calendar',
+    description: 'Fetch upcoming events from the user connected Google Calendar.',
+    parameters: { type: 'OBJECT', properties: { hoursAhead: { type: 'NUMBER' } } }
+  },
+  {
+    name: 'search_gmail',
+    description: 'Search recent emails in the user connected Gmail.',
+    parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } } }
+  },
+  {
+    name: 'get_weather',
+    description: 'Get live weather for any city.',
+    parameters: { type: 'OBJECT', properties: { city: { type: 'STRING' } }, required: ['city'] }
+  },
+  {
+    name: 'send_to_desktop',
+    description: 'Run a command on the user connected laptop/desktop (open_url, get_active_window, get_clipboard, system_stats).',
+    parameters: {
+      type: 'OBJECT',
+      properties: { commandType: { type: 'STRING' }, payloadJson: { type: 'STRING' } },
+      required: ['commandType']
+    }
+  },
+  {
+    name: 'run_phone_action',
+    description: 'Execute a native Android phone action on the user device (set_alarm, set_timer, set_volume, set_dnd, flashlight, open_app, whatsapp_send, call_sim).',
+    parameters: {
+      type: 'OBJECT',
+      properties: { action: { type: 'STRING' }, paramsJson: { type: 'STRING' } },
+      required: ['action']
+    }
+  },
+  {
+    name: 'run_gui_goal',
+    description: 'Operate an Android app visually step-by-step to complete a goal on screen.',
+    parameters: {
+      type: 'OBJECT',
+      properties: { goal: { type: 'STRING' } },
+      required: ['goal']
+    }
+  }
+];
+
+async function executeCloudLiveTool(userId, call) {
+  const name = String(call?.name || '');
+  const args = call?.args || {};
+  const headers = { 'Content-Type': 'application/json', 'X-Arix-Worker-Secret': getWorkerBridgeSecret() };
+  const mcpCall = async (toolName, toolArgs) => {
+    const resp = await fetch(`${VERCEL_BASE_URL}/api/mcp`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: call.id || 'live', method: 'tools/call', params: { name: toolName, arguments: { userId, ...toolArgs } } }),
+      signal: AbortSignal.timeout(9000)
+    });
+    const d = resp.ok ? await resp.json() : { error: `HTTP ${resp.status}` };
+    return d?.result?.structuredContent || d?.result?.content?.[0]?.text || d;
+  };
+
+  try {
+    if (name === 'search_memory') return await mcpCall('memory_search', { query: args.query || '' });
+    if (name === 'check_calendar') return await mcpCall('google_calendar_upcoming', { hoursAhead: Number(args.hoursAhead || 48) });
+    if (name === 'search_gmail') return await mcpCall('google_gmail_search', { query: args.query || 'newer_than:7d', maxResults: 6 });
+    if (name === 'get_weather') return await mcpCall('weather_and_local', { city: args.city || 'Patan, Gujarat' });
+    if (name === 'send_to_desktop') {
+      let parsed = {};
+      try { parsed = args.payloadJson ? JSON.parse(args.payloadJson) : {}; } catch {}
+      return await mcpCall('desktop_mesh_action', { commandType: args.commandType || 'get_active_window', payload: parsed });
+    }
+  } catch (e) {
+    return { error: e?.message || 'Tool execution failed' };
+  }
+  return { error: `Unhandled cloud tool ${name}` };
+}
+
+async function buildCompactRedisMemoryText(userId) {
+  try {
+    const brain = await kvGetJson(`mem:${userId}`, null);
+    if (!brain) return '';
+    const parts = [];
+    const entities = Object.values(brain.graph?.entities || {}).slice(0, 10).map((e) => `${e.name} (${e.type})`);
+    if (entities.length) parts.push(`Known people/projects/commitments: ${entities.join(', ')}`);
+    const recent = (brain.episodic || []).slice(-4).map((e) => `${e.title || e.content?.slice(0, 70)}`);
+    if (recent.length) parts.push(`Recent memories: ${recent.join(' | ')}`);
+    return parts.join('\n');
+  } catch {
+    return '';
+  }
+}
+
+async function attachGeminiLiveBridge(socket, url, verifiedUserId = null) {
+  const userId = verifiedUserId || 'owner';
+  const ownerName = url.searchParams.get('ownerName') || 'Sir';
+  trackActiveUser(userId);
   liveStreams.add(socket);
 
-  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY_1 || '').trim();
   const model = String(
     url.searchParams.get('model') ||
     process.env.GEMINI_LIVE_MODEL ||
@@ -663,6 +1061,66 @@ function attachGeminiLiveBridge(socket, url) {
   const apiVersion = String(process.env.GEMINI_LIVE_API_VERSION || 'v1beta');
   let upstream = null;
   let rxBuf = Buffer.alloc(0);
+  const pendingClientFrames = [];
+  let closed = false;
+  let setupDone = false;
+
+  socket.on('data', (chunk) => {
+    rxBuf = Buffer.concat([rxBuf, chunk]);
+    if (rxBuf.length > MAX_RX_BUFFER_BYTES) {
+      liveStreams.delete(socket);
+      try { upstream?.close(); } catch {}
+      socket.destroy();
+      return;
+    }
+    let glFragChunks = socket._glFragChunks || [];
+    let glFragOpcode = socket._glFragOpcode || 0;
+    let glFragBytes = socket._glFragBytes || 0;
+    while (rxBuf.length >= 2) {
+      const parsed = wsTryConsumeFrame(rxBuf);
+      if (!parsed) break;
+      if (parsed.error) { liveStreams.delete(socket); try { upstream?.close(); } catch {} socket.destroy(); return; }
+      rxBuf = rxBuf.subarray(parsed.consumed);
+      if (parsed.opcode === 0x8) { liveStreams.delete(socket); try { upstream?.close(); } catch {} socket.end(); return; }
+      if (parsed.opcode === 0x9) { safeWrite(socket, wsEncodeFrame(0xA, parsed.payload)); continue; }
+      if (parsed.opcode === 0xA) continue;
+      let fullPayload = null;
+      let effectiveOpcode = parsed.opcode;
+      if (parsed.opcode === 0x0) {
+        if (!glFragOpcode) continue;
+        glFragBytes += parsed.payload.length;
+        if (glFragBytes > MAX_WS_FRAME_BYTES) { liveStreams.delete(socket); try { upstream?.close(); } catch {} socket.destroy(); return; }
+        glFragChunks.push(parsed.payload);
+        if (parsed.fin) {
+          fullPayload = Buffer.concat(glFragChunks);
+          effectiveOpcode = glFragOpcode;
+          glFragChunks = []; glFragOpcode = 0; glFragBytes = 0;
+        }
+      } else if (!parsed.fin) {
+        glFragOpcode = parsed.opcode;
+        glFragChunks = [parsed.payload];
+        glFragBytes = parsed.payload.length;
+      } else {
+        fullPayload = parsed.payload;
+      }
+      if (!fullPayload || (effectiveOpcode !== 0x1 && effectiveOpcode !== 0x2)) continue;
+      const outPayload = effectiveOpcode === 0x2 ? fullPayload : fullPayload.toString('utf8');
+      if (setupDone && upstream && upstream.readyState === 1) {
+        try { upstream.send(outPayload); } catch {}
+      } else if (pendingClientFrames.length < 64) {
+        pendingClientFrames.push(outPayload);
+      }
+    }
+    socket._glFragChunks = glFragChunks;
+    socket._glFragOpcode = glFragOpcode;
+    socket._glFragBytes = glFragBytes;
+  });
+  socket.on('close', () => { closed = true; liveStreams.delete(socket); try { upstream?.close(); } catch {} });
+  socket.on('error', () => { closed = true; liveStreams.delete(socket); try { upstream?.close(); } catch {} });
+
+  const memSnapshot = await buildCompactRedisMemoryText(userId);
+  if (closed) return;
+  const localNowStr = new Date().toLocaleString('en-IN', { timeZone: DEFAULT_TZ, hour12: true });
 
   if (geminiKey && typeof globalThis.WebSocket === 'function') {
     const upstreamUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(geminiKey)}`;
@@ -677,34 +1135,70 @@ function attachGeminiLiveBridge(socket, url) {
               responseModalities: ['AUDIO'],
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } } }
             },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            tools: [
+              { googleSearch: {} },
+              { functionDeclarations: GEMINI_LIVE_FUNCTION_DECLARATIONS }
+            ],
             systemInstruction: {
-              parts: [{ text: 'You are Arix JARVIS, a real-time voice and vision cognitive exoskeleton. Respond with <300ms natural brevity, real vocal warmth, and zero markdown.' }]
+              parts: [{
+                text: [
+                  `You are Arix Klyq, ${ownerName}'s real-time voice and vision personal AI assistant.`,
+                  `Current local time (${DEFAULT_TZ}): ${localNowStr}.`,
+                  'Respond concisely (1-2 natural spoken sentences), warmly, with zero markdown. Use your tools whenever asked about calendar, Gmail, memory, weather, laptop, or phone controls.',
+                  memSnapshot ? `User Memory Context:\n${memSnapshot}` : ''
+                ].filter(Boolean).join('\n')
+              }]
             }
           }
         }));
-        // Wait for Gemini's setupComplete message before emitting live_ready to the client
       });
-      let setupDone = false;
       upstream.addEventListener('message', async (ev) => {
         try {
           let textPayload = '';
-          if (typeof ev.data === 'string') {
-            textPayload = ev.data;
-          } else if (Buffer.isBuffer(ev.data)) {
-            textPayload = ev.data.toString('utf8');
-          } else if (ev.data instanceof ArrayBuffer) {
-            textPayload = Buffer.from(ev.data).toString('utf8');
-          } else if (ArrayBuffer.isView(ev.data)) {
-            textPayload = Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength).toString('utf8');
-          } else if (ev.data && typeof ev.data.arrayBuffer === 'function') {
-            const ab = await ev.data.arrayBuffer();
-            textPayload = Buffer.from(ab).toString('utf8');
-          }
+          if (typeof ev.data === 'string') textPayload = ev.data;
+          else if (Buffer.isBuffer(ev.data)) textPayload = ev.data.toString('utf8');
+          else if (ev.data instanceof ArrayBuffer) textPayload = Buffer.from(ev.data).toString('utf8');
+          else if (ArrayBuffer.isView(ev.data)) textPayload = Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength).toString('utf8');
+          else if (ev.data && typeof ev.data.arrayBuffer === 'function') textPayload = Buffer.from(await ev.data.arrayBuffer()).toString('utf8');
           if (!textPayload) return;
+
           if (!setupDone && textPayload.includes('setupComplete')) {
             setupDone = true;
             safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'live_ready', mode: 'gemini_multimodal_live', model, apiVersion })));
+            while (pendingClientFrames.length && upstream && upstream.readyState === 1) {
+              try { upstream.send(pendingClientFrames.shift()); } catch { break; }
+            }
           }
+
+          // Intercept toolCall frames: execute cloud tools server-side; forward phone-local tools to APK!
+          if (textPayload.includes('"toolCall"')) {
+            try {
+              const parsed = JSON.parse(textPayload);
+              const calls = parsed?.toolCall?.functionCalls;
+              if (Array.isArray(calls) && calls.length) {
+                const cloudCalls = calls.filter((c) => c.name !== 'run_phone_action' && c.name !== 'run_gui_goal');
+                const deviceCalls = calls.filter((c) => c.name === 'run_phone_action' || c.name === 'run_gui_goal');
+
+                if (cloudCalls.length) {
+                  const responses = await Promise.all(cloudCalls.map(async (c) => ({
+                    id: c.id,
+                    name: c.name,
+                    response: { result: await executeCloudLiveTool(userId, c) }
+                  })));
+                  if (upstream && upstream.readyState === 1) {
+                    upstream.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+                  }
+                }
+                if (deviceCalls.length) {
+                  safeWrite(socket, wsEncodeText(JSON.stringify({ toolCall: { functionCalls: deviceCalls } })));
+                }
+                return;
+              }
+            } catch {}
+          }
+
           safeWrite(socket, wsEncodeText(textPayload));
         } catch {}
       });
@@ -721,28 +1215,55 @@ function attachGeminiLiveBridge(socket, url) {
     safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'live_fallback', reason: 'Configure GEMINI_API_KEY on Fly.io for native Multimodal Live S2S.' })));
   }
 
-  socket.on('data', (chunk) => {
-    rxBuf = Buffer.concat([rxBuf, chunk]);
-    while (rxBuf.length >= 2) {
-      const parsed = wsTryConsumeFrame(rxBuf);
-      if (!parsed) break;
-      if (parsed.error) { liveStreams.delete(socket); socket.destroy(); return; }
-      rxBuf = rxBuf.subarray(parsed.consumed);
-      if (parsed.opcode === 0x8) { liveStreams.delete(socket); try { upstream?.close(); } catch {} socket.end(); return; }
-      if (parsed.opcode === 0x9) { safeWrite(socket, wsEncodeFrame(0xA, parsed.payload)); continue; }
-      if ((parsed.opcode === 0x1 || parsed.opcode === 0x2) && upstream && upstream.readyState === 1) {
-        try { upstream.send(parsed.payload.toString('utf8')); } catch {}
-      }
-    }
-  });
-  socket.on('close', () => { liveStreams.delete(socket); try { upstream?.close(); } catch {} });
-  socket.on('error', () => { liveStreams.delete(socket); try { upstream?.close(); } catch {} });
 }
 
 // ── 6. Persistent RFC 6455 WebSocket Mesh Hub + Twilio Media Streams + Gemini Live ──
 server.on('upgrade', (req, socket) => {
   const key = req.headers['sec-websocket-key'];
   if (!key) { socket.destroy(); return; }
+  const url = new URL(req.url || '/', `http://localhost:${PORT}`);
+  const reqOrigin = String(req.headers.origin || '').trim();
+  if (reqOrigin && getCorsOrigin(req) !== reqOrigin) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  // Authenticate every WebSocket upgrade path (fail closed)
+  if (url.pathname === '/twilio-stream') {
+    if (!isAuthorizedTwilioStreamRequest(req, url)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    socket.setNoDelay(true);
+    attachTwilioMediaStream(socket);
+    return;
+  }
+
+  const auth = authenticateWorkerRequest(req, url);
+  if (!auth.authorized) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  const requestedUserId = String(url.searchParams.get('userId') || '').trim();
+  if (auth.via === 'token') {
+    if (!auth.userId || (requestedUserId && requestedUserId !== auth.userId)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+  }
+  const resolvedUserId = auth.via === 'token' ? auth.userId : (requestedUserId || 'owner');
+
   const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
 
   socket.write(
@@ -752,82 +1273,145 @@ server.on('upgrade', (req, socket) => {
     `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
   );
   socket.setNoDelay(true);
-
-  const url = new URL(req.url || '/', `http://localhost:${PORT}`);
-  if (url.pathname === '/twilio-stream') {
-    attachTwilioMediaStream(socket);
-    return;
-  }
   if (url.pathname === '/gemini-live') {
-    attachGeminiLiveBridge(socket, url);
+    attachGeminiLiveBridge(socket, url, resolvedUserId).catch(() => {});
     return;
   }
 
-  const userId = url.searchParams.get('userId') || 'owner';
-  activeUsers.add(userId);
-  const deviceId = url.searchParams.get('deviceId') || `dev_${crypto.randomBytes(3).toString('hex')}`;
+  const userId = resolvedUserId;
+  trackActiveUser(userId);
+  const deviceId = (auth.via === 'token' && auth.deviceId) ? auth.deviceId : (url.searchParams.get('deviceId') || `dev_${crypto.randomBytes(3).toString('hex')}`);
   const platform = url.searchParams.get('platform') || 'unknown';
-  const meta = { userId, deviceId, platform, lastPong: Date.now(), rxBuf: Buffer.alloc(0) };
+  const meta = { userId, deviceId, platform, lastPong: Date.now(), rxBuf: Buffer.alloc(0), fragChunks: [], fragOpcode: 0, msgQueue: Promise.resolve() };
   clients.set(socket, meta);
 
-  safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'welcome', userId, deviceId, ts: Date.now() })));
+  safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'welcome', userId, deviceId, platform, ts: Date.now() })));
 
-  socket.on('data', async (chunk) => {
+  socket.on('data', (chunk) => {
     meta.rxBuf = Buffer.concat([meta.rxBuf, chunk]);
-    if (meta.rxBuf.length > MAX_WS_FRAME_BYTES * 2) {
+    if (meta.rxBuf.length > MAX_RX_BUFFER_BYTES) {
       clients.delete(socket);
       socket.destroy();
       return;
     }
+    const completeTextPayloads = [];
     while (meta.rxBuf.length >= 2) {
       const parsed = wsTryConsumeFrame(meta.rxBuf);
       if (!parsed) break;
       if (parsed.error) { clients.delete(socket); socket.destroy(); return; }
       meta.rxBuf = meta.rxBuf.subarray(parsed.consumed);
 
-      if (parsed.opcode === 0x8) { // Close
+      if (parsed.opcode === 0x8) {
         safeWrite(socket, wsEncodeFrame(0x8, Buffer.alloc(0)));
         clients.delete(socket);
         socket.end();
         return;
       }
-      if (parsed.opcode === 0x9) { // Ping -> Pong
+      if (parsed.opcode === 0x9) {
         meta.lastPong = Date.now();
         safeWrite(socket, wsEncodeFrame(0xA, parsed.payload));
         continue;
       }
-      if (parsed.opcode === 0xA) { // Pong
+      if (parsed.opcode === 0xA) {
         meta.lastPong = Date.now();
         continue;
       }
-      if (parsed.opcode !== 0x1) continue;
-
+      let fullPayload = null;
+      let effectiveOpcode = parsed.opcode;
+      if (parsed.opcode === 0x0) {
+        if (!meta.fragOpcode) continue;
+        meta.fragBytes = (meta.fragBytes || 0) + parsed.payload.length;
+        if (meta.fragBytes > MAX_WS_FRAME_BYTES) { clients.delete(socket); socket.destroy(); return; }
+        meta.fragChunks.push(parsed.payload);
+        if (parsed.fin) {
+          fullPayload = Buffer.concat(meta.fragChunks);
+          effectiveOpcode = meta.fragOpcode;
+          meta.fragChunks = [];
+          meta.fragOpcode = 0;
+          meta.fragBytes = 0;
+        }
+      } else if (!parsed.fin) {
+        meta.fragOpcode = parsed.opcode;
+        meta.fragChunks = [parsed.payload];
+        meta.fragBytes = parsed.payload.length;
+      } else {
+        fullPayload = parsed.payload;
+      }
+      if (!fullPayload || effectiveOpcode !== 0x1) continue;
       meta.lastPong = Date.now();
+      completeTextPayloads.push(fullPayload.toString('utf8'));
+    }
+
+    for (const rawText of completeTextPayloads) {
+      meta.msgQueue = meta.msgQueue.then(async () => {
       try {
-        const msg = JSON.parse(parsed.payload.toString('utf8'));
+        const msg = JSON.parse(rawText);
         if (msg.type === 'ping') {
           safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'pong', ts: Date.now() })));
         } else if (msg.type === 'mesh_dispatch') {
+          const reqCmdType = String(msg.commandType || 'open_url').toLowerCase();
+          if (new Set(['shell', 'type_text', 'hotkey', 'write_file']).has(reqCmdType)) {
+            safeWrite(socket, wsEncodeText(JSON.stringify({
+              type: 'mesh_error',
+              error: `Tier 2 desktop command (${reqCmdType}) requires confirmed /api/jarvis-mesh dispatch.`
+            })));
+            return;
+          }
           const mesh = (await kvGetJson(`mesh:${userId}`, { devices: {}, queue: [] })) || { devices: {}, queue: [] };
           const cmd = {
             id: `cmd_${crypto.randomBytes(5).toString('hex')}`,
             fromDeviceId: deviceId,
             targetDeviceId: String(msg.targetDeviceId || 'all'),
-            commandType: String(msg.commandType || 'open_url'),
+            commandType: reqCmdType,
             payload: msg.payload || {},
             acked: false,
             createdAt: new Date().toISOString()
           };
           mesh.queue = [...(mesh.queue || []), cmd].slice(-50);
           await kvSetJson(`mesh:${userId}`, mesh, 86400 * 14);
-          broadcastToUser(userId, { type: 'mesh_command', command: cmd }, socket);
+          broadcastToUser(userId, { type: 'mesh_command', command: cmd }, socket, cmd.targetDeviceId);
           safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'dispatch_ack', id: cmd.id })));
-        } else if (msg.type === 'mesh_ack' && msg.commandId) {
-          broadcastToUser(userId, { type: 'mesh_command_result', commandId: msg.commandId, result: msg.result || {} }, socket);
+        } else if ((msg.type === 'mesh_ack' || msg.type === 'mesh_command_result') && msg.commandId) {
+          const cmdId = String(msg.commandId);
+          const resultObj = msg.result || {};
+          try {
+            const mesh = (await kvGetJson(`mesh:${userId}`, { devices: {}, queue: [] })) || { devices: {}, queue: [] };
+            let ackedItem = null;
+            mesh.queue = (mesh.queue || []).map((item) => {
+              if (item.id === cmdId) {
+                ackedItem = { ...item, acked: true, ackedBy: deviceId, ackedAt: new Date().toISOString(), result: resultObj };
+                return ackedItem;
+              }
+              return item;
+            });
+            await kvSetJson(`mesh:${userId}`, mesh, 86400 * 14);
+            const wfId = ackedItem?.payload?.workflowId || resultObj?.workflowId;
+            if (wfId) {
+              const wf = await kvGetJson(`wf:${wfId}`, null);
+              if (wf && wf.userId && wf.userId === userId && Array.isArray(wf.steps)) {
+                let targetIdx = wf.steps.findIndex((s) => resultObj?.stepId && s.id === resultObj.stepId);
+                if (targetIdx < 0) targetIdx = wf.steps.findIndex((s) => s.status === 'AWAITING_DEVICE');
+                if (targetIdx < 0) targetIdx = wf.steps.findIndex((s) => s.status === 'PENDING');
+                if (targetIdx >= 0) {
+                  wf.steps[targetIdx] = {
+                    ...wf.steps[targetIdx],
+                    status: resultObj?.ok === false ? 'FAILED' : 'COMPLETED',
+                    output: resultObj,
+                    completedAt: new Date().toISOString()
+                  };
+                }
+                const allDone = wf.steps.every((s) => s.status === 'COMPLETED');
+                if (resultObj?.ok === false) wf.status = 'FAILED';
+                else if (allDone) wf.status = 'COMPLETED';
+                wf.updatedAt = new Date().toISOString();
+                await kvSetJson(`wf:${wfId}`, wf, 86400 * 7);
+              }
+            }
+          } catch {}
+          broadcastToUser(userId, { type: 'mesh_command_result', commandId: cmdId, fromDeviceId: deviceId, result: resultObj }, socket, 'all');
         }
-      } catch {
-        // Ignore malformed JSON frames cleanly
-      }
+      } catch {}
+      });
     }
   });
 
@@ -835,7 +1419,7 @@ server.on('upgrade', (req, socket) => {
   socket.on('error', () => clients.delete(socket));
 });
 
-// ── 7. Heartbeat Keepalive + 24/7 Proactive Watcher ──────────────────────────
+// ── 7. Heartbeat Keepalive + V45 60s Proactive Watcher (Reminders + Morning Brief) ──
 const hbTimer = setInterval(() => {
   const now = Date.now();
   const pingFrame = wsEncodeFrame(0x9, Buffer.from('hb'));
@@ -863,18 +1447,77 @@ function getLocalTimeParts(date = new Date(), tz = DEFAULT_TZ) {
   }
 }
 
-let lastMorningDay = '';
 const proactiveTimer = setInterval(async () => {
   const now = new Date();
+  const nowMs = now.getTime();
+  // Merge in-memory active users with persisted Redis active users so restarts never drop scheduled reminders
+  try {
+    const persistedUsers = await kvGetJson('active_users_index', []);
+    if (Array.isArray(persistedUsers)) {
+      for (const u of persistedUsers) if (u) trackActiveUser(String(u));
+    }
+    const merged = Array.from(activeUsers).slice(-200);
+    if (merged.length) await kvSetJson('active_users_index', merged, 86400 * 30);
+  } catch {}
+  const users = Array.from(activeUsers);
+
+  // 1. Check due Redis reminders every 60s for every active user
+  for (const userId of users) {
+    try {
+      const reminders = await kvGetJson(`reminders:${userId}`, null);
+      if (Array.isArray(reminders) && reminders.length) {
+        let changed = false;
+        for (const r of reminders) {
+          if (!r.fired && Number(r.dueMs || 0) <= nowMs) {
+            r.fired = true;
+            changed = true;
+            broadcastToUser(userId, {
+              type: 'proactive_alert',
+              alert: {
+                kind: 'reminder',
+                id: r.id,
+                title: r.title,
+                spokenCue: `Reminder: ${r.title}.${r.note ? ' ' + r.note : ''}`
+              }
+            });
+          }
+        }
+        if (changed) await kvSetJson(`reminders:${userId}`, reminders, 86400 * 30);
+      }
+      // Also trigger due scheduled durable workflows (`scheduleAt <= now`)
+      const wfIds = await kvGetJson(`wf_idx:${userId}`, []);
+      if (Array.isArray(wfIds) && wfIds.length) {
+        for (const wfId of wfIds.slice(-15)) {
+          const wf = await kvGetJson(`wf:${wfId}`, null);
+          if (wf && wf.status === 'PENDING' && wf.scheduleAt) {
+            const dueMs = Date.parse(wf.scheduleAt);
+            if (Number.isFinite(dueMs) && dueMs <= nowMs) {
+              const leased = await kvSetIfNotExists(`wf_lease:${wf.id}`, { leasedAt: nowMs, userId }, 180);
+              if (leased) {
+                await fetch(`${VERCEL_BASE_URL}/api/jarvis-brain`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'X-Arix-Worker-Secret': getWorkerBridgeSecret() },
+                  body: JSON.stringify({ action: 'workflow_resume', userId, workflowId: wf.id }),
+                  signal: AbortSignal.timeout(15_000)
+                }).catch(() => {});
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 2. 02:00 AM Local Sleep Consolidation + Morning Brief (Redis-persisted per-user daily lease)
   const { dayKey, hour } = getLocalTimeParts(now, DEFAULT_TZ);
-  if (hour === 2 && lastMorningDay !== dayKey) {
-    lastMorningDay = dayKey;
-    const users = Array.from(activeUsers);
+  if (hour === 2) {
     for (const userId of users) {
       try {
+        const claimed = await kvSetIfNotExists(`morning_brief_day:${userId}:${dayKey}`, { dayKey, ts: nowMs }, 86400 * 2);
+        if (!claimed) continue;
         const resp = await fetch(`${VERCEL_BASE_URL}/api/jarvis-memory?action=sleep_consolidation&userId=${encodeURIComponent(userId)}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Arix-Worker-Secret': getWorkerBridgeSecret() },
           body: JSON.stringify({ action: 'sleep_consolidation', userId }),
           signal: AbortSignal.timeout(15_000)
         });
@@ -882,12 +1525,13 @@ const proactiveTimer = setInterval(async () => {
         const brief = data?.morningBrief || {
           date: dayKey,
           timezone: DEFAULT_TZ,
+          headline: 'Overnight memory consolidation completed.',
           summary: 'Overnight memory consolidation completed.',
           generatedAt: now.toISOString()
         };
         await kvSetJson(`morning_brief:${userId}`, brief, 86400 * 3);
         broadcastToUser(userId, { type: 'morning_brief_ready', userId, brief });
-      } catch { /* retry next cycle cleanly */ }
+      } catch {}
     }
   }
 }, PROACTIVE_TICK_MS);
@@ -899,6 +1543,14 @@ function shutdown() {
     try { safeWrite(sock, wsEncodeFrame(0x8, Buffer.alloc(0))); sock.end(); } catch {}
   }
   clients.clear();
+  for (const sock of twilioStreams.keys()) {
+    try { safeWrite(sock, wsEncodeFrame(0x8, Buffer.alloc(0))); sock.end(); } catch {}
+  }
+  twilioStreams.clear();
+  for (const sock of liveStreams.values()) {
+    try { safeWrite(sock, wsEncodeFrame(0x8, Buffer.alloc(0))); sock.end(); } catch {}
+  }
+  liveStreams.clear();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2500).unref();
 }
@@ -906,5 +1558,5 @@ process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[Arix JARVIS V41 Realtime Worker] Listening on 0.0.0.0:${PORT} (WS Mesh + Agora + ElevenLabs Edge + 24/7 Proactive)`);
+  console.log(`[Arix JARVIS V45 Realtime Worker] Listening on 0.0.0.0:${PORT} (1MB WS + Gemini Live Tools + Chunked TTS + /mesh-push + 60s Proactive)`);
 });

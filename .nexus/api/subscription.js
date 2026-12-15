@@ -38,12 +38,48 @@ async function redisCommand(commandArray) {
     return data.result;
 }
 
+function isPrivateIp(ip) {
+    const s = String(ip || '').trim().toLowerCase().replace(/^::ffff:/, '');
+    if (!s) return true;
+    if (s === '::1' || s === '::' || s === '0.0.0.0') return true;
+    if (s.startsWith('127.') || s.startsWith('10.') || s.startsWith('192.168.') || s.startsWith('169.254.')) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(s)) return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(s)) return true;
+    if (s.startsWith('fc') || s.startsWith('fd') || s.startsWith('fe8') || s.startsWith('fe9') || s.startsWith('fea') || s.startsWith('feb')) return true;
+    return false;
+}
+
+function pickRightmostIp(raw) {
+    const parts = String(raw || '').split(',').map(s => s.trim()).filter(s => s && s.length <= 64);
+    if (!parts.length) return '';
+    for (let i = parts.length - 1; i >= 0; i--) {
+        if (!isPrivateIp(parts[i])) return parts[i];
+    }
+    return parts[parts.length - 1];
+}
+
 function getTrustedIp(req) {
-    const raw = req.headers.get('x-real-ip')
-        || req.headers.get('x-vercel-forwarded-for')
-        || req.headers.get('x-forwarded-for')
-        || 'unknown_ip';
-    return String(raw).split(',')[0].trim().slice(0, 64) || 'unknown_ip';
+    const vxff = req.headers.get('x-vercel-forwarded-for');
+    if (vxff) {
+        const picked = pickRightmostIp(vxff);
+        if (picked) return picked;
+    }
+    const cfIp = req.headers.get('cf-connecting-ip');
+    if (cfIp) {
+        const clean = String(cfIp).split(',')[0].trim().slice(0, 64);
+        if (clean) return clean;
+    }
+    const realIp = req.headers.get('x-real-ip');
+    if (realIp) {
+        const clean = String(realIp).split(',')[0].trim().slice(0, 64);
+        if (clean) return clean;
+    }
+    const xff = req.headers.get('x-forwarded-for');
+    if (xff) {
+        const picked = pickRightmostIp(xff);
+        if (picked) return picked;
+    }
+    return 'unknown_ip';
 }
 
 function sanitizeText(val, maxLen) {
@@ -58,7 +94,7 @@ export default async function handler(req) {
     try {
         const body = await req.json().catch(() => ({}));
         const { action, password, userId, message, overrideType, expirationHours } = body || {};
-        const ADMIN_PASS = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
+        const ADMIN_PASS = String(process.env.ARIX_ADMIN_PASSWORD || "").trim();
 
         // ========================================================================
         // PUBLIC ACTION: User requests more limits directly from App Modal
@@ -92,7 +128,7 @@ export default async function handler(req) {
         // ========================================================================
         // ADMIN ACTIONS: Require Master Password
         // ========================================================================
-        if (!safeEqual(password, ADMIN_PASS)) {
+        if (!ADMIN_PASS || !safeEqual(password, ADMIN_PASS)) {
             return new Response(JSON.stringify({ success: false, error: "Unauthorized. Invalid Admin Password." }), {
                 status: 401,
                 headers: { 'Content-Type': 'application/json' }

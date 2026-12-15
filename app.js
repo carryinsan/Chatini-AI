@@ -215,10 +215,11 @@ function appendPermissionRow(host, action, decision) {
 
   const colorMap = { ALLOW: "#16a34a", ASK: "#d97706", BLOCK: "#dc2626" };
 
+  const _esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   tr.innerHTML = `
-    <td style="padding: 8px; font-weight: 500;">${host}</td>
-    <td style="padding: 8px;"><code>${action}</code></td>
-    <td style="padding: 8px;"><strong style="color: ${colorMap[decision] || '#4b5563'};">${decision}</strong></td>
+    <td style="padding: 8px; font-weight: 500;">${_esc(host)}</td>
+    <td style="padding: 8px;"><code>${_esc(action)}</code></td>
+    <td style="padding: 8px;"><strong style="color: ${colorMap[decision] || '#4b5563'};">${_esc(decision)}</strong></td>
   `;
   permissionsTableBody.appendChild(tr);
 }
@@ -254,8 +255,12 @@ async function executeDashboardTaskLoop() {
       })
     });
 
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error?.message || `Agent planning request failed (HTTP ${res.status}).`);
+    }
     const result = await res.json();
-    if (!res.ok || !result.ok) {
+    if (!result.ok) {
       throw new Error(result.error?.message || "Agent planning request failed.");
     }
 
@@ -272,7 +277,7 @@ async function executeDashboardTaskLoop() {
       })
     });
 
-    const permData = await permRes.json();
+    const permData = permRes.ok ? await permRes.json().catch(() => ({})) : {};
     const decision = permData.decision || "ASK";
 
     if (decision === "BLOCK") {

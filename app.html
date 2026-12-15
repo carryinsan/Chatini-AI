@@ -2779,7 +2779,7 @@ window.onload = async () => {
                     let persisted = false;
                     try {
                         if (window.ArixStorage && typeof window.ArixStorage.syncCurrentChat === 'function') {
-                            persisted = (await window.ArixStorage.syncCurrentChat()) === true;
+                            persisted = (await window.ArixStorage.syncCurrentChat(currentChatId)) === true;
                         }
                     } catch (_) {}
                     if (persisted) removeUrlParameter('chat');
@@ -3796,6 +3796,133 @@ function initMathCanvas(artifactId) {
     drawMath(canvas, ctx, payload, window.MATH_STATE[artifactId]);
 }
 
+function __arixEscHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function __arixSafeMathEval(rawExpr, scopeObj) {
+    const scope = Object.assign(Object.create(null), { PI: Math.PI, pi: Math.PI, E: Math.E, e: Math.E }, scopeObj || {});
+    const MATH_FNS = {
+        sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan, atan2: Math.atan2,
+        sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh, sqrt: Math.sqrt, cbrt: Math.cbrt, abs: Math.abs,
+        pow: Math.pow, exp: Math.exp, log: Math.log, log10: Math.log10, log2: Math.log2,
+        floor: Math.floor, ceil: Math.ceil, round: Math.round, min: Math.min, max: Math.max, sign: Math.sign, hypot: Math.hypot
+    };
+    const expr = String(rawExpr || '0').replace(/Math\./g, '');
+    const tokens = [];
+    let i = 0;
+    while (i < expr.length) {
+        const ch = expr[i];
+        if (/\s/.test(ch)) { i++; continue; }
+        if (/[0-9.]/.test(ch)) {
+            let num = '';
+            while (i < expr.length && /[0-9.eE]/.test(expr[i])) {
+                if ((expr[i] === 'e' || expr[i] === 'E') && (expr[i+1] === '+' || expr[i+1] === '-')) {
+                    num += expr[i] + expr[i+1]; i += 2; continue;
+                }
+                num += expr[i++];
+            }
+            const val = parseFloat(num);
+            if (!Number.isFinite(val)) throw new Error('Invalid number');
+            tokens.push({ t: 'num', v: val });
+            continue;
+        }
+        if (/[a-zA-Z_]/.test(ch)) {
+            let id = '';
+            while (i < expr.length && /[a-zA-Z0-9_]/.test(expr[i])) id += expr[i++];
+            tokens.push({ t: 'id', v: id });
+            continue;
+        }
+        if (ch === '*' && expr[i+1] === '*') { tokens.push({ t: 'op', v: '**' }); i += 2; continue; }
+        if ('+-*/%^(),'.includes(ch)) { tokens.push({ t: 'op', v: ch }); i++; continue; }
+        throw new Error('Disallowed character in math expression');
+    }
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const consume = () => tokens[pos++];
+    function parseAdd() {
+        let left = parseMul();
+        while (peek() && peek().t === 'op' && (peek().v === '+' || peek().v === '-')) {
+            const op = consume().v;
+            const right = parseMul();
+            left = op === '+' ? left + right : left - right;
+        }
+        return left;
+    }
+    function parseMul() {
+        let left = parseUnary();
+        while (peek() && peek().t === 'op' && (peek().v === '*' || peek().v === '/' || peek().v === '%')) {
+            const op = consume().v;
+            const right = parseUnary();
+            left = op === '*' ? left * right : (op === '/' ? left / right : left % right);
+        }
+        return left;
+    }
+    function parseUnary() {
+        if (peek() && peek().t === 'op' && (peek().v === '+' || peek().v === '-')) {
+            const op = consume().v;
+            const v = parseUnary();
+            return op === '-' ? -v : v;
+        }
+        return parsePow();
+    }
+    function parsePow() {
+        let left = parsePrimary();
+        if (peek() && peek().t === 'op' && (peek().v === '^' || peek().v === '**')) {
+            consume();
+            const right = parseUnary();
+            return Math.pow(left, right);
+        }
+        return left;
+    }
+    function parsePrimary() {
+        const tok = peek();
+        if (!tok) throw new Error('Unexpected end of expression');
+        if (tok.t === 'num') { consume(); return tok.v; }
+        if (tok.t === 'id') {
+            consume();
+            if (peek() && peek().t === 'op' && peek().v === '(') {
+                consume();
+                const fn = Object.prototype.hasOwnProperty.call(MATH_FNS, tok.v) ? MATH_FNS[tok.v] : null;
+                if (!fn) throw new Error('Unknown math function: ' + tok.v);
+                const args = [];
+                if (!(peek() && peek().t === 'op' && peek().v === ')')) {
+                    args.push(parseAdd());
+                    while (peek() && peek().t === 'op' && peek().v === ',') { consume(); args.push(parseAdd()); }
+                }
+                if (!peek() || peek().v !== ')') throw new Error('Missing )');
+                consume();
+                return fn(...args);
+            }
+            if (Object.prototype.hasOwnProperty.call(scope, tok.v)) return Number(scope[tok.v]);
+            return 0;
+        }
+        if (tok.t === 'op' && tok.v === '(') {
+            consume();
+            const v = parseAdd();
+            if (!peek() || peek().v !== ')') throw new Error('Missing )');
+            consume();
+            return v;
+        }
+        throw new Error('Unexpected token');
+    }
+    const out = parseAdd();
+    if (pos < tokens.length) throw new Error('Unexpected trailing tokens');
+    return out;
+}
+function __arixSafeMathStatements(rawStatements, scopeObj) {
+    const scope = Object.assign(Object.create(null), scopeObj || {});
+    const parts = String(rawStatements || '').split(';').map(s => s.trim()).filter(Boolean);
+    for (const part of parts) {
+        const m = part.match(/^(?:(?:let|const|var)\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)$/);
+        if (m) {
+            scope[m[1]] = __arixSafeMathEval(m[2], scope);
+        } else {
+            scope.y = __arixSafeMathEval(part, scope);
+        }
+    }
+    return scope;
+}
+
 function drawMath(canvas, ctx, payload, state) {
     const w = canvas.width, h = canvas.height;
     const xMin = payload.xRange[0], xMax = payload.xRange[1];
@@ -3830,25 +3957,25 @@ function drawMath(canvas, ctx, payload, state) {
     ctx.shadowColor = colors.glow;
     ctx.shadowBlur = 15;
     ctx.beginPath();
+
     try {
-        const varNames = payload.variables.map(v => v.name);
-        const varVals = payload.variables.map(v => vars[v.name]);
+        const baseScope = Object.create(null);
+        for (const v of (payload.variables || [])) baseScope[v.name] = Number(vars[v.name]) || 0;
         if(payload.type === 'parametric') {
-            const func = new Function('t', ...varNames, `let x, y; ${payload.expression}; return {x, y};`);
             const tMin = payload.tRange[0], tMax = payload.tRange[1];
             const steps = 2000;
             for(let i=0; i<=steps; i++) {
                 let t = tMin + (tMax - tMin) * (i/steps);
-                let pt = func(t, ...varVals);
+                let pt = __arixSafeMathStatements(payload.expression, Object.assign(Object.create(null), baseScope, { t }));
                 let px = mapX(pt.x), py = mapY(pt.y);
                 if(i===0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
             }
         } else {
-            const func = new Function('x', ...varNames, `let y; ${payload.expression}; return y;`);
             const steps = 2000;
             for(let i=0; i<=steps; i++) {
                 let x = xMin + (xMax - xMin) * (i/steps);
-                let y = func(x, ...varVals);
+                let pt = __arixSafeMathStatements(payload.expression, Object.assign(Object.create(null), baseScope, { x }));
+                let y = pt.y;
                 let px = mapX(x), py = mapY(y);
                 if(i===0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
             }
@@ -5011,6 +5138,7 @@ function saveChatById(targetChatId, explicitMessages = null, explicitExtId = und
 
 function saveCurrentChat(targetChatId = null) {
     const cid = targetChatId ? String(targetChatId) : String(currentChatId || '');
+    if (cid) { try { localStorage.setItem('arix_last_chat_id', cid); } catch (_) {} }
     saveChatById(cid);
 }
 
@@ -5090,6 +5218,7 @@ async function loadChat(id) {
         if (typeof window.__arixBumpChatEpoch === 'function') window.__arixBumpChatEpoch();
         if (typeof cancelEditMessage === 'function') cancelEditMessage();
         currentChatId = chat.id;
+        try { localStorage.setItem('arix_last_chat_id', String(chat.id)); } catch (_) {}
         window.__arixIsFreshNewChat = false;
         // Clone array so mutating `messages` in one chat never mutates another chat's backing array directly
         messages = Array.isArray(chat.messages) ? [...chat.messages] : [];
@@ -5774,11 +5903,7 @@ function parseRichText(content, isStreaming = false, msgId = null) {
                 });
                 let result = 0;
                 try {
-                    const keys = Object.keys(vars);
-                    const vals = Object.values(vars);
-                    const safeExpr = String(formulaStr || '0').replace(/[^a-zA-Z0-9_+\-*/().\s]/g, '');
-                    const fn = new Function(...keys, 'return (' + safeExpr + ');');
-                    result = fn(...vals);
+                    result = __arixSafeMathEval(String(formulaStr || '0'), vars);
                 } catch (e) {
                     result = Object.values(vars).reduce((acc, n) => acc + n, 0);
                 }
@@ -6629,8 +6754,7 @@ ${'<' + '/script>'}
             inputs.forEach((inp, i) => { initVars[inp.id || ('v' + i)] = Number(inp.default ?? inp.min ?? 1); });
             let initResult = 0;
             try {
-                const fn = new Function(...Object.keys(initVars), 'return (' + (data.formula || '0') + ');');
-                initResult = fn(...Object.values(initVars));
+                initResult = __arixSafeMathEval(String(data.formula || '0'), initVars);
             } catch (e) {}
             const initFormatted = (Number.isFinite(initResult) ? Number(initResult.toFixed(2)).toLocaleString() : '0') + (unit ? ' ' + unit : '');
 
@@ -8215,7 +8339,7 @@ async function handleSend() {
                             try {
                                 const data = JSON.parse(dataStr);
                                 // Target UI log styling
-                                if (data.log && isOriginActive()) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-emerald-500"></i><span class="text-[14px] text-gray-700">${data.log}</span></div></div>`; scrollCanvasToBottom({ force: false }); }
+                                if (data.log && isOriginActive()) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-emerald-500"></i><span class="text-[14px] text-gray-700">${__arixEscHtml(data.log)}</span></div></div>`; scrollCanvasToBottom({ force: false }); }
                                 if (data.done) { 
                                     compiledPayload = data.payload; 
                                     logContainer.innerHTML += `<div class="flex items-center justify-between mt-2"><div class="flex items-center gap-3"><i class="ph-bold ph-check-circle text-emerald-600"></i><span class="text-[14px] text-emerald-700 font-bold">Rendering Interactive Cartesian Grid...</span></div></div>`;
@@ -8223,7 +8347,7 @@ async function handleSend() {
                                     break; 
                                 }
                                 if (data.error) { 
-                                    logContainer.innerHTML += `<div class="text-red-500 font-medium">Error: ${data.error}</div>`; 
+                                    logContainer.innerHTML += `<div class="text-red-500 font-medium">Error: ${__arixEscHtml(data.error)}</div>`; 
                                     sendTelemetry('maths', activeModelId, 'error', data.error); 
                                     break; 
                                 }
@@ -8295,7 +8419,7 @@ async function handleSend() {
                         if (!dataStr) return;
                         try {
                             const data = JSON.parse(dataStr);
-                            if (data.log && isOriginActive()) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-blue-500"></i><span class="text-[14px] text-gray-700">${data.log}</span></div></div>`; scrollCanvasToBottom({ force: false }); }
+                            if (data.log && isOriginActive()) { logContainer.innerHTML += `<div class="flex items-center justify-between group"><div class="flex items-center gap-3"><i class="ph-bold ph-check text-blue-500"></i><span class="text-[14px] text-gray-700">${__arixEscHtml(data.log)}</span></div></div>`; scrollCanvasToBottom({ force: false }); }
                             if (data.done) { 
                                 compiledPayload = data.payload; 
                                 logContainer.innerHTML += `<div class="flex items-center justify-between mt-2"><div class="flex items-center gap-3"><i class="ph-bold ph-check-circle text-theme-600"></i><span class="text-[14px] text-theme-700 font-bold">Bespoke Slide Deck Compiled. Transferring...</span></div></div>`;
@@ -8303,7 +8427,7 @@ async function handleSend() {
                                 streamCompleted = true;
                             }
                             if (data.error) { 
-                                logContainer.innerHTML += `<div class="text-red-500 font-medium">Error: ${data.error}</div>`; 
+                                logContainer.innerHTML += `<div class="text-red-500 font-medium">Error: ${__arixEscHtml(data.error)}</div>`; 
                                 sendTelemetry('slides', activeModelId, 'error', data.error);
                                 streamCompleted = true;
                             }
@@ -9313,6 +9437,7 @@ if (
             };
             const MAX_DURABLE_STEPS = 16;
             const MAX_STEP_RETRIES = 3;
+            let oracleJobToken = null;
             for (let stepIdx = 0; stepIdx < MAX_DURABLE_STEPS; stepIdx++) {
                 if (activeAbortController.signal.aborted) {
                     oracleAborted = true;
@@ -9338,9 +9463,14 @@ if (
                             body: JSON.stringify(nextBody)
                         });
                         const hdrJobId = res.headers.get('X-Oracle-Job-Id');
+                        const hdrJobToken = res.headers.get('X-Oracle-Job-Token');
+                        if (hdrJobToken) {
+                            oracleJobToken = hdrJobToken;
+                            if (oracleTerm && typeof oracleTerm.setJobToken === 'function') oracleTerm.setJobToken(hdrJobToken);
+                        }
                         if (hdrJobId) {
                             stepJobId = hdrJobId;
-                            if (oracleTerm) oracleTerm.setJobId(hdrJobId);
+                            if (oracleTerm) oracleTerm.setJobId(hdrJobId, oracleJobToken);
                         }
 
                         // If payload was ever too large (413), trim fullText from clientCheckpoint and retry cleanly
@@ -9448,6 +9578,7 @@ if (
                 nextBody = {
                     action: 'step',
                     jobId: stepJobId || undefined,
+                    jobToken: oracleJobToken || undefined,
                     mode: oracleMode,
                     originalQuery: originalTopic,
                     query: originalTopic,
@@ -10296,7 +10427,7 @@ document.getElementById('access-file')?.addEventListener('change', (e) => {
     reader.onload = (ev) => {
         accessFileBuffer = { name: file.name, type: file.type, base64: ev.target.result.split(',')[1] };
         const badge = document.getElementById('access-file-badge');
-        badge.innerHTML = `<i class="ph-bold ph-file-text"></i> Attached: ${file.name} <button onclick="accessFileBuffer=null; this.parentElement.classList.add('hidden')" class="ml-2 hover:text-red-600"><i class="ph-bold ph-x"></i></button>`;
+        badge.innerHTML = `<i class="ph-bold ph-file-text"></i> Attached: ${__arixEscHtml(file.name)} <button onclick="accessFileBuffer=null; this.parentElement.classList.add('hidden')" class="ml-2 hover:text-red-600"><i class="ph-bold ph-x"></i></button>`;
         badge.classList.remove('hidden');
     };
     reader.readAsDataURL(file);
@@ -11284,21 +11415,24 @@ function handleGlobalSearch(query) {
     });
 
     if (matches.length === 0) {
-        dropdown.innerHTML = `<div class="text-center text-gray-400 text-xs py-6 font-medium">No results found for "<strong>${query}</strong>"</div>`;
+        dropdown.innerHTML = `<div class="text-center text-gray-400 text-xs py-6 font-medium">No results found for "<strong>${__arixEscHtml(query)}</strong>"</div>`;
     } else {
-        dropdown.innerHTML = matches.map(res => `
-            <div class="p-3 hover:bg-gray-50 rounded-xl cursor-pointer transition-colors border-b border-gray-100 last:border-b-0" onclick="selectSearchResult('${res.chat.id}')">
+        dropdown.innerHTML = matches.map(res => {
+            const safeChatId = String(res.chat.id ?? '').replace(/[^a-zA-Z0-9._:-]/g, '');
+            return `
+            <div class="p-3 hover:bg-gray-50 rounded-xl cursor-pointer transition-colors border-b border-gray-100 last:border-b-0" onclick="selectSearchResult('${safeChatId}')">
                 <div class="flex items-center gap-2 mb-1">
                     <i class="ph-bold ph-chat-circle text-theme-600 text-sm"></i>
-                    <span class="text-xs font-bold text-gray-900 truncate">${res.chat.title}</span>
+                    <span class="text-xs font-bold text-gray-900 truncate">${__arixEscHtml(res.chat.title)}</span>
                 </div>
                 ${res.matchingMessages.slice(0, 2).map(m => `
                     <div class="text-[11px] text-gray-500 pl-4 border-l border-gray-200 my-1 font-mono truncate">
-                        <strong class="text-gray-700 capitalize">${m.role}:</strong> ${m.snippet}
+                        <strong class="text-gray-700 capitalize">${__arixEscHtml(m.role)}:</strong> ${__arixEscHtml(m.snippet)}
                     </div>
                 `).join('')}
             </div>
-        `).join('');
+        `;
+        }).join('');
     }
 
     dropdown.classList.remove('hidden');

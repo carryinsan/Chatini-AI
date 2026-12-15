@@ -1,3 +1,4 @@
+import { isSafePublicUrl } from '../lib/jarvis/security-guardrails.js';
 /*
  * ArixAI Task Execution Engine
  * File: features/tasks.js
@@ -325,9 +326,13 @@ async function verifyUrls(urls, verifier) {
         continue;
       }
 
+      if (!isSafePublicUrl(url)) {
+        results.push({ url, ok: false, status: null, error: 'Blocked non-public URL' });
+        continue;
+      }
       const response = await fetch(url, {
         method: 'HEAD',
-        redirect: 'follow',
+        redirect: 'manual',
         signal: AbortSignal.timeout(7_000)
       });
       results.push({ url, ok: response.ok || (response.status >= 300 && response.status < 400), status: response.status });
@@ -433,7 +438,8 @@ function buildPdfBytes(title, body) {
       ...pageLines.map((line) => `(${pdfEscape(line)}) Tj T*`),
       'ET'
     ].join('\n');
-    const contentId = addObject(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+    const streamBytes = new TextEncoder().encode(stream).byteLength;
+    const contentId = addObject(`<< /Length ${streamBytes} >>\nstream\n${stream}\nendstream`);
     contentIds.push(contentId);
     const pageId = addObject('');
     pageIds.push(pageId);
@@ -445,20 +451,33 @@ function buildPdfBytes(title, body) {
   }
   objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
 
-  let pdf = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';
+  const enc = new TextEncoder();
+  const byteLen = (str) => enc.encode(str).byteLength;
+  const chunks = [];
+  let cursorBytes = 0;
+  const pushStr = (str) => {
+    const bytes = enc.encode(str);
+    chunks.push(bytes);
+    cursorBytes += bytes.byteLength;
+  };
+  // Use pure ASCII header bytes + exact 4-byte binary comment so byte offsets stay 100% accurate
+  chunks.push(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34, 0x0A, 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A]));
+  cursorBytes = 15;
   const offsets = [0];
   for (let i = 0; i < objects.length; i += 1) {
-    offsets[i + 1] = pdf.length;
-    pdf += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
+    offsets[i + 1] = cursorBytes;
+    pushStr(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`);
   }
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  const xref = cursorBytes;
+  pushStr(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
   for (let i = 1; i <= objects.length; i += 1) {
-    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+    pushStr(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
   }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xref}\n%%EOF`;
-
-  return new TextEncoder().encode(pdf);
+  pushStr(`trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  const out = new Uint8Array(cursorBytes);
+  let pos = 0;
+  for (const c of chunks) { out.set(c, pos); pos += c.byteLength; }
+  return out;
 }
 
 function bytesToBase64(bytes) {

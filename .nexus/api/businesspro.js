@@ -18,6 +18,7 @@
 import express from 'express';
 import cors from 'cors';
 import crypto from 'node:crypto';
+import { verifyAndLimit, isVerifiedWebAppOrigin } from './auth.js';
 import { fileURLToPath } from 'node:url';
 
 // ==========================================================================================
@@ -27,7 +28,7 @@ export const maxDuration = 300;
 
 const CONFIG = {
     // ENFORCED MODEL FOR PREVIEW ENVIRONMENT
-    GEMINI_MODELS: ["gemini-3.5-flash"],
+    GEMINI_MODELS: ["gemini-2.5-flash"],
     API_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/models",
     // Expanded timeouts for heavy Node.js operations
     GEMINI_TIMEOUT_MS: 45000, 
@@ -708,8 +709,32 @@ class EnterpriseBusinessService {
 // 8. EXPRESS SERVER & OMNI-ROUTING (THE CORE API)
 // ==========================================================================================
 
+function toAuthReq(req) {
+    const h = new Headers();
+    for (const [k, v] of Object.entries(req?.headers || {})) {
+        if (v !== undefined) h.set(k, Array.isArray(v) ? v.join(', ') : String(v));
+    }
+    const proto = h.get('x-forwarded-proto') || 'https';
+    const host = h.get('host') || 'localhost';
+    const url = String(req?.originalUrl || req?.url || '/').startsWith('http')
+        ? (req.originalUrl || req.url)
+        : `${proto}://${host}${req?.originalUrl || req?.url || '/'}`;
+    return { method: req?.method || 'GET', url, headers: h };
+}
+
 const app = express();
-app.use(cors());
+app.use((req, res, next) => {
+    const authReq = toAuthReq(req);
+    const origin = String(authReq.headers.get('origin') || '').trim();
+    if (origin && isVerifiedWebAppOrigin(authReq)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') return res.status(204).end();
+    next();
+});
 app.use(express.json({ limit: '10mb' })); // Support for large JSON payloads
 
 // Health Check
@@ -718,6 +743,13 @@ app.get(['/', '/health', '/api/businesspro/health'], (req, res) => {
 });
 
 const router = express.Router();
+router.use(async (req, res, next) => {
+    const auth = await verifyAndLimit(toAuthReq(req), 'none', 'businesspro');
+    if (!auth.authorized && !auth.isCreator) {
+        return res.status(auth.status || 401).json({ error: auth.error || 'Unauthorized' });
+    }
+    next();
+});
 
 // ------------------------------------------------------------------------------------------
 // MODULE: INITIALIZATION (/build)

@@ -66,6 +66,9 @@ def render_pdf_to_pngs(pdf_path: Path, out_dir: Path, scale: float = 2.0) -> lis
     import pypdfium2 as pdfium
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    for old_png in out_dir.glob("slide_*.png"):
+        try: old_png.unlink()
+        except OSError: pass
     doc = pdfium.PdfDocument(str(pdf_path))
     png_paths = []
     for idx in range(len(doc)):
@@ -104,7 +107,7 @@ def inspect_slide_with_gemini(png_path: Path, slide_num: int, topic: str, api_ke
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    raw = "".join(p.get("text", "") for p in data.get("candidates", [{}])[0].get("content", {}).get("parts", []))
+    raw = "".join(p.get("text", "") for p in (data.get("candidates") or [{}])[0].get("content", {}).get("parts", []))
     parsed = json.loads(raw)
     failed = any(
         bool(parsed.get(k))
@@ -161,7 +164,8 @@ def main() -> int:
             "results": results,
         }
         print(json.dumps(report, indent=2))
-    return 0
+    failing = [r["slideNumber"] for r in results if not r.get("passed", True)]
+    return 1 if failing else 0
 
 
 if __name__ == "__main__":

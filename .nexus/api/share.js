@@ -96,7 +96,7 @@ export default async function handler(req) {
             }
 
             const serialized = typeof artifactData === 'string' ? artifactData : JSON.stringify(artifactData);
-            if (serialized.length > MAX_ARTIFACT_BYTES) {
+            if (new TextEncoder().encode(serialized).length > MAX_ARTIFACT_BYTES) {
                 return jsonRes({ error: 'Artifact payload exceeds 2 MB size limit' }, 413);
             }
 
@@ -184,6 +184,13 @@ export default async function handler(req) {
             if (!authorized && meta?.revokeTokenHash && revokeToken) {
                 const providedHash = await sha256Hex(revokeToken);
                 if (constantTimeEqual(providedHash, meta.revokeTokenHash)) {
+                    authorized = true;
+                }
+            }
+            if (!authorized && !meta) {
+                const adminSecret = String(process.env.ARIX_ADMIN_PASSWORD || '').trim();
+                const providedAdmin = String(req.headers.get('x-admin-password') || '').trim();
+                if (adminSecret && providedAdmin && constantTimeEqual(providedAdmin, adminSecret)) {
                     authorized = true;
                 }
             }

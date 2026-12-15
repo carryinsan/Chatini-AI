@@ -18,6 +18,8 @@
 export const config = { runtime: 'edge' };
 export const maxDuration = 60;
 
+import { enforceAiEndpointAccess, getTrustedClientIp } from './auth.js';
+
 import {
   ORACLE_VERSION,
   PIPELINE_STAGES_10,
@@ -127,10 +129,10 @@ async function saveDocumentToStore(docKey, fullText, chunks) {
   const token = process.env.UPSTASH_REDIS_REST_TOKEN;
   if (!url || !token) return;
   try {
-    await fetch(`${url}/set/arix:oracle11:doc:${encodeURIComponent(docKey)}`, {
+    await fetch(url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ value: JSON.stringify(entry), ex: 86400 * 2 })
+      body: JSON.stringify(['SET', `arix:oracle11:doc:${docKey}`, JSON.stringify(entry), 'EX', String(86400 * 2)])
     }).catch(() => {});
   } catch {}
 }
@@ -188,10 +190,10 @@ async function saveJobCheckpoint(job) {
       report: job.report || '',
       audit: job.audit || null
     });
-    await fetch(`${url}/set/arix:oracle11:job:${encodeURIComponent(job.jobId)}`, {
+    await fetch(url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ value: serialized, ex: 86400 * 3 })
+      body: JSON.stringify(['SET', `arix:oracle11:job:${job.jobId}`, serialized, 'EX', String(86400 * 3)])
     }).catch(() => {});
   } catch {}
 }
@@ -2915,14 +2917,79 @@ ${report}`;
 // ============================================================================
 // HTTP ROUTE DISPATCHER (/api/research, /start, /:jobId, /:jobId/events, /cancel, /resume, /step)
 // ============================================================================
+function getResearchCallerOwnerKey(access, req) {
+  const uid = access?.user?.id || access?.user?.uid;
+  if (uid) return `u:${String(uid).replace(/[^a-zA-Z0-9._@-]/g, '_').slice(0, 80)}`;
+  return `g:${getTrustedClientIp(req)}`;
+}
+
+function constantTimeStrEqual(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  return diff === 0;
+}
+
+function isJobOwnedByCaller(job, ownerKey, suppliedToken = '') {
+  if (!job) return false;
+  if (job.jobToken && suppliedToken && constantTimeStrEqual(job.jobToken, suppliedToken)) return true;
+  if (job.ownerId) return constantTimeStrEqual(job.ownerId, ownerKey);
+  return false;
+}
+
+function sanitizeJobForClient(job) {
+  if (!job || typeof job !== 'object') return job;
+  const copy = { ...job };
+  delete copy.jobToken;
+  return copy;
+}
+
 export default async function handler(req) {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204 });
 
   const urlObj = new URL(req.url);
   const pathParts = urlObj.pathname.replace(/^\/api\/research\/?/i, '').split('/').filter(Boolean);
 
+  const isStatusRead = req.method === 'GET' && pathParts.length >= 1;
+  const isPathCancel = req.method === 'POST' && pathParts.length === 2 && pathParts[1] === 'cancel';
+  const isPathStepOrResume = req.method === 'POST' && pathParts.length === 2 && (pathParts[1] === 'step' || pathParts[1] === 'resume');
+
+  let parsedPostBody = null;
+  if (req.method === 'POST' && !isPathCancel) {
+    try {
+      parsedPostBody = await req.json();
+      if (!parsedPostBody || typeof parsedPostBody !== 'object') parsedPostBody = {};
+    } catch {
+      parsedPostBody = {};
+    }
+  }
+  const bodyAction = String(parsedPostBody?.action || '').toLowerCase();
+  const isBodyControlAction =
+    req.method === 'POST' &&
+    (bodyAction === 'step' ||
+      bodyAction === 'status' ||
+      bodyAction === 'cancel' ||
+      Boolean(parsedPostBody?.clientCheckpoint && typeof parsedPostBody.clientCheckpoint === 'object'));
+  const isControlOrRead = isStatusRead || isPathCancel || isPathStepOrResume || isBodyControlAction;
+
+  const access = await enforceAiEndpointAccess(req, {
+    route: isControlOrRead ? 'research-status' : 'research',
+    userPerHour: isControlOrRead ? 300 : 30,
+    guestPerHour: isControlOrRead ? 60 : 6
+  });
+  if (!access.authorized) {
+    return new Response(JSON.stringify({ ok: false, error: access.error || 'Authentication required' }), {
+      status: access.status || 401,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+  const callerOwnerKey = getResearchCallerOwnerKey(access, req);
+  const headerJobToken = String(req.headers.get('x-research-job-token') || urlObj.searchParams.get('token') || '').trim();
+
   // GET /api/research/:jobId or GET /api/research/:jobId/events
-  if (req.method === 'GET' && pathParts.length >= 1) {
+  if (isStatusRead) {
     const jobId = pathParts[0];
     const sub = pathParts[1] || '';
     const job = await loadJobCheckpoint(jobId);
@@ -2932,28 +2999,44 @@ export default async function handler(req) {
         headers: { 'Content-Type': 'application/json' }
       });
     }
+    if (!isJobOwnedByCaller(job, callerOwnerKey, headerJobToken)) {
+      return new Response(JSON.stringify({ ok: false, error: 'Forbidden: research job access denied' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
     if (sub === 'events') {
       return new Response(JSON.stringify({ ok: true, jobId, status: job.status, stage: job.stage, persistenceMode: job.persistenceMode, events: job.events || [] }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' }
       });
     }
-    return new Response(JSON.stringify({ ok: true, job }), {
+    return new Response(JSON.stringify({ ok: true, job: sanitizeJobForClient(job) }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' }
     });
   }
 
   // POST /api/research/:jobId/cancel
-  if (req.method === 'POST' && pathParts.length === 2 && pathParts[1] === 'cancel') {
+  if (isPathCancel) {
     const jobId = pathParts[0];
+    const job = await loadJobCheckpoint(jobId);
+    if (!job) {
+      return new Response(JSON.stringify({ ok: false, error: 'Research job not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (!isJobOwnedByCaller(job, callerOwnerKey, headerJobToken)) {
+      return new Response(JSON.stringify({ ok: false, error: 'Forbidden: research job access denied' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
     const ctrl = ACTIVE_CONTROLLERS.get(jobId);
     if (ctrl) ctrl.abort();
-    const job = await loadJobCheckpoint(jobId);
-    if (job) {
-      job.status = 'cancelled';
-      await saveJobCheckpoint(job);
-    }
+    job.status = 'cancelled';
+    await saveJobCheckpoint(job);
     return new Response(JSON.stringify({ ok: true, jobId, status: 'cancelled' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' }
@@ -2967,23 +3050,58 @@ export default async function handler(req) {
     });
   }
 
-  let body = {};
-  try {
-    body = await req.json();
-  } catch {
-    body = {};
+  let body = parsedPostBody;
+  if (!body) {
+    try {
+      body = await req.json();
+    } catch {
+      body = {};
+    }
+  }
+  const suppliedJobToken = String(body.jobToken || headerJobToken || '').trim();
+
+  // Single-segment Vercel-safe status: POST /api/research { action: 'status', jobId }
+  if (String(body.action || '').toLowerCase() === 'status' && body.jobId) {
+    const statusJobId = String(body.jobId).trim();
+    const sJob = await loadJobCheckpoint(statusJobId);
+    if (!sJob) {
+      return new Response(JSON.stringify({ ok: false, error: 'Research job not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (!isJobOwnedByCaller(sJob, callerOwnerKey, suppliedJobToken)) {
+      return new Response(JSON.stringify({ ok: false, error: 'Forbidden: research job access denied' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return new Response(JSON.stringify({ ok: true, job: sanitizeJobForClient(sJob) }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
   }
 
   // Single-segment Vercel-safe cancel: POST /api/research { action: 'cancel', jobId }
   if (String(body.action || '').toLowerCase() === 'cancel' && body.jobId) {
     const cancelJobId = String(body.jobId).trim();
+    const cJob = await loadJobCheckpoint(cancelJobId);
+    if (!cJob) {
+      return new Response(JSON.stringify({ ok: false, error: 'Research job not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (!isJobOwnedByCaller(cJob, callerOwnerKey, suppliedJobToken)) {
+      return new Response(JSON.stringify({ ok: false, error: 'Forbidden: research job access denied' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
     const ctrl = ACTIVE_CONTROLLERS.get(cancelJobId);
     if (ctrl) ctrl.abort();
-    const cJob = await loadJobCheckpoint(cancelJobId);
-    if (cJob) {
-      cJob.status = 'cancelled';
-      await saveJobCheckpoint(cJob);
-    }
+    cJob.status = 'cancelled';
+    await saveJobCheckpoint(cJob);
     return new Response(JSON.stringify({ ok: true, jobId: cancelJobId, status: 'cancelled' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' }
@@ -3006,6 +3124,12 @@ export default async function handler(req) {
     const isStepMode = isBodyStep || (isPathStep && pathParts[1] === 'step');
     const prevJob = stepTargetJobId ? await loadJobCheckpoint(stepTargetJobId) : null;
     if (prevJob) {
+      if (!isJobOwnedByCaller(prevJob, callerOwnerKey, suppliedJobToken)) {
+        return new Response(JSON.stringify({ ok: false, error: 'Forbidden: research job access denied' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
       if (isStepMode && prevJob.checkpoint) {
         existingJob = prevJob;
         resumeCheckpoint = prevJob.checkpoint;
@@ -3043,8 +3167,11 @@ export default async function handler(req) {
   }
 
   const jobId = existingJob ? existingJob.jobId : `orc11_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const jobToken = existingJob?.jobToken || crypto.randomUUID().replace(/-/g, '');
   const job = existingJob || {
     jobId,
+    ownerId: callerOwnerKey,
+    jobToken,
     version: ORACLE_VERSION,
     originalQuery,
     coreSearchTopic: extractCoreSearchTopic(originalQuery),
@@ -3108,6 +3235,7 @@ export default async function handler(req) {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
       'X-Oracle-Job-Id': jobId,
+      'X-Oracle-Job-Token': jobToken,
       'X-Oracle-Version': ORACLE_VERSION
     }
   });

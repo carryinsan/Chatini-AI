@@ -1,3 +1,5 @@
+import { verifyAndLimit } from './auth.js';
+
 export const config = { runtime: 'edge' };
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB cap
@@ -18,7 +20,7 @@ const BLOCKED_HOSTS = new Set([
 ]);
 
 function isPrivateOrReservedHost(rawHostname) {
-    const host = String(rawHostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    const host = String(rawHostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
     if (!host) return true;
     if (BLOCKED_HOSTS.has(host)) return true;
     if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.localhost')) return true;
@@ -48,11 +50,15 @@ function isPrivateOrReservedHost(rawHostname) {
         if (
             host === '::1' ||
             host === '::' ||
-            /^fe[89ab][0-9a-f]:/i.test(host) ||
+            /^(?:0*:){1,7}0*1$/i.test(host) ||
+            /^(?:0*:){1,7}0*$/i.test(host) ||
+            /^fe[89abcdef][0-9a-f]:/i.test(host) ||
+            /^2002:/i.test(host) ||
+            /^0*100:/i.test(host) ||
             host.startsWith('fc') ||
             host.startsWith('fd') ||
             host.startsWith('ff') ||
-            host.startsWith('::ffff:')
+            (host.startsWith('::ffff:') || /^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(host) || host.startsWith('64:ff9b:'))
         ) {
             return true;
         }
@@ -132,6 +138,14 @@ export default async function handler(req) {
     if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
 
     try {
+        const auth = await verifyAndLimit(req, 'none', 'scrape');
+        if (!auth.authorized && !auth.isCreator) {
+            return new Response(JSON.stringify({ success: false, error: auth.error || 'Unauthorized' }), {
+                status: auth.status || 401,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        }
+
         const { url } = await req.json();
         if (!url) return new Response(JSON.stringify({ success: false, error: 'No URL provided' }), {
             status: 400,

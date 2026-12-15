@@ -2,7 +2,7 @@ let selectedModel = 'oracle';
 let pageContext = null;
 
 // Domain URL for your deployed Vercel Backend
-const BACKEND_URL = "https://arix-ai.vercel.app";
+const BACKEND_URL = "https://lexis-ai-chatini.vercel.app";
 const ARIX_EXTENSION_PROOF = "arix-gods-eye-v1";
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -82,48 +82,62 @@ async function handlePageAnalysis() {
       return;
     }
 
-    if (!response.body) {
-      throw new Error("Empty response stream from server.");
+    if (!response.ok || !response.body) {
+      throw new Error(`Backend HTTP ${response.status}`);
     }
-
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let fullText = "";
     let sseBuffer = "";
+    let hitUiError = false;
 
-    while (true) {
+    const processLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line.startsWith('data: ')) return;
+      const payloadStr = line.slice(6).trim();
+      if (!payloadStr || payloadStr === '[DONE]') return;
+      try {
+        const data = JSON.parse(payloadStr);
+        if (data.ui_error) {
+          fullText = `[Quota Exceeded]: ${data.ui_error}`;
+          hitUiError = true;
+          return;
+        }
+        const chunkText = data.choices?.[0]?.delta?.content || data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        fullText += chunkText;
+      } catch (_) {}
+    };
+
+    while (!hitUiError) {
       const { done, value } = await reader.read();
       if (value) {
         sseBuffer += decoder.decode(value, { stream: true });
         const lines = sseBuffer.split('\n');
         sseBuffer = lines.pop() || "";
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data: ')) continue;
-          const payloadStr = line.slice(6).trim();
-          if (!payloadStr || payloadStr === '[DONE]') continue;
-          try {
-            const data = JSON.parse(payloadStr);
-            if (data.ui_error) {
-              fullText = `[Quota Exceeded]: ${data.ui_error}`;
-              break;
-            }
-            const chunkText = data.choices?.[0]?.delta?.content || data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-            fullText += chunkText;
-          } catch (_) {}
+          processLine(rawLine);
+          if (hitUiError) break;
         }
       }
-      if (done) break;
+      if (done) {
+        if (sseBuffer.trim() && !hitUiError) processLine(sseBuffer);
+        break;
+      }
     }
 
-    // Wait for message handoff before closing popup so injection is never aborted
     chrome.runtime.sendMessage({
       action: "EXECUTE_OVERLAY_QUERY",
       payload: {
         modelId: selectedModel,
         responseText: fullText || "Analysis complete."
       }
-    }, () => {
+    }, (resp) => {
+      if (chrome.runtime.lastError || (resp && resp.ok === false)) {
+        statusEl.innerText = `Overlay error: ${chrome.runtime.lastError?.message || resp?.error || 'Injection failed'}`;
+        btn.disabled = false;
+        btn.innerText = "Analyze Web Page";
+        return;
+      }
       statusEl.innerText = "Canvas Injected into Tab!";
       window.close();
     });

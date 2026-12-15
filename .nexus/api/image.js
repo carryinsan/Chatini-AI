@@ -4,6 +4,8 @@ export const config = {
 
 export const maxDuration = 300;
 
+import { verifyAndLimit } from './auth.js';
+
 /*
  * ArixAI Unified Visual Engine
  *
@@ -1094,6 +1096,10 @@ export async function GET(req) {
 }
 
 export async function POST(req) {
+  const auth = await verifyAndLimit(req, 'none', 'image');
+  if (!auth.authorized && !auth.isCreator) {
+    return jsonResponse({ ok: false, error: auth.error || 'Unauthorized' }, auth.status || 401);
+  }
 
   const encoder = new TextEncoder();
 

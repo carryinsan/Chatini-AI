@@ -22,7 +22,10 @@ export default async function handler(req) {
             };
 
             try {
-                const { prompt, chatHistory, userProfile } = await req.json();
+                const body = (await req.json().catch(() => ({}))) || {};
+                const prompt = String(body.prompt || '');
+                const chatHistory = Array.isArray(body.chatHistory) ? body.chatHistory.filter(m => m && typeof m === 'object') : [];
+                const userProfile = body.userProfile && typeof body.userProfile === 'object' ? body.userProfile : {};
 
                 // 1. GATEWAY AUTHENTICATION & LIMIT CHECK
                 const auth = await verifyAndLimit(req, 'oracle', 'twin');
@@ -53,7 +56,7 @@ export default async function handler(req) {
                 let behavioralHistory = "";
                 if (Array.isArray(chatHistory) && chatHistory.length > 0) {
                     const recent200 = chatHistory.slice(-200);
-                    behavioralHistory = recent200.map(m => `${m.role.toUpperCase()}: ${m.content.substring(0, 150)}`).join('\n').substring(0, 15000);
+                    behavioralHistory = recent200.filter(m => m && typeof m === 'object').map(m => `${String(m.role ?? 'user').toUpperCase()}: ${String(m.content ?? '').substring(0, 150)}`).join('\n').substring(0, 15000);
                 }
 
                 let profileJson = JSON.stringify(userProfile || {});
@@ -189,8 +192,8 @@ Also append a <chart> tag quantifying the proposal's stress scores across 5 metr
             } catch (err) {
                 sendError(`[Digital Twin Engine Error] ${err.message}`);
             } finally {
-                controller.close();
+                try { controller.close(); } catch {}
             }
         }
-    }));
+    }), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' } });
                                               }

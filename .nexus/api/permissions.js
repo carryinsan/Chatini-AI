@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { kvGetJson, kvSetJson } from '../../lib/jarvis/state-store.js';
 /**
  * Vercel Serverless Function: /api/permissions
  * Security Firewall  & Permission Policy Engine
@@ -63,15 +65,37 @@ const DOMAIN_SPECIFIC_POLICIES = {
   }
 };
 
-// Runtime in-memory policy registry for dynamic user overrides & remembered rules
+// Upstash Redis-backed policy registry with in-memory fallback
+const PERMISSIONS_KV_KEY = 'permissions:custom_rules';
 const customPolicyStore = new Map();
 
-// Helper: Standard CORS configuration
-function setCorsHeaders(res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+async function loadCustomPolicies() {
+  const stored = await kvGetJson(PERMISSIONS_KV_KEY, null);
+  if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+    customPolicyStore.clear();
+    for (const [k, v] of Object.entries(stored)) {
+      if (VALID_DECISIONS.has(v)) customPolicyStore.set(k, v);
+    }
+  }
+  return customPolicyStore;
 }
+
+async function persistCustomPolicy(ruleKey, decision) {
+  await loadCustomPolicies();
+  customPolicyStore.set(ruleKey, decision);
+  await kvSetJson(PERMISSIONS_KV_KEY, Object.fromEntries(customPolicyStore.entries()), 0);
+}
+
+function isAdminAuthorized(req) {
+  const expectedAdmin = String(process.env.ARIX_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD || '').trim();
+  const providedAdmin = String(req?.headers?.['x-admin-password'] || '').trim();
+  if (!expectedAdmin || !providedAdmin) return false;
+  const a = Buffer.from(providedAdmin, 'utf8');
+  const b = Buffer.from(expectedAdmin, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// CORS is enforced centrally by the Arix Shield gateway (api/[...path].js).
 
 // Helper: Strict hostname normalization to prevent spoofing and domain confusion
 function normalizeHostname(rawHostname) {
@@ -161,26 +185,28 @@ function evaluateActionPolicy(actionType, hostname, actionDetails = {}) {
 
 // Vercel Serverless Function Handler
 export default async function handler(req, res) {
-  setCorsHeaders(res);
-
   if (req.method === "OPTIONS") {
     return res.status(200).end();
   }
 
-  // GET: Retrieve all active permission policies and rule definitions
+  // GET: Return public defaults unauthenticated; require admin auth to expose custom/admin rules
   if (req.method === "GET") {
+    const adminAuthed = isAdminAuthorized(req);
     const activeCustomRules = [];
-    customPolicyStore.forEach((decision, key) => {
-      const [hostname, actionType] = key.split(":");
-      activeCustomRules.push({ hostname, actionType, decision });
-    });
+    if (adminAuthed) {
+      await loadCustomPolicies();
+      customPolicyStore.forEach((decision, key) => {
+        const [hostname, actionType] = key.split(":");
+        activeCustomRules.push({ hostname, actionType, decision });
+      });
+    }
 
     return res.status(200).json({
       ok: true,
       data: {
         globalDefaults: DEFAULT_GLOBAL_POLICIES,
         domainPolicies: DOMAIN_SPECIFIC_POLICIES,
-        customRules: activeCustomRules
+        ...(adminAuthed ? { customRules: activeCustomRules } : {})
       }
     });
   }
@@ -191,8 +217,11 @@ export default async function handler(req, res) {
       const body = req.body || {};
       const operation = body.operation || "EVALUATE";
 
-      // Case A: Update / Save custom remembered policy rule
+      // Case A: Update / Save custom remembered policy rule (requires auth header)
       if (operation === "SET_RULE" || body.action === "SAVE_POLICY") {
+        if (!isAdminAuthorized(req)) {
+          return res.status(401).json({ ok: false, error: { code: "UNAUTHORIZED", message: "Valid admin authentication required to modify permission rules." } });
+        }
         const { hostname, actionType, decision } = body;
 
         if (!hostname || !actionType || !VALID_DECISIONS.has(decision)) {
@@ -204,7 +233,7 @@ export default async function handler(req, res) {
 
         const normHost = normalizeHostname(hostname);
         const ruleKey = `${normHost}:${actionType}`;
-        customPolicyStore.set(ruleKey, decision);
+        await persistCustomPolicy(ruleKey, decision);
 
         return res.status(200).json({
           ok: true,
@@ -227,6 +256,7 @@ export default async function handler(req, res) {
         });
       }
 
+      await loadCustomPolicies();
       const { decision, reason } = evaluateActionPolicy(actionType, hostname, actionDetails);
 
       return res.status(200).json({
@@ -236,14 +266,14 @@ export default async function handler(req, res) {
         hostname: normalizeHostname(hostname),
         actionType
       });
-    } catch (error) {
-      // Conservative fail-safe: Default to ASK on unexpected failure
+    } catch {
+      // Conservative fail-safe: Default to ASK on unexpected failure without leaking internal error details
       return res.status(500).json({
         ok: false,
         decision: "ASK",
         error: {
           code: "PERMISSION_EVALUATION_ERROR",
-          message: error.message || "Failed to evaluate permission policy safely. Defaulted to ASK."
+          message: "Failed to evaluate permission policy safely. Defaulted to ASK."
         }
       });
     }

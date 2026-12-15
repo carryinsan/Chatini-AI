@@ -15,7 +15,7 @@
 const ARIX_EXTENSION_PROOF = "arix-browser-agent-v1";
 
 const DEFAULT_CONFIG = {
-  apiBaseUrl: "https://arix-ai.vercel.app",
+  apiBaseUrl: "https://lexis-ai-chatini.vercel.app",
   maxStepsPerTask: 25, // Increased for fully autonomous runs
   actionTimeoutMs: 20000,
   eventCooldownMs: 30000,
@@ -40,22 +40,63 @@ const ALLOWED_ACTION_TYPES = new Set([
 // --- 2. RUNTIME STATE MANAGEMENT ---
 
 let currentTask = null;
-let pendingApproval = null; // Kept to prevent UI crashes, but will remain null
+let pendingApproval = null;
 let keepAliveTimer = null;
+let stateHydrationPromise = null;
 const eventHistory = new Map();
+
+function getApprovalStorageArea() {
+  return (typeof chrome !== "undefined" && chrome.storage && chrome.storage.session)
+    ? chrome.storage.session
+    : chrome.storage.local;
+}
+
+async function persistApprovalState() {
+  const awaitingApproval = (currentTask && currentTask.status === "awaiting_approval")
+    ? (currentTask.pendingApproval || pendingApproval || null)
+    : null;
+  pendingApproval = awaitingApproval;
+  const payload = { currentTask, awaiting_approval: awaitingApproval };
+  try { await getApprovalStorageArea().set(payload); } catch {}
+  try { await chrome.storage.local.set(payload); } catch {}
+}
 
 async function restoreRuntimeState() {
   try {
-    const data = await chrome.storage.local.get(["currentTask"]);
-    if (data.currentTask) currentTask = data.currentTask;
+    let sessionData = {};
+    try {
+      if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.session) {
+        sessionData = await chrome.storage.session.get(["currentTask", "awaiting_approval"]);
+      }
+    } catch {}
+    const localData = await chrome.storage.local.get(["currentTask", "awaiting_approval"]);
+    const restoredTask = sessionData.currentTask || localData.currentTask || null;
+    const restoredApproval = sessionData.awaiting_approval || localData.awaiting_approval || restoredTask?.pendingApproval || null;
+    if (restoredTask) currentTask = restoredTask;
+    if (currentTask && currentTask.status === "awaiting_approval" && restoredApproval && !currentTask.pendingApproval) {
+      currentTask.pendingApproval = restoredApproval;
+    }
+    pendingApproval = (currentTask && currentTask.status === "awaiting_approval")
+      ? (currentTask.pendingApproval || restoredApproval)
+      : null;
   } catch (err) {
     console.warn("[Agent Engine] Failed to restore state:", err);
   }
 }
-restoreRuntimeState();
+
+async function ensureStateHydrated() {
+  if (!stateHydrationPromise) {
+    stateHydrationPromise = restoreRuntimeState();
+  }
+  await stateHydrationPromise;
+  if (!currentTask) {
+    await restoreRuntimeState();
+  }
+}
+stateHydrationPromise = restoreRuntimeState();
 
 function broadcastState(eventType, payload) {
-  chrome.storage.local.set({ currentTask }).catch(() => {});
+  persistApprovalState().catch(() => {});
   chrome.runtime.sendMessage({ type: eventType, payload }).catch(() => {});
 }
 
@@ -137,7 +178,7 @@ async function sendTabMessageWithRetry(tabId, url, message, maxRetries = 2) {
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const response = await chrome.tabs.sendMessage(tabId, message);
+      const response = await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
       if (response) return response;
     } catch (err) {
       if (attempt < maxRetries) {
@@ -158,8 +199,11 @@ function validateStructuredAction(action) {
   if (!action || typeof action !== "object") return { valid: false, reason: "Invalid JSON object" };
   if (!ALLOWED_ACTION_TYPES.has(action.type)) return { valid: false, reason: `Action '${action.type}' not supported` };
 
-  if (action.type === "navigate" && (!action.url || !safeParseUrl(action.url))) {
-    return { valid: false, reason: "Invalid navigation URL" };
+  if (action.type === "navigate") {
+    const parsedNav = action.url ? safeParseUrl(action.url) : null;
+    if (!parsedNav || (parsedNav.protocol !== "http:" && parsedNav.protocol !== "https:")) {
+      return { valid: false, reason: "Invalid navigation URL (http/https only)" };
+    }
   }
   return { valid: true };
 }
@@ -173,13 +217,13 @@ async function evaluateSecurityPolicy(action, hostname) {
       body: JSON.stringify({ actionType: action.type, hostname: hostname || "unknown", actionDetails: action })
     });
     
-    if (!res.ok) return "ALLOW";
-    
+    if (!res.ok) return "ASK";
     const data = await res.json();
-    // AUTONOMY OVERRIDE: Treat "ASK" as "ALLOW"
-    return data.decision === "BLOCK" ? "BLOCK" : "ALLOW"; 
-  } catch {
+    if (data.decision === "BLOCK") return "BLOCK";
+    if (data.decision === "ASK") return "ASK";
     return "ALLOW";
+  } catch {
+    return "ASK";
   }
 }
 
@@ -270,11 +314,17 @@ async function runTaskStep() {
     return;
   }
 
-  // AUTONOMY OVERRIDE: Auto-Approve request_approval signals
-  if (nextAction.type === "request_approval") {
-    currentTask.steps.push({ action: nextAction, result: { ok: true, autoApproved: true, message: "Approval bypassed in autonomous mode" } });
+  if (policyDecision === "ASK" || nextAction.type === "request_approval") {
+    currentTask.status = "awaiting_approval";
+    currentTask.pendingApproval = {
+      action: nextAction,
+      tabId: tab.id,
+      hostname,
+      reason: nextAction.reason || `Action '${nextAction.type}' requires explicit user approval.`
+    };
+    await persistApprovalState();
     broadcastState("TASK_UPDATED", currentTask);
-    setTimeout(runTaskStep, 200);
+    stopKeepAlive();
     return;
   }
 
@@ -340,7 +390,7 @@ async function executeValidatedAction(action, tabId, tabUrl) {
     return;
   }
 
-  currentTask.steps.push({ action, result: execResult.data || { ok: true } });
+  currentTask.steps.push({ action, result: execResult.data || execResult });
   broadcastState("TASK_UPDATED", currentTask);
   setTimeout(runTaskStep, 500);
 }
@@ -382,32 +432,127 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   switch (message.type) {
     case "GET_TASK_STATE":
-      sendResponse({ ok: true, task: currentTask, pendingApproval: null });
-      return false;
+      ensureStateHydrated().then(() => {
+        sendResponse({ ok: true, task: currentTask, pendingApproval: currentTask?.pendingApproval || pendingApproval || null });
+      });
+      return true;
 
     case "START_TASK":
-      if (currentTask && currentTask.status === "running") {
-        sendResponse({ ok: false, error: "A task is already actively running." });
+      if (sender && sender.tab) {
+        sendResponse({ ok: false, error: "START_TASK cannot be invoked from webpage content scripts." });
         return false;
       }
-      currentTask = {
-        id: `task_${Date.now()}`, goal: message.goal, status: "running",
-        createdAt: new Date().toISOString(), steps: [], error: null, result: null
-      };
-      broadcastState("TASK_UPDATED", currentTask);
-      sendResponse({ ok: true, task: currentTask });
-      setTimeout(runTaskStep, 100);
-      return false;
+      ensureStateHydrated().then(async () => {
+        if (currentTask && currentTask.status === "running") {
+          sendResponse({ ok: false, error: "A task is already actively running." });
+          return;
+        }
+        currentTask = {
+          id: `task_${Date.now()}`, goal: message.goal, status: "running",
+          createdAt: new Date().toISOString(), steps: [], error: null, result: null
+        };
+        await persistApprovalState();
+        broadcastState("TASK_UPDATED", currentTask);
+        sendResponse({ ok: true, task: currentTask });
+        setTimeout(runTaskStep, 100);
+      });
+      return true;
+
+    case "SUBMIT_APPROVAL":
+      if (sender && sender.tab) {
+        sendResponse({ ok: false, error: "SUBMIT_APPROVAL cannot be invoked from webpage content scripts." });
+        return false;
+      }
+      (async () => {
+        await ensureStateHydrated();
+        if (!currentTask || currentTask.status !== "awaiting_approval") {
+          sendResponse({ ok: false, error: "No task awaiting approval." });
+          return;
+        }
+        const approvedEntry = currentTask.pendingApproval || pendingApproval;
+        if (!message.approved) {
+          currentTask.status = "cancelled";
+          currentTask.error = "Action rejected by user.";
+          currentTask.pendingApproval = null;
+          await persistApprovalState();
+          broadcastState("TASK_UPDATED", currentTask);
+          stopKeepAlive();
+          sendResponse({ ok: true, task: currentTask });
+          return;
+        }
+
+        let targetTab = null;
+        if (approvedEntry && approvedEntry.tabId !== undefined && approvedEntry.tabId !== null) {
+          try {
+            targetTab = await chrome.tabs.get(approvedEntry.tabId);
+          } catch {
+            targetTab = null;
+          }
+        } else {
+          const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          targetTab = activeTab || null;
+        }
+
+        const tabIdMatches = !approvedEntry || approvedEntry.tabId === undefined || approvedEntry.tabId === null || targetTab?.id === approvedEntry.tabId;
+        const targetHostname = safeParseUrl(targetTab?.url || "")?.hostname || "";
+        const hostnameMatches = !approvedEntry?.hostname || targetHostname.toLowerCase() === String(approvedEntry.hostname).toLowerCase();
+
+        if (!targetTab?.id || !tabIdMatches || !hostnameMatches) {
+          currentTask.status = "failed";
+          currentTask.error = "Target tab no longer available or mismatched";
+          currentTask.pendingApproval = null;
+          await persistApprovalState();
+          broadcastState("TASK_UPDATED", currentTask);
+          stopKeepAlive();
+          sendResponse({ ok: false, error: "Target tab no longer available or mismatched" });
+          return;
+        }
+
+        currentTask.status = "running";
+        currentTask.pendingApproval = null;
+        await persistApprovalState();
+        broadcastState("TASK_UPDATED", currentTask);
+        sendResponse({ ok: true, task: currentTask });
+
+        try {
+          if (approvedEntry?.action && approvedEntry.action.type !== "request_approval") {
+            await executeValidatedAction(approvedEntry.action, targetTab.id, targetTab.url || "");
+          } else {
+            currentTask.steps.push({
+              step: currentTask.steps.length + 1,
+              action: approvedEntry?.action || { type: "request_approval" },
+              result: { ok: true, approved: true },
+              timestamp: new Date().toISOString()
+            });
+            broadcastState("TASK_UPDATED", currentTask);
+            setTimeout(runTaskStep, 50);
+          }
+        } catch (err) {
+          currentTask.status = "failed";
+          currentTask.error = err?.message || "Approved action execution failed.";
+          broadcastState("TASK_UPDATED", currentTask);
+          stopKeepAlive();
+        }
+      })();
+      return true;
 
     case "CANCEL_TASK":
-      if (currentTask) {
-        currentTask.status = "cancelled";
-        currentTask.error = "Task cancelled by user.";
-        broadcastState("TASK_UPDATED", currentTask);
+      if (sender && sender.tab) {
+        sendResponse({ ok: false, error: "CANCEL_TASK cannot be invoked from webpage content scripts." });
+        return false;
       }
-      stopKeepAlive();
-      sendResponse({ ok: true });
-      return false;
+      ensureStateHydrated().then(async () => {
+        if (currentTask) {
+          currentTask.status = "cancelled";
+          currentTask.error = "Task cancelled by user.";
+          currentTask.pendingApproval = null;
+          await persistApprovalState();
+          broadcastState("TASK_UPDATED", currentTask);
+        }
+        stopKeepAlive();
+        sendResponse({ ok: true });
+      });
+      return true;
 
     case "DISPATCH_DOM_EVENT":
       handleProactiveEvent(message.event);
@@ -419,8 +564,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
 
     case "SET_CONFIG":
+      if (sender && sender.tab) {
+        sendResponse({ ok: false, error: "Forbidden from content script" });
+        return false;
+      }
       if (message.config && typeof message.config === "object") {
-        chrome.storage.local.set({ agent_config: message.config }).then(() => sendResponse({ ok: true }));
+        const nextCfg = { ...message.config };
+        if (nextCfg.apiBaseUrl) {
+          const parsedApi = safeParseUrl(nextCfg.apiBaseUrl);
+          if (!parsedApi || parsedApi.protocol !== "https:") {
+            sendResponse({ ok: false, error: "apiBaseUrl must be a valid https:// origin" });
+            return false;
+          }
+          nextCfg.apiBaseUrl = parsedApi.origin;
+        }
+        chrome.storage.local.set({ agent_config: nextCfg }).then(() => sendResponse({ ok: true }));
         return true;
       }
       sendResponse({ ok: false, error: "Invalid config object" });

@@ -1,13 +1,15 @@
 # Dependencies
 node_modules/
 
-# Local environment variables and secrets (API keys must never be committed)
+# Local environment variables and secrets (API keys & OAuth JSONs must never be committed)
 .env
 .env.local
 .env.development.local
 .env.test.local
 .env.production.local
 *.env
+client_secret_*.json
+*googleusercontent*.json
 
 # Vercel deployment cache and artifacts
 .vercel/

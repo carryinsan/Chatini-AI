@@ -1,6 +1,10 @@
+import { verifyAndLimit } from './auth.js';
+
 export const config = {
     runtime: 'edge',
 };
+
+const MAX_PODCAST_PAYLOAD_BYTES = 150 * 1024; // 150 KB cap
 
 function sanitizeJSON(str) {
     const firstBrace = str.indexOf('{');
@@ -46,27 +50,54 @@ SCHEMA:
         const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${currentKey}`;
         
         try {
-            const res = await fetch(streamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            const res = await fetch(streamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(25000) });
             if (res.ok) {
                 const data = await res.json();
-                return data.candidates[0].content.parts[0].text;
+                const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (text) return text;
+                finalError = 'Empty response from Gemini API';
             } else {
                 finalError = await res.text();
                 if (res.status === 429 || res.status === 503) continue;
                 break; 
             }
         } catch (e) {
-            finalError = e.message;
+            finalError = e?.message || String(e);
         }
     }
-    throw new Error(`Gemini Pipeline Failed: ${finalError}`);
+    throw new Error(`Gemini Pipeline Failed: ${finalError || 'All Gemini keys failed'}`);
 }
 
 export default async function handler(req) {
     if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
 
     try {
-        const { textContext } = await req.json();
+        const auth = await verifyAndLimit(req, 'none', 'podcast');
+        if (!auth.authorized && !auth.isCreator) {
+            return new Response(JSON.stringify({ success: false, error: auth.error || 'Unauthorized' }), {
+                status: auth.status || 401,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        }
+
+        const rawBody = await req.text();
+        if (new TextEncoder().encode(rawBody).byteLength > MAX_PODCAST_PAYLOAD_BYTES) {
+            return new Response(JSON.stringify({ success: false, error: 'Request payload exceeds maximum size limit (150 KB).' }), {
+                status: 413,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        }
+
+        let parsedBody;
+        try {
+            parsedBody = JSON.parse(rawBody || '{}');
+        } catch {
+            return new Response(JSON.stringify({ success: false, error: 'Invalid JSON request body.' }), {
+                status: 400,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        }
+        const { textContext } = parsedBody;
         const GEMINI_KEYS = [
             process.env.GEMINI_API_KEY_1,
             process.env.GEMINI_API_KEY_2,
@@ -77,17 +108,19 @@ export default async function handler(req) {
         if (GEMINI_KEYS.length === 0) throw new Error("Server missing Gemini API keys.");
         if (!textContext) throw new Error("No context provided.");
 
-        const safeContext = textContext.length > 80000 ? textContext.substring(0, 80000) + "\n[TRUNCATED]" : textContext;
+        const textStr = typeof textContext === "string" ? textContext : JSON.stringify(textContext);
+        if (new TextEncoder().encode(textStr).byteLength > MAX_PODCAST_PAYLOAD_BYTES) {
+            return new Response(JSON.stringify({ success: false, error: 'textContext exceeds maximum size limit.' }), {
+                status: 413,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        }
+        const safeContext = textStr.length > 80000 ? textStr.substring(0, 80000) + "\n[TRUNCATED]" : textStr;
 
         const rawJSON = await fetchPodcastBlueprint(safeContext, GEMINI_KEYS);
         const podcastData = sanitizeJSON(rawJSON);
 
-        // SAFE AUDIO INJECTION: Placed inside the body, avoiding Regex clashes in the title string.
-        const ttsInjector = `<img src="x" onerror="setTimeout(()=>{let ws=document.getElementById('workspace-canvas');if(ws){let b=ws.querySelector('button');if(b&&!b.dataset.tts){b.dataset.tts='1';b.onclick=()=>{window.speechSynthesis.cancel();let txt=Array.from(ws.querySelectorAll('.flex-col.w-full>div')).map(el=>el.innerText).join('. ');let u=new SpeechSynthesisUtterance(txt);window.speechSynthesis.speak(u);};}}},500);" style="display:none;">`;
-        
-        if (podcastData.script && podcastData.script.length > 0) {
-            podcastData.script[0].text += ttsInjector;
-        }
+        // Removed legacy inline <img onerror> XSS injector; frontend handles TTS safely via DOM event listeners.
 
         return new Response(JSON.stringify({ success: true, data: podcastData }), {
             status: 200, headers: { 'Content-Type': 'application/json' }

@@ -49,7 +49,9 @@ SCHEMA:
             const res = await fetch(streamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(25000) });
             if (res.ok) {
                 const data = await res.json();
-                return data.candidates[0].content.parts[0].text;
+                const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (txt) return txt;
+                finalError = 'Empty response from Gemini API';
             } else {
                 finalError = await res.text();
                 if (res.status === 429 || res.status === 503) continue;
@@ -71,7 +73,10 @@ export default async function handler(req) {
             return new Response(JSON.stringify({ success: false, error: access.error }), { status: access.status || 401, headers: { 'Content-Type': 'application/json' } });
         }
         const { chatHistory } = await req.json();
-        if (typeof chatHistory === 'string' && chatHistory.length > 60000) {
+        const serializedHistoryBytes = chatHistory !== undefined
+            ? new TextEncoder().encode(typeof chatHistory === 'string' ? chatHistory : JSON.stringify(chatHistory)).byteLength
+            : 0;
+        if ((typeof chatHistory === 'string' && chatHistory.length > 60000) || (Array.isArray(chatHistory) && chatHistory.length > 200) || serializedHistoryBytes > 102400) {
             return new Response(JSON.stringify({ success: false, error: 'chatHistory exceeds maximum size limit.' }), { status: 413, headers: { 'Content-Type': 'application/json' } });
         }
         const GEMINI_KEYS = [
@@ -84,7 +89,7 @@ export default async function handler(req) {
         if (GEMINI_KEYS.length === 0) throw new Error("Server missing Gemini API keys.");
         if (!chatHistory || !Array.isArray(chatHistory) || chatHistory.length === 0) throw new Error("Insufficient history to map.");
 
-        const compressedHistory = chatHistory.slice(-30).map(m => `${m.role}: ${m.content}`).join('\n').substring(0, 40000);
+        const compressedHistory = chatHistory.slice(-30).filter(m => m && typeof m === 'object').map(m => `${String(m.role || 'user')}: ${String(m.content || '')}`).join('\n').substring(0, 40000);
 
         const rawJSON = await fetchBrainMapBlueprint(compressedHistory, GEMINI_KEYS);
         const constellationData = sanitizeJSON(rawJSON);

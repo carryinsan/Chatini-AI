@@ -14,6 +14,7 @@ export const maxDuration = 300;
 // - Preserves full SSE contract: { log }, { done: true, payload }, { error }.
 // ============================================================================
 import { searchLiveImages } from './image-search.js';
+import { verifyAndLimit } from './auth.js';
 
 const VERSION = 'arix-presentation-6.0.0-atelier';
 
@@ -1599,6 +1600,14 @@ export default async function handler(req) {
   if (req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
       status: 405,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  const auth = await verifyAndLimit(req, 'none', 'presentation');
+  if (!auth.authorized && !auth.isCreator) {
+    return new Response(JSON.stringify({ error: auth.error || 'Unauthorized' }), {
+      status: auth.status || 401,
       headers: { 'Content-Type': 'application/json' }
     });
   }

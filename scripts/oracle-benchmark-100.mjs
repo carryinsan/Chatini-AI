@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 // ============================================================================
 // ARIXAI ORACLE 11.0 — 100-QUESTION RESEARCH QUALITY BENCHMARK SUITE
 // 10 Categories x 10 Diverse Research Questions = 100 Benchmark Questions.
@@ -207,7 +209,7 @@ export async function runLiveArixBenchmark(sampleCount = 5) {
     const url = `${endpoint}?q=${encodeURIComponent(core)}&limit=10`;
     const t0 = Date.now();
     try {
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
       const data = res.ok ? await res.json() : [];
       const list = Array.isArray(data) ? data : (data?.results || data?.items || data?.data || []);
       const clean = list.filter(r => isRelevantCleanResult(r, core));
@@ -228,7 +230,7 @@ export async function runLiveArixBenchmark(sampleCount = 5) {
   return { version: ORACLE_VERSION, mode: 'live_arix_search', evaluated: rows.length, rows };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   if (args.includes('--live')) {
     const sampleArg = args.find(a => a.startsWith('--sample='));

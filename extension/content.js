@@ -229,13 +229,8 @@
     
     // TIER 9: JUGAAD INTENT BYPASS
     if (!el) {
-      const hiddenUrl = extractUrlJugaad(JSON.stringify(target));
-      if (hiddenUrl) {
-        console.warn(`[AI Jugaad] Element not found. Bypassing DOM and force-navigating to: ${hiddenUrl}`);
-        window.location.assign(hiddenUrl);
-        return { ok: true, clicked: false, fallbackNavigation: true, url: hiddenUrl };
-      }
-      return { ok: false, error: `Interactive element not found for target: ${JSON.stringify(target)}` };
+      // Disabled blind DOM-bypass forced navigation for security
+      return { ok: false, clicked: false, error: `Interactive element not found for target: ${JSON.stringify(target)}` };
     }
 
     highlightElement(el);
@@ -254,7 +249,7 @@
       el.click();
     } catch {
       // If .click() throws (e.g. cross-origin iframe security on SVG), trigger manual routing if it's an anchor
-      if (el.tagName.toLowerCase() === 'a' && el.href) {
+      if (el.tagName.toLowerCase() === 'a' && el.href && /^https?:/i.test(el.href)) {
         window.location.assign(el.href);
       }
     }
@@ -262,7 +257,7 @@
     return { ok: true, clicked: true, tag: el.tagName.toLowerCase(), text: cleanText(el.innerText).substring(0, 30) };
   }
 
-  async function executeType(target, text, clear = true) {
+  async function executeType(target, text, clear = true, submit = false) {
     const el = findElementByTarget(target);
     if (!el) return { ok: false, error: `Input target not found for: ${JSON.stringify(target)}` };
 
@@ -280,7 +275,9 @@
 
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', code: 'Enter' }));
+    if (submit) {
+      el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', code: 'Enter' }));
+    }
 
     return { ok: true, typedLength: text.length };
   }
@@ -313,7 +310,7 @@
         ok: true,
         extracted: {
           text: cleanText(el.innerText || el.textContent || ''),
-          value: el.value || null,
+          value: (el.type && String(el.type).toLowerCase() === 'password') ? '[REDACTED_PASSWORD]' : (el.value || null),
           attributes: { href: el.getAttribute('href'), src: el.getAttribute('src') }
         }
       };
@@ -331,7 +328,7 @@
         tag: el.tagName.toLowerCase(),
         type: el.getAttribute('type') || null,
         role: el.getAttribute('role') || null,
-        text: cleanText(el.innerText || el.value || el.getAttribute('aria-label') || getAssociatedLabelText(el)).slice(0, 70),
+        text: cleanText(el.innerText || (el.type === 'password' ? '' : el.value) || el.getAttribute('aria-label') || getAssociatedLabelText(el)).slice(0, 70),
         href: el.getAttribute('href') || null
       };
     });
@@ -366,7 +363,7 @@
         try {
           switch (message.action.type) {
             case 'click': return await executeClick(message.action.target);
-            case 'type': return await executeType(message.action.target, message.action.text || '', message.action.clear !== false);
+            case 'type': return await executeType(message.action.target, message.action.text || '', message.action.clear !== false, Boolean(message.action.submit));
             case 'select': return await executeSelect(message.action.target, message.action.value);
             case 'scroll': return executeScroll(message.action.direction, message.action.amount);
             case 'extract':

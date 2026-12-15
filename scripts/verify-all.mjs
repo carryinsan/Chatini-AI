@@ -43,29 +43,33 @@ for (const file of jsFiles) {
   }
 }
 
-// 1b. Syntax check inline <script> blocks in app.html
+// 1b. Syntax check inline <script> blocks in app.html, business.html, and analytics.html
 const appHtmlRaw = fs.readFileSync(path.join(ROOT, 'app.html'), 'utf8');
-const scriptRegex = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
-let scriptIdx = 0;
-let m;
-while ((m = scriptRegex.exec(appHtmlRaw)) !== null) {
-  scriptIdx++;
-  const code = m[1].trim();
-  if (!code) continue;
-  // Skip JSON-LD or non-JS script types
-  const openTag = m[0].slice(0, m[0].indexOf('>'));
-  if (/type\s*=\s*["'](application\/ld\+json|application\/json|importmap)["']/i.test(openTag)) continue;
-  const isModule = /type\s*=\s*["']module["']/i.test(openTag);
-  try {
-    if (isModule) {
-      execFileSync(process.execPath, ['--input-type=module', '--check'], { input: code, stdio: ['pipe', 'pipe', 'pipe'] });
-    } else {
-      new vm.Script(code, { filename: `app.html#script-${scriptIdx}` });
+for (const htmlFile of ['app.html', 'business.html', 'analytics.html']) {
+  const htmlPath = path.join(ROOT, htmlFile);
+  if (!fs.existsSync(htmlPath)) continue;
+  const htmlRaw = htmlFile === 'app.html' ? appHtmlRaw : fs.readFileSync(htmlPath, 'utf8');
+  const scriptRegex = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+  let scriptIdx = 0;
+  let m;
+  while ((m = scriptRegex.exec(htmlRaw)) !== null) {
+    scriptIdx++;
+    const code = m[1].trim();
+    if (!code) continue;
+    const openTag = m[0].slice(0, m[0].indexOf('>'));
+    if (/type\s*=\s*["'](application\/ld\+json|application\/json|importmap)["']/i.test(openTag)) continue;
+    const isModule = /type\s*=\s*["']module["']/i.test(openTag);
+    try {
+      if (isModule) {
+        execFileSync(process.execPath, ['--input-type=module', '--check'], { input: code, stdio: ['pipe', 'pipe', 'pipe'] });
+      } else {
+        new vm.Script(code, { filename: `${htmlFile}#script-${scriptIdx}` });
+      }
+      passed++;
+    } catch (err) {
+      failed++;
+      console.error(`INLINE SCRIPT SYNTAX FAIL in ${htmlFile}#script-${scriptIdx}:`, err.stderr?.toString() || err.message);
     }
-    passed++;
-  } catch (err) {
-    failed++;
-    console.error(`INLINE SCRIPT SYNTAX FAIL in app.html#script-${scriptIdx}:`, err.stderr?.toString() || err.message);
   }
 }
 
@@ -775,7 +779,7 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
   }]);
   assert(Array.isArray(mergedTest) && mergedTest.length === 1, 'mergeStructuredClaims: returns valid Array of merged claims');
   assert(!resSrc.includes('accumulatedClaims = merged.claims;'), 'research.js: never assigns undefined merged.claims to accumulatedClaims');
-  assert(appHtml11.includes('Never fall through from Research mode into normal chat (/api/chat1)'), 'app.html: research mode always returns cleanly and never falls through to normal chat');
+  assert(appHtml11.includes('Never fall through from Research mode into normal chat (/api/chat)'), 'app.html: research mode always returns cleanly and never falls through to normal chat');
 
   // 19. Turn 6 Hardening: Adaptive Prompt-Driven Queries, Full Prompt to Writer AI, Multi-Tier Retry & Zero-SQL Reload Persistence
   assert(resSrc.includes('GEMINI_API_KEY_9') && resSrc.includes('GROQ_KEY_3') && resSrc.includes('GROQ_FAST_MODEL'), 'research.js: uses full Gemini 1-9 and Groq key/model fallback pools');
@@ -1212,6 +1216,15 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     const proApi = await import('../.nexus/api/jarvis-proactive.js');
     const meshApi = await import('../.nexus/api/jarvis-mesh.js');
     const mcpApi = await import('../.nexus/api/mcp.js');
+    const authGuard = await import('../lib/jarvis/auth-guard.js');
+    const v38Token = authGuard.issueSignedDeviceToken('tester', 'verify_all_dev');
+    const v38AuthHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${v38Token}` };
+
+    // Fail-closed auth guard check without ARIX_ALLOW_UNVERIFIED_COMPAT
+    const unauthCheck = authGuard.resolveAuthenticatedUserId(new Request('https://arix.local/api/jarvis-memory'), 'owner');
+    assert(unauthCheck.ok === false, 'V45.8 Auth Guard: fails closed when unauthenticated without compat mode');
+    const unauthMemRes = await memApi.default(new Request('https://arix.local/api/jarvis-memory'));
+    assert(unauthMemRes.status === 401, 'V45.8 Auth Guard: GET /api/jarvis-memory returns 401 when unauthenticated');
 
     // Pillar 1: Official Agora AccessToken2 (007) generation & structural decode
     const creds = agoraTok.getAgoraCredentials();
@@ -1227,7 +1240,7 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
 
     const tokRes = await agoraApi.default(new Request('https://arix.local/api/agora-rtc', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: v38AuthHeaders,
       body: JSON.stringify({ action: 'session', userId: 'tester', channelName: 'jarvis_live' })
     }));
     const tokJson = await tokRes.json();
@@ -1274,7 +1287,7 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     // Pillar 9: Multi-Device Mesh API
     const meshReg = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: v38AuthHeaders,
       body: JSON.stringify({ action: 'register_device', userId: 'v38_mesh', deviceId: 'pc_1', platform: 'desktop', name: 'Work Laptop' })
     }));
     assert((await meshReg.json()).ok === true, 'V38: Multi-device mesh registers desktop companion');
@@ -1294,7 +1307,7 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     // Pillar 2: Universal MCP JSON-RPC 2.0 Server
     const mcpListRes = await mcpApi.default(new Request('https://arix.local/api/mcp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: v38AuthHeaders,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
     }));
     const mcpList = await mcpListRes.json();
@@ -1303,14 +1316,102 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     // Pillar 4 & 10: Vision API privacy pause on banking app
     const visPriv = await brainApi.default(new Request('https://arix.local/api/jarvis-brain', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: v38AuthHeaders,
       body: JSON.stringify({ action: 'vision_analyze', activePackage: 'com.google.android.apps.nbu.paisa.user', question: 'Read screen' })
     }));
     assert(visPriv.status === 403 && (await visPriv.json()).privacyPaused === true, 'V38: Vision API auto-pauses on GPay/banking apps');
 
     // Check GET endpoints for health
-    assert((await memApi.default(new Request('https://arix.local/api/jarvis-memory'))).status === 200, 'V38: GET /api/jarvis-memory returns 200');
-    assert((await proApi.default(new Request('https://arix.local/api/jarvis-proactive'))).status === 200, 'V38: GET /api/jarvis-proactive returns 200');
+    assert((await memApi.default(new Request('https://arix.local/api/jarvis-memory', { headers: { Authorization: `Bearer ${v38Token}` } }))).status === 200, 'V38: GET /api/jarvis-memory returns 200');
+    assert((await proApi.default(new Request('https://arix.local/api/jarvis-proactive', { headers: { Authorization: `Bearer ${v38Token}` } }))).status === 200, 'V38: GET /api/jarvis-proactive returns 200');
+  }
+
+  // ============================================================================
+  // V45.7 HARDENED BEHAVIORAL & SECURITY REGRESSION UNIT TESTS
+  // ============================================================================
+  {
+    // 1. Pilot Store behavioral read/write/delete round-trip
+    try {
+      const pilotStore = await import('file://' + path.join(ROOT, 'lib/pilot/pilot-store.js'));
+      const testKey = `verify:pilot_store:${Date.now()}`;
+      const setRes = await pilotStore.storeSetJson(testKey, { ok: true, n: 42 }, 60);
+      const got = await pilotStore.storeGetJson(testKey, null);
+      assert(setRes && got && got.ok === true && got.n === 42, 'V45.7 Behavioral: pilot-store storeSetJson/storeGetJson round-trip succeeds');
+      await pilotStore.storeDelete(testKey);
+      const afterDel = await pilotStore.storeGetJson(testKey, { deleted: true }, { bypassCache: true });
+      assert(afterDel && afterDel.deleted === true, 'V45.7 Behavioral: pilot-store storeDelete removes stored key');
+    } catch (err) {
+      assert(false, `V45.7 Behavioral: pilot-store read/write/delete threw: ${err?.message || err}`);
+    }
+
+    // 2. ArixJarvisRtcClient behavioral _speakGen initialization & queue-safe finish()
+    const rtcSrc = read('lib/arix-jarvis-rtc.js');
+    const rtcSandbox = { console, URL, setTimeout, clearTimeout, setInterval, clearInterval, Promise, Float32Array };
+    rtcSandbox.globalThis = rtcSandbox;
+    vm.runInNewContext(rtcSrc, rtcSandbox, { filename: 'lib/arix-jarvis-rtc.js' });
+    const rtcClient = new rtcSandbox.ArixJarvisRtcClient({ baseUrl: 'https://arix.local' });
+    assert(rtcClient._speakGen === 0 && typeof rtcClient._speakGen === 'number', 'V45.7 Behavioral: ArixJarvisRtcClient initializes _speakGen = 0 in constructor');
+    assert(rtcSrc.includes('this._ttsPendingCount <= 1 && !this._ttsPlaying'), 'V45.7 Behavioral: ArixJarvisRtcClient finish() preserves isSpeaking while TTS queue drains');
+
+    // 3. SSRF Guardrails behavioral tests: trailing dots & IPv6 2002:: / fec0:: / 100::
+    const secGuard = await import('file://' + path.join(ROOT, 'lib/jarvis/security-guardrails.js'));
+    assert(secGuard.isSafePublicUrl('http://localhost./') === false, 'V45.7 SSRF: blocks trailing-dot localhost.');
+    assert(secGuard.isSafePublicUrl('https://metadata.google.internal./', { httpsOnly: true }) === false, 'V45.7 SSRF: blocks trailing-dot metadata.google.internal.');
+    assert(secGuard.isSafePublicUrl('https://[2002:7f00:1::]/', { httpsOnly: true }) === false, 'V45.7 SSRF: blocks IPv6 6to4 2002:: range');
+    assert(secGuard.isSafePublicUrl('https://[fec0::1]/', { httpsOnly: true }) === false, 'V45.7 SSRF: blocks IPv6 site-local fec0:: range');
+    assert(secGuard.isSafePublicUrl('https://[100::1]/', { httpsOnly: true }) === false, 'V45.7 SSRF: blocks IPv6 discard 100:: range');
+
+    // 4. accessibility.js must not pass 'spark' to verifyAndLimit
+    const accSrc = read('.nexus/api/accessibility.js');
+    assert(!accSrc.includes("verifyAndLimit(req, 'spark'"), 'V45.7 Auth: accessibility.js does not pass hardcoded spark tier to verifyAndLimit');
+
+    // 5. jarvis-mesh.js must guard device token minting
+    const meshSrc = read('.nexus/api/jarvis-mesh.js');
+    assert(
+      !meshSrc.includes('const deviceToken = issueSignedDeviceToken(userId, deviceId);\n    return json({ ok: true, device: mesh.devices[deviceId], deviceToken });') ||
+      meshSrc.includes('auth.authenticated'),
+      'V45.7 Auth: jarvis-mesh.js guards issueSignedDeviceToken minting'
+    );
+
+    // 6. Realtime Worker auth binding + Twilio stream authentication
+    const workerSrc = read('jarvis-realtime-worker/server.mjs');
+    assert(workerSrc.includes('function authenticateWorkerRequest(') && workerSrc.includes("via: 'token'") && workerSrc.includes("via: 'secret'"), 'V45.7 Worker: authenticateWorkerRequest returns structured { authorized, userId, via }');
+    assert(workerSrc.includes('requestedUserId && requestedUserId !== auth.userId') && workerSrc.includes('403 Forbidden'), 'V45.7 Worker: rejects mismatched ?userId= when authenticated via device token');
+    assert(workerSrc.includes('isAuthorizedTwilioStreamRequest(req, url)'), 'V45.7 Worker: /twilio-stream requires authentication and fails closed');
+
+    // 7. Desktop companion .app bundle block + retry/refresh
+    const daemonSrc = read('desktop-companion/arix-desktop-daemon.mjs');
+    assert(daemonSrc.indexOf('blockedExts.has(ext)') < daemonSrc.indexOf('if (!isDir)'), 'V45.7 Desktop: blockedExts (.app) checked before !isDir check');
+    assert(daemonSrc.includes('registerDeviceWithRetry') && daemonSrc.includes('TOKEN_REFRESH_AGE_MS'), 'V45.7 Desktop: register_device retry with backoff and periodic token refresh implemented');
+
+    // 8. Extension approval tab/hostname binding + session persistence & chrome-extension sender guard
+    const extBgSrc = read('extension/background.js');
+    assert(extBgSrc.includes('Target tab no longer available or mismatched') && extBgSrc.includes('chrome.storage.session') && extBgSrc.includes('awaiting_approval'), 'V45.7 Extension: SUBMIT_APPROVAL verifies tabId/hostname and persists awaiting_approval in chrome.storage.session');
+    const ceBgSrc = read('chrome-extension/background.js');
+    assert(ceBgSrc.includes('sender.id !== chrome.runtime.id') && ceBgSrc.includes('sender.tab'), 'V45.7 Chrome Extension: message listener enforces sender.id and sender.tab guard');
+
+    // 9. sw.js awaited TimestampTrigger & Cache Storage reminder persistence
+    const swLatest = read('sw.js');
+    assert(swLatest.includes("caches.open(REMINDERS_CACHE_NAME)") && swLatest.includes("'arix-sw-reminders'") && swLatest.includes('await self.registration.showNotification('), 'V45.7 SW: awaits TimestampTrigger showNotification and persists reminders in Cache Storage');
+
+    // 10. business.html blueprint modal escaping & analytics.html escJsArg hardening
+    const bizHtml = read('business.html');
+    for (const expr of [
+      'escHtml(s.schemeName)',
+      'escHtml(s.potentialSupportAmount)',
+      'escHtml(s.eligibilityStatus)',
+      'escHtml(c)',
+      'escHtml(step)',
+      "escHtml(bp.minimumProduct || 'Concierge prototype delivery')",
+      'escHtml(bp.revenueModel)',
+      'escHtml(bp.suggestedPriceRanges)',
+      "escHtml(bp.indiaCopilot?.gstConsiderations || 'Standard limits apply.')",
+      "escHtml(bp.indiaCopilot?.udyamEligibility || 'Eligible for MSME scheme.')"
+    ]) {
+      assert(bizHtml.includes(expr), `V45.7 XSS: business.html escapes ${expr}`);
+    }
+    const anHtml = read('analytics.html');
+    assert(anHtml.includes('\\u2028') && anHtml.includes('\\u2029') && anHtml.includes('\\u003C'), 'V45.7 XSS: analytics.html escJsArg escapes control/script-breakout characters');
   }
 
 console.log(`Verification complete: ${passed} passed, ${failed} failed.`);

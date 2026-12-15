@@ -34,40 +34,117 @@ function getOwnerKey(access, body) {
     return null;
 }
 
-function computeNextOccurrence(timestamp, recurrence, timeZone = 'UTC', customDays = null) {
-    const baseTs = Number(timestamp);
-    if (!Number.isFinite(baseTs)) return null;
+function parseValidPositiveTimestamp(ts) {
+    if (ts === '' || ts === null || ts === undefined || typeof ts === 'boolean') return null;
+    const n = Number(ts);
+    return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function getZonedDateParts(ts, timeZone) {
+    let tz = String(timeZone || 'UTC').trim() || 'UTC';
+    let dtf;
+    try {
+        dtf = new Intl.DateTimeFormat('en-US', {
+            timeZone: tz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hourCycle: 'h23'
+        });
+    } catch {
+        tz = 'UTC';
+        dtf = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'UTC',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hourCycle: 'h23'
+        });
+    }
+    const parts = dtf.formatToParts(new Date(ts));
+    const map = {};
+    for (const p of parts) {
+        if (p.type !== 'literal') map[p.type] = Number(p.value);
+    }
+    return {
+        tz,
+        year: map.year,
+        month: map.month,
+        day: map.day,
+        hour: map.hour === 24 ? 0 : map.hour,
+        minute: map.minute,
+        second: map.second,
+        ms: ((ts % 1000) + 1000) % 1000
+    };
+}
+
+function zonedPartsToEpochMs({ year, month, day, hour, minute, second, ms = 0 }, timeZone) {
+    const targetWallUtc = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+    let guess = targetWallUtc;
+    for (let i = 0; i < 2; i++) {
+        const actual = getZonedDateParts(guess, timeZone);
+        const actualWallUtc = Date.UTC(actual.year, actual.month - 1, actual.day, actual.hour, actual.minute, actual.second, ms);
+        const diff = actualWallUtc - targetWallUtc;
+        if (diff === 0) break;
+        guess -= diff;
+    }
+    return guess;
+}
+
+function computeNextOccurrence(timestamp, recurrence, timeZone = 'UTC', customDays = null, forceAdvance = false) {
+    const baseTs = parseValidPositiveTimestamp(timestamp);
+    if (!baseTs) return null;
     if (!recurrence || recurrence === 'none') return null;
 
     const now = Date.now();
     let next = baseTs;
     const advanceOnce = (ts) => {
-        const d = new Date(ts);
+        const parts = getZonedDateParts(ts, timeZone);
+        const cal = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
         if (recurrence === 'daily') {
-            d.setDate(d.getDate() + 1);
-            return d.getTime();
+            cal.setUTCDate(cal.getUTCDate() + 1);
+        } else if (recurrence === 'weekly') {
+            cal.setUTCDate(cal.getUTCDate() + 7);
+        } else if (recurrence === 'monthly') {
+            const origDay = cal.getUTCDate();
+            cal.setUTCDate(1);
+            cal.setUTCMonth(cal.getUTCMonth() + 1);
+            const maxDay = new Date(Date.UTC(cal.getUTCFullYear(), cal.getUTCMonth() + 1, 0)).getUTCDate();
+            cal.setUTCDate(Math.min(origDay, maxDay));
+        } else if (recurrence === 'weekdays') {
+            cal.setUTCDate(cal.getUTCDate() + 1);
+            while (cal.getUTCDay() === 0 || cal.getUTCDay() === 6) {
+                cal.setUTCDate(cal.getUTCDate() + 1);
+            }
+        } else if (recurrence === 'custom' && Number.isFinite(Number(customDays)) && Number(customDays) > 0) {
+            cal.setUTCDate(cal.getUTCDate() + Math.min(365, Math.max(1, Math.round(Number(customDays)))));
+        } else {
+            return null;
         }
-        if (recurrence === 'weekly') {
-            d.setDate(d.getDate() + 7);
-            return d.getTime();
-        }
-        if (recurrence === 'monthly') {
-            d.setMonth(d.getMonth() + 1);
-            return d.getTime();
-        }
-        if (recurrence === 'weekdays') {
-            d.setDate(d.getDate() + 1);
-            while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
-            return d.getTime();
-        }
-        if (recurrence === 'custom' && Number.isFinite(Number(customDays)) && Number(customDays) > 0) {
-            d.setDate(d.getDate() + Math.min(365, Math.max(1, Math.round(Number(customDays)))));
-            return d.getTime();
-        }
-        return null;
+        return zonedPartsToEpochMs({
+            year: cal.getUTCFullYear(),
+            month: cal.getUTCMonth() + 1,
+            day: cal.getUTCDate(),
+            hour: parts.hour,
+            minute: parts.minute,
+            second: parts.second,
+            ms: parts.ms
+        }, parts.tz);
     };
 
     let guard = 0;
+    if (forceAdvance) {
+        const stepped = advanceOnce(next);
+        if (!stepped) return null;
+        next = stepped;
+        guard++;
+    }
     while (next <= now && guard < 400) {
         const stepped = advanceOnce(next);
         if (!stepped) return null;
@@ -164,7 +241,7 @@ export default async function handler(req) {
                 reminders = reminders.map(r => {
                     if (String(r?.id) !== targetId) return r;
                     if (r.recurrence && r.recurrence !== 'none') {
-                        const nextTs = computeNextOccurrence(r.timestamp, r.recurrence, r.timeZone, r.customDays);
+                        const nextTs = computeNextOccurrence(r.timestamp, r.recurrence, r.timeZone, r.customDays, true);
                         if (nextTs) return { ...r, lastCompletedAt: Date.now(), timestamp: nextTs, updatedAt: Date.now() };
                     }
                     return { ...r, completed: true, completedAt: Date.now(), updatedAt: Date.now() };
@@ -178,7 +255,7 @@ export default async function handler(req) {
                 const rec = {
                     id: targetId,
                     task: String(body.reminder.task || '').slice(0, 300),
-                    timestamp: Number(body.reminder.timestamp),
+                    timestamp: parseValidPositiveTimestamp(body.reminder.timestamp) ?? (Date.now() + 3600000),
                     recurrence: String(body.reminder.recurrence || 'none'),
                     customDays: body.reminder.customDays || null,
                     timeZone: String(body.reminder.timeZone || 'UTC').slice(0, 64),
@@ -205,7 +282,7 @@ export default async function handler(req) {
         const GROQ_KEY = process.env.GROQ_API_KEY ? process.env.GROQ_API_KEY.replace(/[\r\n\s]/g, '') : null;
         if (!GROQ_KEY) throw new Error('Missing Groq API Key');
 
-        const safeClientTime = Number.isFinite(Number(clientTime)) ? Number(clientTime) : Date.now();
+        const safeClientTime = parseValidPositiveTimestamp(clientTime) ?? Date.now();
         const safeTimeZone = String(timeZone || 'UTC').slice(0, 64);
 
         const systemPrompt = `You are a strict, hyper-intelligent time-parsing Sentinel Agent.
@@ -233,13 +310,15 @@ Output STRICTLY valid JSON with no markdown:
         if (!res.ok) throw new Error('Groq API parsing failed');
 
         const data = await res.json();
-        const parsed = JSON.parse(data.choices[0].message.content);
+        const rawContent = data?.choices?.[0]?.message?.content;
+        if (!rawContent) throw new Error('Empty Groq response');
+        const parsed = JSON.parse(rawContent);
         const fallbackRec = detectRecurrenceFromPrompt(prompt);
         const recurrence = ['none', 'daily', 'weekly', 'monthly', 'weekdays', 'custom'].includes(parsed.recurrence)
             ? parsed.recurrence
             : fallbackRec.recurrence;
         const safeTask = String(parsed.task || prompt).trim().slice(0, 300);
-        const triggerTs = Number.isFinite(Number(parsed.timestamp)) ? Number(parsed.timestamp) : (safeClientTime + 3600000);
+        const triggerTs = parseValidPositiveTimestamp(parsed.timestamp) ?? (safeClientTime + 3600000);
 
         const reminder = {
             id: 'tsk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8),

@@ -1,3 +1,5 @@
+import { verifyAndLimit } from './auth.js';
+
 export const config = {
     runtime: 'edge',
 };
@@ -194,10 +196,12 @@ Use 't' as the independent variable for parametric.`;
         const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${currentKey}`;
         
         try {
-            const res = await fetch(streamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            const res = await fetch(streamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(25000) });
             if (res.ok) {
                 const data = await res.json();
-                return data.candidates[0].content.parts[0].text;
+                const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (text) return text;
+                finalError = 'Empty response from Gemini API';
             } else {
                 finalError = await res.text();
                 if (res.status === 429 || res.status === 503) {
@@ -222,6 +226,14 @@ Use 't' as the independent variable for parametric.`;
 export default async function handler(req) {
     if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
 
+    const auth = await verifyAndLimit(req, 'none', 'maths');
+    if (!auth.authorized && !auth.isCreator) {
+        return new Response(JSON.stringify({ success: false, error: auth.error || 'Unauthorized' }), {
+            status: auth.status || 401,
+            headers: { 'Content-Type': 'application/json' }
+        });
+    }
+
     const encoder = new TextEncoder();
     
     const stream = new ReadableStream({
@@ -229,7 +241,7 @@ export default async function handler(req) {
             const sendLog = (msg) => controller.enqueue(encoder.encode(`data: ${JSON.stringify({ log: msg })}\n\n`));
             const sendDone = (data) => {
                 controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true, payload: data })}\n\n`));
-                controller.close();
+                try { controller.close(); } catch {}
             };
             const sendErrorFallback = (errLog, fallbackType) => {
                 sendLog(`> ${errLog}`);
@@ -252,7 +264,7 @@ export default async function handler(req) {
                 }
 
                 sendLog("> Initializing ArixAI Mathematical Processor...");
-                sendLog(`> Analyzing query: "${query.substring(0, 50)}..."`);
+                sendLog(`> Analyzing query: "${String(query || "").substring(0, 50)}..."`);
                 sendLog("> Compiling abstract algebra into executable JavaScript...");
 
                 // Execute the LLM to build the mathematical JSON blueprint
@@ -261,7 +273,7 @@ export default async function handler(req) {
                     rawJSON = await fetchMathematicalBlueprint(query, GEMINI_KEYS, sendLog);
                 } catch(apiError) {
                     // ZERO-ERROR TOLERANCE: If API fails, seamlessly load a fallback graph based on keywords
-                    const qLower = query.toLowerCase();
+                    const qLower = String(query || '').toLowerCase();
                     let fbType = "default";
                     if (qLower.includes("parametric") || qLower.includes("lissajous") || qLower.includes("knot")) fbType = "parametric";
                     if (qLower.includes("polar") || qLower.includes("rose") || qLower.includes("flower")) fbType = "polar";

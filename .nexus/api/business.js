@@ -3,7 +3,7 @@
  * ARIXAI - BUSINESS OPERATING SYSTEM (SERVERLESS NODE.JS ENTERPRISE EDITION)
  * ==========================================================================================
  * Runtime: Node.js (Standard Serverless / Express)
- * Model: STRICTLY gemini-3.5-flash
+ * Model: STRICTLY gemini-2.5-flash
  * 
  * ARCHITECTURAL UPGRADES PREVENTING 500 ERRORS & ENSURING REAL DATA:
  * 1. Node.js Express Migration: Removes Edge runtime limitations. Allows long-running AI tasks.
@@ -18,6 +18,7 @@ import express from 'express';
 import cors from 'cors';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { verifyAndLimit, isVerifiedWebAppOrigin } from './auth.js';
 
 // ==========================================================================================
 // VERCEL SERVERLESS CONFIGURATION (The "Gimmick" to bypass 10s limits)
@@ -26,7 +27,7 @@ export const maxDuration = 300;
 
 const CONFIG = {
     // STRICTLY ENFORCED MODEL
-    GEMINI_MODELS: ["gemini-3.5-flash"],
+    GEMINI_MODELS: ["gemini-2.5-flash"],
     API_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/models",
     // Expanded timeouts for heavy Node.js operations
     GEMINI_TIMEOUT_MS: 45000, 
@@ -357,7 +358,7 @@ function parseAIResponse(rawText, fallbackObj = {}) {
 class GeminiEnterpriseClient {
     
     static getSystemPrompt(roleContext) {
-        return `You are ArixAI, an elite business strategy intelligence operating strictly on gemini-3.5-flash.
+        return `You are ArixAI, an elite business strategy intelligence operating strictly on gemini-2.5-flash.
         ROLE: ${roleContext}
         CRITICAL RULES:
         1. NO FLUFF. Be hyper-specific, actionable, and analytical.
@@ -626,17 +627,48 @@ class EnterpriseBusinessService {
 // EXPRESS SERVER SETUP & ROUTES
 // ==========================================================================================
 
+function toAuthReq(req) {
+    const h = new Headers();
+    for (const [k, v] of Object.entries(req?.headers || {})) {
+        if (v !== undefined) h.set(k, Array.isArray(v) ? v.join(', ') : String(v));
+    }
+    const proto = h.get('x-forwarded-proto') || 'https';
+    const host = h.get('host') || 'localhost';
+    const url = String(req?.originalUrl || req?.url || '/').startsWith('http')
+        ? (req.originalUrl || req.url)
+        : `${proto}://${host}${req?.originalUrl || req?.url || '/'}`;
+    return { method: req?.method || 'GET', url, headers: h };
+}
+
 const app = express();
-app.use(cors());
+app.use((req, res, next) => {
+    const authReq = toAuthReq(req);
+    const origin = String(authReq.headers.get('origin') || '').trim();
+    if (origin && isVerifiedWebAppOrigin(authReq)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') return res.status(204).end();
+    next();
+});
 app.use(express.json({ limit: '5mb' }));
 
 // Health Check
 app.get(['/', '/health', '/api/business/health'], (req, res) => {
-    res.status(200).json({ status: "Express Enterprise OS Online", model: "gemini-3.5-flash", keysLoaded: extractKeys().length });
+    res.status(200).json({ status: "Express Enterprise OS Online", model: "gemini-2.5-flash", keysLoaded: extractKeys().length });
 });
 
 // Create an explicit router to mount on multiple paths ensuring Vercel rewrites don't break
 const router = express.Router();
+router.use(async (req, res, next) => {
+    const auth = await verifyAndLimit(toAuthReq(req), 'none', 'business');
+    if (!auth.authorized && !auth.isCreator) {
+        return res.status(auth.status || 401).json({ error: auth.error || 'Unauthorized' });
+    }
+    next();
+});
 
 router.post('/build', async (req, res) => {
     const businessId = crypto.randomUUID();
@@ -747,7 +779,7 @@ app.use('/', router);
 // Global Error Catcher guarantees Vercel never gets a 500
 app.use((err, req, res, next) => {
     Logger.error("Uncaught Express Error", err);
-    res.status(200).json({ error: "System Self-Corrected", notice: "Proceeding with operations." });
+    res.status(500).json({ ok: false, error: "Internal server error." });
 });
 
 // Local Development Server Support (ESM compatible check)
@@ -756,7 +788,7 @@ if (process.argv[1] === __filename) {
     app.listen(CONFIG.PORT, () => {
         console.log(`========================================================================`);
         console.log(`🚀 ARIXAI EXPRESS BACKEND LISTENING ON PORT ${CONFIG.PORT}`);
-        console.log(`🛡️  Architecture: Express Serverless | Engine: gemini-3.5-flash`);
+        console.log(`🛡️  Architecture: Express Serverless | Engine: gemini-2.5-flash`);
         console.log(`========================================================================`);
     });
 }

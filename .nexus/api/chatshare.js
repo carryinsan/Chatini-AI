@@ -78,11 +78,18 @@ async function hashPassword(str) {
             .map((b) => b.toString(16).padStart(2, "0"))
             .join("");
     } catch {
-        return btoa(unescape(encodeURIComponent(str)))
-            .split("")
-            .reverse()
-            .join("");
+        throw new Error("Cryptographic hashing unavailable");
     }
+}
+
+function safeHashEqual(a, b) {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const len = Math.max(a.length, b.length);
+    let diff = a.length ^ b.length;
+    for (let i = 0; i < len; i++) {
+        diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+    }
+    return diff === 0;
 }
 
 function sanitizeChatPayload(chatData, hidePrompts = false) {
@@ -307,7 +314,7 @@ export default async function handler(req) {
                     providedPassword.trim()
                 );
 
-                if (clientHash !== storedHash) {
+                if (!safeHashEqual(clientHash, storedHash)) {
                     return json(
                         {
                             success: false,

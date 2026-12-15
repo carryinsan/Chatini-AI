@@ -10,6 +10,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     
     <script>
+function escHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function escJsArg(s){return escHtml(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'));}
+
         tailwind.config = { darkMode: 'class', theme: { extend: { colors: { background: '#050505', surface: '#0a0a0a', surface2: '#121212' } } } }
     </script>
     <style>
@@ -190,12 +193,12 @@
             uTable.innerHTML = data.users.map(u => `
                 <div class="bg-black/50 p-3 rounded-xl border border-white/5 flex items-center justify-between">
                     <div>
-                        <div class="text-sm font-bold text-white flex items-center gap-1.5"><i class="ph-fill ph-user-circle text-gray-500"></i> ${u.nickname || 'Unknown'}</div>
-                        <div class="text-[10px] text-gray-500 mt-1">${u.deviceId}</div>
+                        <div class="text-sm font-bold text-white flex items-center gap-1.5"><i class="ph-fill ph-user-circle text-gray-500"></i> ${escHtml(u.nickname || 'Unknown')}</div>
+                        <div class="text-[10px] text-gray-500 mt-1">${escHtml(u.deviceId)}</div>
                     </div>
                     <div class="text-right">
-                        <div class="text-xs text-gray-400"><i class="ph-bold ph-device-mobile"></i> ${u.device || 'Browser'}</div>
-                        <div class="text-[10px] text-cyan-500 mt-1"><i class="ph-bold ph-map-pin"></i> ${u.location || 'Unknown'}</div>
+                        <div class="text-xs text-gray-400"><i class="ph-bold ph-device-mobile"></i> ${escHtml(u.device || 'Browser')}</div>
+                        <div class="text-[10px] text-cyan-500 mt-1"><i class="ph-bold ph-map-pin"></i> ${escHtml(u.location || 'Unknown')}</div>
                     </div>
                 </div>
             `).join('');
@@ -215,10 +218,10 @@
                     <div class="${color} mt-0.5"><i class="ph-bold ${icon}"></i></div>
                     <div class="flex-1">
                         <div class="flex justify-between items-baseline">
-                            <span class="text-sm text-gray-300"><strong class="text-white">${t.nickname}</strong> triggered ${t.action}</span>
+                            <span class="text-sm text-gray-300"><strong class="text-white">${escHtml(t.nickname)}</strong> triggered ${escHtml(t.action)}</span>
                             <span class="text-[10px] text-gray-600">${timeStr}</span>
                         </div>
-                        <div class="text-[10px] text-gray-500 uppercase tracking-widest mt-1">Model: ${t.model || 'Unknown'} ${t.status === 'error' ? '<span class="text-red-400 ml-2">FAILED</span>' : ''}</div>
+                        <div class="text-[10px] text-gray-500 uppercase tracking-widest mt-1">Model: ${escHtml(t.model || 'Unknown')} ${t.status === 'error' ? '<span class="text-red-400 ml-2">FAILED</span>' : ''}</div>
                     </div>
                 </div>
                 `;

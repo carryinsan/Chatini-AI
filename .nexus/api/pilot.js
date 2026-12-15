@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { scrubSensitiveDeviceContext, sanitizeUntrustedDeviceData } from '../../lib/arix-privacy-guard.js';
 import { buildCompactDeviceDirective, ARIX_TOOL_SELECTION_GUIDE, ARIX_ANDROID_PERMISSION_CATALOG } from '../../lib/arix-android-capabilities.js';
 
@@ -553,7 +555,7 @@ async function callMistral({ systemPrompt, userPrompt, jsonMode = false, tempera
   return null;
 }
 
-let ACTIVE_LIVE_DATETIME_LINE = '';
+const liveDateTimeContextStore = new AsyncLocalStorage();
 
 function buildLiveDateTimeContext(timezone = 'Asia/Kolkata', clientNowIso = '') {
   const tz = String(timezone || 'Asia/Kolkata').trim() || 'Asia/Kolkata';
@@ -577,8 +579,12 @@ function buildLiveDateTimeContext(timezone = 'Asia/Kolkata', clientNowIso = '') 
   return `[LIVE_CURRENT_DATETIME] Current local date and time: ${formatted} (${tz}) | ISO: ${now.toISOString()}. Always use this exact live date and time for "today", "now", "latest", "current", schedules, and all time-sensitive answers.`;
 }
 
+function getRequestLiveDateTimeLine(explicitLine = '') {
+  return explicitLine || liveDateTimeContextStore.getStore() || buildLiveDateTimeContext('Asia/Kolkata');
+}
+
 async function runLLM(opts) {
-  const liveLine = ACTIVE_LIVE_DATETIME_LINE || buildLiveDateTimeContext('Asia/Kolkata');
+  const liveLine = getRequestLiveDateTimeLine(opts?.liveDateTimeLine);
   const enrichedOpts = {
     ...opts,
     systemPrompt: opts.systemPrompt && !String(opts.systemPrompt).includes('[LIVE_CURRENT_DATETIME]')
@@ -1895,7 +1901,8 @@ Requirements:
       const cleanGoal = String(state.originalPrompt || state.goal || '').split('[ARIX_ANDROID_DEVICE_ONLINE]')[0].trim();
       const topic = String(step.params?.topic || extractCleanTopic(cleanGoal) || cleanGoal).trim();
       const currentYear = new Date().getFullYear();
-      const craftedResearchPrompt = `${ACTIVE_LIVE_DATETIME_LINE ? ACTIVE_LIVE_DATETIME_LINE + '\n' : ''}Research thoroughly with current ${currentYear} verified facts and citations: ${topic}`;
+      const reqLiveLine = state?.liveDateTimeLine || liveDateTimeContextStore.getStore() || '';
+      const craftedResearchPrompt = `${reqLiveLine ? reqLiveLine + '\n' : ''}Research thoroughly with current ${currentYear} verified facts and citations: ${topic}`;
       const res = await delegateToArixResearch(sourceReq, craftedResearchPrompt, {
         depth: state.depth === 'exhaustive' ? 'deep' : 'standard',
         mode: 'quick',
@@ -2494,7 +2501,7 @@ async function publishShareableArtifact(req, {
   content = ''
 } = {}) {
   const cleanKind = String(kind || 'pdf').toLowerCase().trim();
-  const artifactId = `art_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const artifactId = `art_${Date.now().toString(36)}_${crypto.randomBytes(12).toString('hex')}`;
   let finalFilename = '';
   let mimeType = 'application/pdf';
   let base64 = '';
@@ -2796,11 +2803,23 @@ export default async function handler(req) {
           'Content-Type': rec.mimeType || 'application/octet-stream',
           'Content-Disposition': `attachment; filename="${safeName}"`,
           'Content-Length': String(bin.length),
-          'Cache-Control': 'public, max-age=86400'
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff'
         }
       });
     }
     if (getAction === 'cron_tick') {
+      const cronSecret = String(process.env.CRON_SECRET || '').trim();
+      if (!cronSecret) {
+        return jsonResponse({ ok: false, error: 'CRON_SECRET must be configured for cron_tick.' }, 503);
+      }
+      const authHdr = String(req.headers.get('authorization') || '');
+      const token = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+      const expected = Buffer.from(cronSecret);
+      const actual = Buffer.from(token);
+      if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+        return jsonResponse({ ok: false, error: 'Unauthorized cron_tick request.' }, 401);
+      }
       const cronSummary = await processAllDueWorkflows();
       return jsonResponse({ ok: true, storageMode: getStorageMode(), tickedAt: new Date().toISOString(), ...cronSummary });
     }
@@ -2831,9 +2850,8 @@ export default async function handler(req) {
 
   const access = await enforceAiEndpointAccess(req, {
     route: 'pilot',
-    userPerHour: 100000,
-    guestPerHour: 100000,
-    skipQuota: true
+    userPerHour: 120,
+    guestPerHour: 20
   });
   if (!access.authorized) {
     return access.response || jsonResponse({ ok: false, error: access.error || 'Access denied.' }, access.status || 403);
@@ -2847,8 +2865,12 @@ export default async function handler(req) {
   }
 
   const action = String(body?.action || 'plan').toLowerCase().trim();
-  ACTIVE_LIVE_DATETIME_LINE = buildLiveDateTimeContext(body?.timezone || body?.state?.timezone || 'Asia/Kolkata', body?.clientNowIso || '');
+  const liveDateTimeLine = buildLiveDateTimeContext(body?.timezone || body?.state?.timezone || 'Asia/Kolkata', body?.clientNowIso || '');
+  if (body?.state && typeof body.state === 'object') {
+    body.state.liveDateTimeLine = liveDateTimeLine;
+  }
 
+  return await liveDateTimeContextStore.run(liveDateTimeLine, async () => {
   try {
     const ownerId = safeOwnerId(access);
     if (action === 'publish_artifact') {
@@ -3466,4 +3488,5 @@ export default async function handler(req) {
       error: String(err?.message || 'Arix Pilot encountered an unexpected issue. Please try again.')
     }, 500);
   }
+  });
 }

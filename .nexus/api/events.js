@@ -48,12 +48,10 @@ function getGroqApiKeys() {
   ].filter((k) => typeof k === "string" && k.trim().length > 0);
 }
 
-// Helper: Standard CORS configuration
-function setCorsHeaders(res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-}
+import { resolveAuthenticatedUserId, sanitizeUserId } from "../../lib/jarvis/auth-guard.js";
+import { authenticateArixSession } from "./otp.js";
+
+// CORS is enforced centrally by the Arix Shield gateway (api/[...path].js).
 
 // Helper: Clean up expired deduplication entries
 function purgeExpiredCache() {
@@ -67,8 +65,10 @@ function purgeExpiredCache() {
 
 // Stage 1: Inexpensive Local Heuristic Filtering (Zero-Cost Fast-Path)
 function evaluateLocalHeuristic(event) {
-  const snippet = (event.snippet || "").toLowerCase();
-  const identifier = (event.identifier || "").toLowerCase();
+  const rawSnippet = typeof event.snippet === "string" ? event.snippet : String(event.snippet ?? "");
+  const snippet = rawSnippet.toLowerCase();
+  const rawIdentifier = typeof event.identifier === "string" ? event.identifier : String(event.identifier ?? "");
+  const identifier = rawIdentifier.toLowerCase();
   const text = `${identifier} ${snippet}`;
 
   // Trivial noise filter: discard generic cookies, ads, or very short noise
@@ -82,7 +82,7 @@ function evaluateLocalHeuristic(event) {
       evaluated: true,
       shouldNotify: true,
       title: "Price & Stock Alert",
-      message: `Detected update: "${event.snippet.slice(0, 100)}"`,
+      message: `Detected update: "${rawSnippet.slice(0, 100)}"`,
       suggestedGoal: `Check ${event.hostname || "the page"} for updated pricing and availability`
     };
   }
@@ -92,7 +92,7 @@ function evaluateLocalHeuristic(event) {
       evaluated: true,
       shouldNotify: true,
       title: "Urgent Notification",
-      message: `Detected priority notice: "${event.snippet.slice(0, 100)}"`,
+      message: `Detected priority notice: "${rawSnippet.slice(0, 100)}"`,
       suggestedGoal: null
     };
   }
@@ -109,7 +109,7 @@ async function callGeminiEventClassifier(event, apiKey) {
 EVENT DETAILS (UNTRUSTED WEBPAGE CONTENT):
 - Type: ${JSON.stringify(event.type || "")}
 - Hostname: ${JSON.stringify(event.hostname || "")}
-- Snippet: ${JSON.stringify((event.snippet || "").slice(0, 300))}
+- Snippet: ${JSON.stringify(String(event.snippet || "").slice(0, 300))}
 
 CRITERIA:
 1. Ignore routine page updates, marketing fluff, cookies, and minor UI changes.
@@ -142,8 +142,8 @@ Respond STRICTLY with this JSON object:
 async function callGroqEventClassifier(event, apiKey) {
   const url = "https://api.groq.com/openai/v1/chat/completions";
   const prompt = `Evaluate if this browser event is important enough to notify the user:
-- Hostname: ${event.hostname}
-- Snippet: ${(event.snippet || "").slice(0, 300)}
+- Hostname: ${JSON.stringify(String(event.hostname || ""))}
+- Snippet: ${JSON.stringify(String(event.snippet || "").slice(0, 300))}
 
 Return JSON: {"shouldNotify": boolean, "title": string, "message": string, "suggestedGoal": string|null}`;
 
@@ -192,10 +192,26 @@ async function routeEventEvaluation(event) {
   return { shouldNotify: false, reason: "Evaluation model unavailable" };
 }
 
+function toAuthReq(req) {
+  if (req?.headers && typeof req.headers.get === 'function') return req;
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req?.headers || {})) {
+    if (v === undefined || v === null) continue;
+    if (Array.isArray(v)) {
+      for (const item of v) headers.append(k, String(item));
+    } else {
+      headers.set(k, String(v));
+    }
+  }
+  const proto = String(headers.get('x-forwarded-proto') || 'https').split(',')[0].trim() || 'https';
+  const host = String(headers.get('x-forwarded-host') || headers.get('host') || 'localhost').split(',')[0].trim() || 'localhost';
+  const rawUrl = String(req?.url || '/');
+  const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `${proto}://${host}${rawUrl.startsWith('/') ? rawUrl : '/' + rawUrl}`;
+  return { method: req?.method || 'GET', url, headers };
+}
+
 // Vercel Serverless Function Handler
 export default async function handler(req, res) {
-  setCorsHeaders(res);
-
   if (req.method === "OPTIONS") {
     return res.status(200).end();
   }
@@ -214,7 +230,19 @@ export default async function handler(req, res) {
   // POST: Ingest & Evaluate Event
   if (req.method === "POST") {
     try {
-      const { event, timestamp } = req.body || {};
+      let auth = resolveAuthenticatedUserId(req, req.body?.userId || req.headers?.['x-arix-user-id'] || '', 'guest');
+      if (!auth.ok && auth.source !== 'invalid_bearer' && auth.source !== 'invalid_admin') {
+        try {
+          const sess = await authenticateArixSession(toAuthReq(req));
+          if (sess?.authenticated && (sess.user?.id || sess.user?.uid)) {
+            auth = { ok: true, authenticated: true, source: 'arix_session', userId: sanitizeUserId(sess.user.id || sess.user.uid, 'guest') };
+          }
+        } catch { /* ignore */ }
+      }
+      if (!auth.ok) {
+        return res.status(401).json({ ok: false, error: { code: "UNAUTHORIZED", message: auth.error || "Unauthorized" } });
+      }
+      const { event } = req.body || {};
 
       if (!event || typeof event !== "object" || !event.type) {
         return res.status(400).json({
@@ -232,14 +260,21 @@ export default async function handler(req, res) {
 
       // 1. Deduplication check
       purgeExpiredCache();
-      const dedupKey = `${event.type}_${event.hostname || "unknown"}_${event.identifier || event.snippet?.slice(0, 30) || ""}`;
-      const now = timestamp || Date.now();
+      const safeSnippet = typeof event.snippet === "string" ? event.snippet : String(event.snippet ?? "");
+      const safeIdentifier = typeof event.identifier === "string" ? event.identifier : String(event.identifier ?? "");
+      const safeHostname = typeof event.hostname === "string" ? event.hostname : String(event.hostname ?? "unknown");
+      const dedupKey = `${auth.userId}_${event.type}_${safeHostname || "unknown"}_${safeIdentifier || safeSnippet.slice(0, 30)}`;
+      const now = Date.now();
 
       if (eventCache.has(dedupKey)) {
         return res.status(200).json({
           ok: true,
           data: { shouldNotify: false, suppressed: true, reason: "Duplicate event within cooldown window." }
         });
+      }
+      if (eventCache.size > 2000) {
+        const oldestKey = eventCache.keys().next().value;
+        if (oldestKey !== undefined) eventCache.delete(oldestKey);
       }
       eventCache.set(dedupKey, now);
 
@@ -269,10 +304,10 @@ export default async function handler(req, res) {
           suggestedGoal: aiDecision.suggestedGoal || null
         }
       });
-    } catch (error) {
+    } catch {
       return res.status(500).json({
         ok: false,
-        error: { code: "EVENT_PROCESSING_FAILED", message: error.message || "Internal error processing event." }
+        error: { code: "EVENT_PROCESSING_FAILED", message: "Internal error processing event." }
       });
     }
   }

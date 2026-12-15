@@ -22,7 +22,9 @@ export default async function handler(req) {
             };
 
             try {
-                const { idea, chatHistory } = await req.json();
+                const body = (await req.json().catch(() => ({}))) || {};
+                const idea = String(body.idea || '');
+                const chatHistory = Array.isArray(body.chatHistory) ? body.chatHistory.filter(m => m && typeof m === 'object') : [];
 
                 // 1. GATEWAY AUTHENTICATION & LIMIT CHECK
                 const auth = await verifyAndLimit(req, 'oracle', 'lab');
@@ -61,7 +63,7 @@ export default async function handler(req) {
                 let userProfileSummary = "No prior history available.";
                 if (Array.isArray(chatHistory) && chatHistory.length > 0) {
                     const recent200 = chatHistory.slice(-200);
-                    userProfileSummary = recent200.map(m => `${m.role.toUpperCase()}: ${m.content.substring(0, 150)}`).join('\n').substring(0, 15000);
+                    userProfileSummary = recent200.filter(m => m && typeof m === 'object').map(m => `${String(m.role ?? 'user').toUpperCase()}: ${String(m.content ?? '').substring(0, 150)}`).join('\n').substring(0, 15000);
                 }
 
                 // 4. GROQ INTENT DECOMPOSITION (White Ocean & Market Gap Search Vectors)
@@ -222,8 +224,8 @@ And an explicit sources tag at the end:
             } catch (err) {
                 sendError(`[Lab Engine Exception] ${err.message}`);
             } finally {
-                controller.close();
+                try { controller.close(); } catch {}
             }
         }
-    }));
+    }), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' } });
             }

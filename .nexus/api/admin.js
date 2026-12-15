@@ -23,9 +23,9 @@ export default async function handler(req) {
         const secretKey = body?.secretKey;
 
         // Hardcoded Master Password (env override supported)
-        const MASTER_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "Arix-Admin-2026!");
+        const MASTER_PASSWORD = String(process.env.ARIX_ADMIN_PASSWORD || "").trim();
 
-        if (!safeEqual(secretKey, MASTER_PASSWORD)) {
+        if (!MASTER_PASSWORD || !safeEqual(secretKey, MASTER_PASSWORD)) {
             return new Response(JSON.stringify({ error: "Unauthorized. Invalid Master Key." }), {
                 status: 401,
                 headers: { 'Content-Type': 'application/json' }

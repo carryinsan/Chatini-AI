@@ -1,4 +1,5 @@
-/** Public read-only update feed. Upstash credentials remain server-side. */
+/** Public read-only update feed + Android APK OTA manifest (?action=apk_manifest). */
+import { isValidExtensionOrigin, verifyExtensionProof } from '../../lib/arix-shield/gateway-guard.js';
 export const config = { runtime: 'edge' };
 
 const MAX_UPDATE_BYTES = 120_000;
@@ -20,10 +21,25 @@ export default async function handler(req) {
   if (req.method === 'OPTIONS') return json({ ok: true });
   if (req.method !== 'GET') return json({ ok: false, error: 'Method not allowed.' }, 405);
 
+  const url = new URL(req.url);
+  const action = (url.searchParams.get('action') || '').toLowerCase();
+
   const origin = String(req.headers.get('origin') || '').trim();
   if (origin) {
     try {
-      if (new URL(origin).origin !== new URL(req.url).origin) return json({ ok: false, error: 'Origin not allowed.' }, 403);
+      const parsedOrigin = new URL(origin);
+      const isExtProto = parsedOrigin.protocol === 'chrome-extension:' || parsedOrigin.protocol === 'moz-extension:' || parsedOrigin.protocol === 'safari-web-extension:';
+      const allowedExtIds = String(process.env.ARIX_ALLOWED_EXTENSION_IDS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+      let isExt = false;
+      if (isExtProto) {
+        if (allowedExtIds.length > 0) {
+          isExt = allowedExtIds.includes(parsedOrigin.hostname.toLowerCase());
+        } else {
+          // Fail closed when allowlist env var is unset: require strict extension format AND verified Arix extension proof
+          isExt = isValidExtensionOrigin(origin) && verifyExtensionProof(req.headers);
+        }
+      }
+      if (!isExt && parsedOrigin.origin !== url.origin) return json({ ok: false, error: 'Origin not allowed.' }, 403);
     } catch {
       return json({ ok: false, error: 'Origin not allowed.' }, 403);
     }
@@ -32,6 +48,41 @@ export default async function handler(req) {
   const env = typeof process !== 'undefined' && process.env ? process.env : {};
   const redisUrl = String(env.UPSTASH_REDIS_REST_URL || env.UPSTASH_URL || '').trim().replace(/\/+$/, '');
   const redisToken = String(env.UPSTASH_REDIS_REST_TOKEN || env.UPSTASH_TOKEN || '').trim();
+
+  // V45: Android APK OTA Manifest endpoint for AppUpdateManager.kt
+  if (action === 'apk_manifest') {
+    let redisManifest = null;
+    if (redisUrl && redisToken) {
+      try {
+        const resp = await fetch(redisUrl, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${redisToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify(['GET', 'app:apk_manifest']),
+          signal: AbortSignal.timeout(5000)
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (typeof data?.result === 'string') {
+            try { redisManifest = JSON.parse(data.result); } catch {}
+          } else if (data?.result && typeof data.result === 'object') {
+            redisManifest = data.result;
+          }
+        }
+      } catch {}
+    }
+
+    const versionCode = Number(redisManifest?.versionCode || env.ARIX_APK_VERSION_CODE || 149);
+    const versionName = String(redisManifest?.versionName || env.ARIX_APK_VERSION_NAME || '14.9-V45.6-VERIFIED');
+    const apkUrl = String(redisManifest?.apkUrl || env.ARIX_APK_URL || '').trim();
+    const sha256 = String(redisManifest?.sha256 || env.ARIX_APK_SHA256 || '').trim();
+    const changelog = String(
+      redisManifest?.changelog ||
+      env.ARIX_APK_CHANGELOG ||
+      'Arix Klyq v14.9 synced with V45.6 Hardened Exoskeleton: zero-bypass Tier-2 confirmation flow, fixed Gemini Live run_phone_action & shadow_result contracts, SHA-256 OTA verification, SSRF & command-injection hardening.'
+    );
+    return json({ ok: true, versionCode, versionName, apkUrl, sha256, changelog });
+  }
+
   if (!redisUrl || !redisToken) return json({ ok: true, update: null, configured: false }, 200);
 
   try {

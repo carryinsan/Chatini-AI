@@ -406,7 +406,7 @@ export default async function handler(req) {
 
                 // 3. Security, Auth, and Rate Limiting Check
                 // (Assumes verifyAndLimit handles the DB token checks safely)
-                const auth = await verifyAndLimit(req, 'accessibility_module', 'none');
+                const auth = await verifyAndLimit(req, 'none', 'accessibility');
                 if (!auth.authorized && !auth.isCreator) {
                     sendUIError(auth.error || "Authentication failed. Unauthorized access.");
                     return; 
@@ -450,7 +450,7 @@ Rules:
 - Synthesize the item with likely chapter keywords, "HSN", "SAC", "GST rate", "CBIC", and "notification".
 - Return ONLY the search query string. No quotes, formatting, or commentary.`;
 
-                        const queryGenRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${GEMINI_KEYS[0]}`, {
+                        const queryGenRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_KEYS[0]}`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
@@ -503,7 +503,7 @@ Rules:
                                 sendUIChunk("> [TAX FINDER] Search service busy. Proceeding with internal knowledge base...\n\n");
                             }
                         } catch (tavilyErr) {
-                            sendUIChunk(`> [TAX FINDER] Search pass bypassed: ${tavilyErr.message}\n\n`);
+                            sendUIChunk("> [TAX FINDER] Live web search temporarily unavailable. Proceeding with baseline knowledge...\n\n");
                         }
                     } else {
                         sendUIChunk("> [TAX FINDER] Notice: TAVILY_API_KEY missing. Proceeding with baseline offline knowledge...\n\n");
@@ -553,10 +553,10 @@ Rules:
                         temperature: 0.1 // Ultra-low temperature for strict, error-free formatting
                     },
                     safetySettings: [
-                        { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-                        { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-                        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" }
+                        { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_ONLY_HIGH" },
+                        { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" },
+                        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_ONLY_HIGH" },
+                        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_ONLY_HIGH" }
                     ]
                 };
 
@@ -567,7 +567,7 @@ Rules:
                 // Exhaustive Key Rotation Fail-Safe Loop
                 for (let i = 0; i < GEMINI_KEYS.length; i++) {
                     try {
-                        llmRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse&key=${GEMINI_KEYS[i]}`, { 
+                        llmRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse&key=${GEMINI_KEYS[i]}`, { 
                             method: 'POST', 
                             headers: { 'Content-Type': 'application/json' }, 
                             body: JSON.stringify(finalPayload) 
@@ -585,7 +585,7 @@ Rules:
                 }
 
                 if (!llmRes || !llmRes.ok) {
-                    throw new Error(`Gemini API connection failed or payload was blocked. Error details: ${lastErr}`);
+                    throw new Error('Upstream AI service temporarily unavailable. Please try again shortly.');
                 }
 
     // ================================================================
@@ -642,11 +642,17 @@ Rules:
                     }
                 }
             } catch (err) {
-                // Uttermost top-level fail-safe. If EVERYTHING fails, the app remains stable and alerts the user gracefully.
-                let safeErr = err.message;
-                const parsedErr = FailSafeEngine.safeParseJSON(err.message, null);
-                if (parsedErr && parsedErr.error && parsedErr.error.message) {
-                    safeErr = parsedErr.error.message;
+                // Uttermost top-level fail-safe: scrub raw internal error details before streaming to client.
+                const rawMsg = String(err?.message || '');
+                let safeErr = 'Execution interrupted. Please verify your request and try again.';
+                if (rawMsg.includes('not valid JSON') || rawMsg.includes('corrupted')) {
+                    safeErr = 'Invalid JSON request payload.';
+                } else if (rawMsg.includes('Invalid or unmapped Tool ID')) {
+                    safeErr = 'Invalid or unsupported Tool ID selected.';
+                } else if (rawMsg.startsWith('Prompt blocked:')) {
+                    safeErr = 'Request could not be processed due to safety policies.';
+                } else if (rawMsg.includes('Upstream AI service temporarily unavailable')) {
+                    safeErr = 'Upstream AI service temporarily unavailable. Please try again shortly.';
                 }
                 sendUIError(`Execution Interrupted: ${safeErr}`);
             } finally {

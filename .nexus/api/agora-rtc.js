@@ -1,16 +1,13 @@
 /**
- * Arix JARVIS V40 — Pillar 1 & 7: Agora Full-Duplex RTC + Conversational AI Agent + ElevenLabs Flash v2.5
+ * Arix JARVIS V45 — Pillar 1 & 7: Agora Full-Duplex RTC + Multimodal SSE Voice Turns + Neural TTS
  * Route: /api/agora-rtc
  *
- * Actions:
- *  - GET  ?action=status        -> Verifies Agora, ElevenLabs Flash v2.5 & Upstash Redis readiness
- *  - POST { action: "token" }   -> Mints signed Agora AccessToken2 (007) RTC+RTM token
- *  - POST { action: "session" } -> Opens full-duplex JARVIS RTC channel + audio/neural TTS config
- *  - POST { action: "start_agent" } -> Joins an Agora Conversational AI Cloud Agent (or full-duplex RTC+ElevenLabs bridge) into the channel
- *  - POST { action: "stop_agent" }  -> Stops active Agora Conversational AI Cloud Agent
- *  - POST { action: "eot" }     -> Semantic End-of-Turn check (thinking pause vs done)
- *  - POST { action: "turn" }    -> Sub-400ms SSE streaming voice turn with barge-in + sentence chunking
- *  - POST { action: "tts" }     -> Ultra-low-latency ElevenLabs Flash v2.5 neural voice stream (raw pcm_24000 for Android AudioTrack or mp3 for Browser)
+ * V45 Fixes & Upgrades:
+ *  - Extracts `screenScreenshotBase64` BEFORE JSON.stringify in `action=turn` and forwards to `streamCognitiveTurn`
+ *    (forcing Tier 2 Gemini multimodal vision when a screenshot is attached)
+ *  - Reads BOTH `completeScreenText` (up to 3000 chars, prompt-injection isolated) and `screenText`
+ *  - Adds authenticated userId resolution via `auth-guard.js` + auto fact/commitment extraction
+ *  - Keeps ElevenLabs Flash v2.5 -> OpenAI TTS-1 -> Free Edge Neural TTS / Client Fallback chain
  */
 import crypto from 'node:crypto';
 import {
@@ -38,13 +35,16 @@ import {
 import {
   buildMemoryPromptSnapshot,
   addEpisodicEvent,
-  matchProceduralSkill
+  updateWorkingMemory,
+  matchProceduralSkill,
+  autoExtractAndStoreFacts
 } from '../../lib/jarvis/memory-graph.js';
 import { inspectAndIsolateUntrustedText } from '../../lib/jarvis/security-guardrails.js';
 import { kvSetJson, kvGetJson, kvDelete, getPersistenceMode } from '../../lib/jarvis/state-store.js';
+import { resolveAuthenticatedUserId, sanitizeUserId, getWorkerBridgeSecret } from '../../lib/jarvis/auth-guard.js';
+import { authenticateArixSession } from './otp.js';
 
-// Default JARVIS-caliber calm male British/neutral voice ID on ElevenLabs (Brian / Adam / custom env override)
-const DEFAULT_ELEVENLABS_VOICE_ID = 'nPczCjzI2devNBz1zQrb'; // Brian (deep, calm, articulate JARVIS tone)
+const DEFAULT_ELEVENLABS_VOICE_ID = 'nPczCjzI2devNBz1zQrb';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -65,7 +65,7 @@ export default async function handler(request) {
   if (request.method === 'GET') {
     return json({
       ok: true,
-      engine: 'arix-jarvis-agora-rtc-v40',
+      engine: 'arix-jarvis-agora-rtc-v45',
       configured: creds.configured,
       appId: creds.appId,
       tokenVersion: '007-AccessToken2',
@@ -75,6 +75,7 @@ export default async function handler(request) {
         'full_duplex_rtc',
         'agora_conversational_ai_agent',
         'elevenlabs_flash_v2_5_pcm24k',
+        'multimodal_screen_vision_sse',
         'rtm_signaling',
         'barge_in',
         'semantic_eot',
@@ -96,16 +97,31 @@ export default async function handler(request) {
   }
 
   const action = String(body.action || queryAction || 'token').toLowerCase();
+  let auth = resolveAuthenticatedUserId(request, body.userId || 'owner', 'owner');
+  if (!auth.ok && auth.source !== 'invalid_bearer' && auth.source !== 'invalid_admin') {
+    try {
+      const sess = await authenticateArixSession(request);
+      if (sess?.authenticated && (sess.user?.id || sess.user?.uid)) {
+        auth = { ok: true, authenticated: true, source: 'arix_session', deviceId: auth.deviceId || '', userId: sanitizeUserId(sess.user.id || sess.user.uid, 'owner') };
+      }
+    } catch { /* ignore */ }
+  }
+  if (!auth.ok) return json({ ok: false, error: auth.error }, 401);
+  const resolvedUserId = auth.userId;
 
   // 1. Mint Agora AccessToken2 (RTC + RTM)
   if (action === 'token' || action === 'session') {
     if (!creds.configured) {
       return json({ ok: false, error: 'Agora credentials not configured.' }, 503);
     }
-    const userId = String(body.userId || 'owner').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'owner';
-    const channelName = String(body.channelName || `arix_jarvis_${userId}_${crypto.randomBytes(3).toString('hex')}`)
-      .replace(/[^a-zA-Z0-9_-]/g, '')
-      .slice(0, 64);
+    const userId = resolvedUserId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'owner';
+    const rawChannel = String(body.channelName || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const channelName = rawChannel || `arix_jarvis_${userId}_${crypto.randomBytes(3).toString('hex')}`;
+    const existingOwner = await kvGetJson(`agora_ch_owner:${channelName}`, null);
+    if (existingOwner && existingOwner.userId && existingOwner.userId !== resolvedUserId) {
+      return json({ ok: false, error: 'Channel belongs to another user.' }, 403);
+    }
+    await kvSetJson(`agora_ch_owner:${channelName}`, { userId: resolvedUserId, updatedAt: new Date().toISOString() }, 86400);
     const uid = Number.isFinite(Number(body.uid)) ? Math.max(0, Math.floor(Number(body.uid))) : crypto.randomInt(1000, 999999);
     const expireSeconds = Math.max(300, Math.min(86400, Number(body.expireSeconds || 3600)));
     const role = String(body.role || 'publisher').toLowerCase() === 'subscriber' ? RtcRole.SUBSCRIBER : RtcRole.PUBLISHER;
@@ -149,7 +165,13 @@ export default async function handler(request) {
   if (action === 'start_agent') {
     const channelName = String(body.channelName || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
     if (!channelName) return json({ ok: false, error: 'channelName is required.' }, 400);
-    const userId = String(body.userId || 'owner');
+    const chOwnerRec = await kvGetJson(`agora_ch_owner:${channelName}`, null);
+    if (chOwnerRec && chOwnerRec.userId && chOwnerRec.userId !== resolvedUserId) {
+      return json({ ok: false, error: 'Forbidden: channel belongs to another user.' }, 403);
+    }
+    if (!chOwnerRec) {
+      await kvSetJson(`agora_ch_owner:${channelName}`, { userId: resolvedUserId, createdAt: Date.now() }, 86400);
+    }
     const ownerName = String(body.ownerName || 'Sir');
     const agentUid = Number.isFinite(Number(body.agentUid)) ? Number(body.agentUid) : 99001;
     const remoteUserUid = String(body.userUid || '*');
@@ -167,19 +189,15 @@ export default async function handler(request) {
     const custSecret = String(env.AGORA_CUSTOMER_SECRET || '').trim();
     const elKey = resolveElevenLabsApiKey();
     const groqKey = String(env.GROQ_API_KEY || '').trim();
-    const memorySummary = await buildMemoryPromptSnapshot(userId, '');
+    const memorySummary = await buildMemoryPromptSnapshot(resolvedUserId, '');
     const sysPrompt = buildJarvisVoiceSystemPrompt({ ownerName, memorySummary, mode: 'voice' });
 
-    // If Agora Customer REST credentials are configured, spawn the managed Agora Conversational AI cloud bot directly into the RTC room
     if (custId && custSecret && groqKey) {
       try {
-        const auth = 'Basic ' + Buffer.from(`${custId}:${custSecret}`).toString('base64');
+        const authHdr = 'Basic ' + Buffer.from(`${custId}:${custSecret}`).toString('base64');
         const joinResp = await fetch(`https://api.agora.io/api/conversational-ai-agent/v2/projects/${encodeURIComponent(appId)}/join`, {
           method: 'POST',
-          headers: {
-            Authorization: auth,
-            'Content-Type': 'application/json'
-          },
+          headers: { Authorization: authHdr, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name: `arix_jarvis_${channelName}`,
             properties: {
@@ -215,28 +233,23 @@ export default async function handler(request) {
         if (joinResp.ok && joinData.agent_id) {
           await kvSetJson(`agora_agent:${channelName}`, {
             agentId: joinData.agent_id,
+            userId: resolvedUserId,
             channelName,
             agentUid,
             mode: 'agora_conversational_ai_managed',
             startedAt: new Date().toISOString()
           }, 7200);
-          return json({
-            ok: true,
-            mode: 'agora_conversational_ai_managed',
-            agentId: joinData.agent_id,
-            channelName,
-            agentUid
-          });
+          return json({ ok: true, mode: 'agora_conversational_ai_managed', agentId: joinData.agent_id, channelName, agentUid });
         }
       } catch {
-        // fall through to hybrid Agora RTC + ElevenLabs PCM streaming mode
+        // fall through to hybrid mode
       }
     }
 
-    // Hybrid Full-Duplex Mode (works with ONLY App ID + App Certificate + Sealed ElevenLabs key, zero extra Agora REST keys needed)
     const hybridAgentId = `arix_rtc_agent_${crypto.randomBytes(4).toString('hex')}`;
     await kvSetJson(`agora_agent:${channelName}`, {
       agentId: hybridAgentId,
+      userId: resolvedUserId,
       channelName,
       agentUid,
       mode: 'agora_rtc_elevenlabs_stream',
@@ -258,23 +271,25 @@ export default async function handler(request) {
   // 3. Stop Agora Conversational AI Cloud Agent
   if (action === 'stop_agent') {
     const channelName = String(body.channelName || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-    const saved = channelName ? await kvGetJson(`agora_agent:${channelName}`, null) : null;
-    const agentId = String(body.agentId || saved?.agentId || '');
+    if (!channelName) return json({ ok: false, error: 'channelName is required.' }, 400);
+    const saved = await kvGetJson(`agora_agent:${channelName}`, null);
+    if (!saved || !saved.userId || saved.userId !== resolvedUserId) {
+      return json({ ok: false, error: 'Forbidden: agent session not owned by caller.' }, 403);
+    }
+    const agentId = String(saved.agentId || '');
     const env = globalThis.process?.env || {};
     const custId = String(env.AGORA_CUSTOMER_ID || '').trim();
     const custSecret = String(env.AGORA_CUSTOMER_SECRET || '').trim();
     if (agentId && custId && custSecret && saved?.mode === 'agora_conversational_ai_managed') {
       try {
         const appId = resolveAgoraAppId();
-        const auth = 'Basic ' + Buffer.from(`${custId}:${custSecret}`).toString('base64');
+        const authHdr = 'Basic ' + Buffer.from(`${custId}:${custSecret}`).toString('base64');
         await fetch(`https://api.agora.io/api/conversational-ai-agent/v2/projects/${encodeURIComponent(appId)}/agents/${encodeURIComponent(agentId)}/leave`, {
           method: 'POST',
-          headers: { Authorization: auth },
+          headers: { Authorization: authHdr },
           signal: AbortSignal.timeout(8_000)
         });
-      } catch {
-        // ignore cleanup error
-      }
+      } catch {}
     }
     if (channelName) await kvDelete(`agora_agent:${channelName}`);
     return json({ ok: true, stopped: true, agentId });
@@ -286,7 +301,7 @@ export default async function handler(request) {
     return json({ ok: true, ...res });
   }
 
-  // 5. Ultra-Low-Latency Neural TTS Audio Stream (ElevenLabs Flash v2.5 via Sealed Vault)
+  // 5. Ultra-Low-Latency Neural TTS Audio Stream (ElevenLabs Flash v2.5 -> OpenAI TTS-1 -> Worker Edge Neural TTS -> Client Fallback)
   if (action === 'tts') {
     const cleanText = formatForVoice(body.text || '');
     if (!cleanText) return json({ ok: false, error: 'text is required.' }, 400);
@@ -336,7 +351,6 @@ export default async function handler(request) {
       }
     }
 
-    // Secondary backup: OpenAI TTS-1 if configured
     if (env.OPENAI_API_KEY) {
       try {
         const r = await fetch('https://api.openai.com/v1/audio/speech', {
@@ -369,6 +383,33 @@ export default async function handler(request) {
       }
     }
 
+    // Secondary fallback: Fly.io Realtime Worker /tts before falling back to local Android TTS
+    const workerUrl = String(env.ARIX_WORKER_URL || 'https://arix-jarvis-realtime.fly.dev').replace(/\/+$/, '');
+    if (workerUrl) {
+      try {
+        const workerSecret = String(env.ARIX_WORKER_SECRET || env.JARVIS_WORKER_SECRET || getWorkerBridgeSecret()).trim();
+        const wr = await fetch(`${workerUrl}/tts`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(workerSecret ? { 'X-Arix-Worker-Secret': workerSecret } : {})
+          },
+          body: JSON.stringify({ text: cleanText, format: outputFormat, prosody }),
+          signal: AbortSignal.timeout(10_000)
+        });
+        if (wr.ok && wr.body && (wr.headers.get('content-type') || '').includes('audio/')) {
+          return new Response(wr.body, {
+            status: 200,
+            headers: {
+              'Content-Type': isPcm ? 'audio/pcm' : 'audio/mpeg',
+              'X-Arix-Voice-Engine': 'worker-neural-tts',
+              'Cache-Control': 'no-store'
+            }
+          });
+        }
+      } catch {}
+    }
+
     return json({
       ok: true,
       mode: 'client_fallback_tts',
@@ -381,14 +422,13 @@ export default async function handler(request) {
     });
   }
 
-  // 6. Sub-400ms Full-Duplex Streaming Voice Turn (SSE sentence-by-sentence)
+  // 6. Sub-400ms Full-Duplex Streaming Voice Turn (SSE sentence-by-sentence + Multimodal Screen Vision)
   if (action === 'turn') {
-    const userId = String(body.userId || 'default');
     const utterance = String(body.utterance || body.prompt || '').trim();
     if (!utterance) return json({ ok: false, error: 'utterance is required.' }, 400);
 
     const ownerName = String(body.ownerName || 'Sir');
-    const context = body.context || {};
+    const context = (body.context && typeof body.context === 'object') ? body.context : {};
     const mode = String(body.mode || 'voice');
     const interruptedAtWord = Number(body.interruptedAtWord ?? -1);
     const interruptedAtChar = Number(body.interruptedAtChar ?? -1);
@@ -398,21 +438,33 @@ export default async function handler(request) {
       interruptedAtWord,
       interruptedAtChar
     );
-
-    const matchedSkill = await matchProceduralSkill(userId, utterance);
-    const mood = detectMoodAndUrgency(utterance, context);
-    const tier = selectCognitiveTier({ prompt: utterance, mode });
-    const memorySummary = await buildMemoryPromptSnapshot(userId, utterance);
-
-    let contextSummary = '';
-    if (context && typeof context === 'object') {
-      const safeCtx = { ...context };
-      if (safeCtx.screenText) {
-        const iso = inspectAndIsolateUntrustedText(safeCtx.screenText, 'android_screen');
-        safeCtx.screenText = iso.isolated;
-      }
-      contextSummary = JSON.stringify(safeCtx).slice(0, 1800);
+    if (interruptedAtWord >= 0 || interruptedAtChar >= 0) {
+      updateWorkingMemory(resolvedUserId, {
+        lastBargeInAt: new Date().toISOString(),
+        interruptedAtWord,
+        interruptedAtChar
+      }).catch(() => {});
     }
+
+    // Extract screenshot & isolate completeScreenText BEFORE JSON.stringify so base64 never truncates context!
+    const safeCtx = { ...context };
+    const screenScreenshotBase64 = String(safeCtx.screenScreenshotBase64 || body.imageBase64 || '').trim();
+    delete safeCtx.screenScreenshotBase64;
+
+    const rawScreenText = String(safeCtx.completeScreenText || safeCtx.screenText || '').trim();
+    delete safeCtx.completeScreenText;
+    delete safeCtx.screenText;
+
+    const screenIsolated = rawScreenText
+      ? inspectAndIsolateUntrustedText(rawScreenText.slice(0, 3000), 'android_screen').isolated
+      : '';
+    const metaJson = JSON.stringify(safeCtx).slice(0, 1200);
+    const contextSummary = [metaJson, screenIsolated].filter(Boolean).join('\n');
+
+    const matchedSkill = await matchProceduralSkill(resolvedUserId, utterance);
+    const mood = detectMoodAndUrgency(utterance, safeCtx);
+    const tier = selectCognitiveTier({ prompt: utterance, hasImage: Boolean(screenScreenshotBase64), mode });
+    const memorySummary = await buildMemoryPromptSnapshot(resolvedUserId, utterance);
 
     const systemPrompt = buildJarvisVoiceSystemPrompt({
       ownerName,
@@ -427,15 +479,24 @@ export default async function handler(request) {
 
     if (!wantsStream) {
       let full = '';
-      for await (const chunk of streamCognitiveTurn({ tier, systemPrompt, messages, maxTokens: mode === 'copilot' ? 40 : 320 })) {
+      for await (const chunk of streamCognitiveTurn({
+        tier,
+        systemPrompt,
+        messages,
+        imageBase64: screenScreenshotBase64,
+        imageMimeType: 'image/jpeg',
+        maxTokens: mode === 'copilot' ? 40 : 320
+      })) {
         full += chunk;
       }
       const spoken = formatForVoice(full, { maxSentences: mood.maxSpokenSentences });
-      await addEpisodicEvent(userId, { kind: 'voice_turn', title: utterance.slice(0, 80), content: spoken });
+      await addEpisodicEvent(resolvedUserId, { kind: 'voice_turn', title: utterance.slice(0, 80), content: spoken });
+      autoExtractAndStoreFacts(resolvedUserId, utterance).catch(() => {});
       return json({
         ok: true,
         tier,
         mood,
+        visionAttached: Boolean(screenScreenshotBase64),
         matchedSkill: matchedSkill ? { id: matchedSkill.id, name: matchedSkill.name, steps: matchedSkill.steps } : null,
         spokenText: spoken,
         rawText: full
@@ -452,6 +513,7 @@ export default async function handler(request) {
           emit('meta', {
             tier,
             mood,
+            visionAttached: Boolean(screenScreenshotBase64),
             neuralVoice: 'elevenlabs_flash_v2_5',
             matchedSkill: matchedSkill ? { id: matchedSkill.id, name: matchedSkill.name, steps: matchedSkill.steps } : null,
             startedAt: Date.now()
@@ -465,6 +527,8 @@ export default async function handler(request) {
             tier,
             systemPrompt,
             messages,
+            imageBase64: screenScreenshotBase64,
+            imageMimeType: 'image/jpeg',
             maxTokens: mode === 'copilot' ? 40 : 360
           })) {
             fullRaw += token;
@@ -484,10 +548,11 @@ export default async function handler(request) {
           }
 
           const finalSpoken = formatForVoice(fullRaw);
-          await addEpisodicEvent(userId, { kind: 'voice_turn', title: utterance.slice(0, 80), content: finalSpoken });
+          await addEpisodicEvent(resolvedUserId, { kind: 'voice_turn', title: utterance.slice(0, 80), content: finalSpoken });
+          autoExtractAndStoreFacts(resolvedUserId, utterance).catch(() => {});
           emit('done', { spokenText: finalSpoken, tier, sentenceCount: sentenceIdx });
         } catch (err) {
-          emit('error', { error: err?.message || 'Voice stream failed.' });
+          emit('error', { error: 'Voice stream failed. Please try again.' });
         } finally {
           controller.close();
         }

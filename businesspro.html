@@ -570,6 +570,7 @@
     </div>
 
     <script>
+function escHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
         const EDGE_BACKEND_URL = ''; 
         function getApiBase() {
             if (EDGE_BACKEND_URL) return EDGE_BACKEND_URL.replace(/\/+$/, '');
@@ -718,6 +719,9 @@
                     fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/india`)
                 ]);
 
+                if (!dashRes.ok || !dnaRes.ok || !briefRes.ok || !indiaRes.ok) {
+                    throw new Error('One or more Business Pro engine endpoints returned an error.');
+                }
                 const dash = await dashRes.json();
                 const dnaData = await dnaRes.json();
                 const brief = await briefRes.json();
@@ -742,7 +746,7 @@
             const missingList = document.getElementById('missing-info-list');
             missingList.innerHTML = '';
             (dash.personalization?.missingInformation || ['Supplier details', 'Product costs']).forEach(item => {
-                missingList.innerHTML += `<li><i data-lucide="circle-dashed" class="w-4 h-4 inline mr-2 text-red-400"></i> ${item}</li>`;
+                missingList.innerHTML += `<li><i data-lucide="circle-dashed" class="w-4 h-4 inline mr-2 text-red-400"></i> ${escHtml(item)}</li>`;
             });
 
             // Overall Health Score Breakdown
@@ -762,10 +766,10 @@
                         breakDiv.innerHTML += `
                             <div>
                                 <div class="flex justify-between text-xs font-semibold mb-1">
-                                    <span class="${isWeak ? 'text-red-600' : 'text-slate-600'}">${label} ${isWeak ? '⚠️' : ''}</span>
-                                    <span class="text-slate-900">${v}</span>
+                                    <span class="${isWeak ? 'text-red-600' : 'text-slate-600'}">${escHtml(label)} ${isWeak ? '⚠️' : ''}</span>
+                                    <span class="text-slate-900">${escHtml(v)}</span>
                                 </div>
-                                <div class="w-full bg-slate-100 rounded-full h-1.5"><div class="${color} h-1.5 rounded-full" style="width: ${v}%"></div></div>
+                                <div class="w-full bg-slate-100 rounded-full h-1.5"><div class="${color} h-1.5 rounded-full" style="width: ${Math.max(0, Math.min(100, Number(v) || 0))}%"></div></div>
                             </div>
                         `;
                     });
@@ -777,9 +781,9 @@
                 document.getElementById('briefing-greeting').innerText = brief.dailyBriefing.greeting;
                 const m = brief.dailyBriefing.metrics;
                 document.getElementById('briefing-metrics').innerHTML = `
-                    <li class="flex items-center gap-2.5 text-sm font-medium text-slate-700"><i data-lucide="trending-up" class="w-4 h-4 text-emerald-500"></i> ${m.revenueGrowth || 'Revenue analyzing...'}</li>
-                    <li class="flex items-center gap-2.5 text-sm font-medium text-slate-700"><i data-lucide="users" class="w-4 h-4 text-blue-500"></i> ${m.newCustomers || 'Tallying customers...'}</li>
-                    <li class="flex items-center gap-2.5 text-sm font-medium text-slate-700"><i data-lucide="target" class="w-4 h-4 text-purple-500"></i> ${m.goalProgress || 'Goal tracking active'}</li>
+                    <li class="flex items-center gap-2.5 text-sm font-medium text-slate-700"><i data-lucide="trending-up" class="w-4 h-4 text-emerald-500"></i> ${escHtml(m.revenueGrowth || 'Revenue analyzing...')}</li>
+                    <li class="flex items-center gap-2.5 text-sm font-medium text-slate-700"><i data-lucide="users" class="w-4 h-4 text-blue-500"></i> ${escHtml(m.newCustomers || 'Tallying customers...')}</li>
+                    <li class="flex items-center gap-2.5 text-sm font-medium text-slate-700"><i data-lucide="target" class="w-4 h-4 text-purple-500"></i> ${escHtml(m.goalProgress || 'Goal tracking active')}</li>
                 `;
             }
             if (dash.nextBestAction) {
@@ -830,15 +834,17 @@
             };
 
             try {
-                await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/profile`, {
+                const profRes = await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/profile`, {
                     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
                 });
+                if (!profRes.ok) throw new Error(`Profile update failed (HTTP ${profRes.status})`);
                 
                 // Also update Goals
-                await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/goals`, {
+                const goalRes = await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/goals`, {
                     method: 'PUT', headers: { 'Content-Type': 'application/json' }, 
                     body: JSON.stringify({ target: document.getElementById('dna-goal').value, targetDate: document.getElementById('dna-goal-date').value })
                 });
+                if (!goalRes.ok) throw new Error(`Goals update failed (HTTP ${goalRes.status})`);
 
                 btn.innerHTML = '<i data-lucide="check" class="w-5 h-5 text-emerald-300"></i> Saved & Synced';
                 setTimeout(() => btn.innerHTML = '<i data-lucide="save" class="w-5 h-5"></i> Save & Recalculate AI Memory', 2000);
@@ -865,6 +871,7 @@
                 const res = await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/products`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
                 });
+                if (!res.ok) throw new Error(`Products update failed (HTTP ${res.status})`);
                 const data = await res.json();
                 
                 const tbody = document.getElementById('products-table-body');
@@ -884,11 +891,11 @@
             const mColor = margin > 40 ? 'text-emerald-600' : (margin < 20 ? 'text-red-500' : 'text-amber-500');
             tbody.innerHTML += `
                 <tr>
-                    <td class="px-6 py-4 font-medium text-slate-900">${p.name}</td>
-                    <td class="px-6 py-4 text-slate-600">₹${p.sellingPrice}</td>
-                    <td class="px-6 py-4 text-slate-600">₹${p.cost}</td>
+                    <td class="px-6 py-4 font-medium text-slate-900">${escHtml(p.name)}</td>
+                    <td class="px-6 py-4 text-slate-600">₹${escHtml(p.sellingPrice)}</td>
+                    <td class="px-6 py-4 text-slate-600">₹${escHtml(p.cost)}</td>
                     <td class="px-6 py-4 font-bold ${mColor}">${margin}%</td>
-                    <td class="px-6 py-4 text-slate-600">${p.monthlyUnitsSold}</td>
+                    <td class="px-6 py-4 text-slate-600">${escHtml(p.monthlyUnitsSold)}</td>
                 </tr>
             `;
         }
@@ -904,6 +911,7 @@
                 const res = await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/decision-center`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: q })
                 });
+                if (!res.ok) throw new Error(`Decision request failed (HTTP ${res.status})`);
                 const data = await res.json();
                 const d = data.decision;
                 
@@ -917,10 +925,10 @@
                     const star = opt.recommendationStar ? '<i data-lucide="star" class="w-5 h-5 text-amber-400 fill-amber-400 mx-auto"></i>' : '';
                     tbody.innerHTML += `
                         <tr>
-                            <td class="px-5 py-4 font-medium text-slate-900">${opt.option}</td>
-                            <td class="px-5 py-4 text-slate-600">${opt.cost}</td>
-                            <td class="px-5 py-4 text-slate-600">${opt.expectedImpact}</td>
-                            <td class="px-5 py-4 text-slate-600">${opt.risk}</td>
+                            <td class="px-5 py-4 font-medium text-slate-900">${escHtml(opt.option)}</td>
+                            <td class="px-5 py-4 text-slate-600">${escHtml(opt.cost)}</td>
+                            <td class="px-5 py-4 text-slate-600">${escHtml(opt.expectedImpact)}</td>
+                            <td class="px-5 py-4 text-slate-600">${escHtml(opt.risk)}</td>
                             <td class="px-5 py-4">${star}</td>
                         </tr>
                     `;
@@ -962,12 +970,12 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ message: msg, module: activeModule }) // Feature 12: Inject module context
                 });
-                
+                if (!response.ok) throw new Error(`Chat request failed (HTTP ${response.status})`);
                 const data = await response.json();
                 await typeText(aiDiv, data.answer, 8);
                 
                 if (data.generatedTask && data.generatedTask.title) {
-                    aiDiv.innerHTML += `<div class="mt-2.5 p-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 flex items-center gap-2"><i data-lucide="plus-circle" class="w-3.5 h-3.5 text-blue-600"></i> ${data.generatedTask.title}</div>`;
+                    aiDiv.innerHTML += `<div class="mt-2.5 p-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 flex items-center gap-2"><i data-lucide="plus-circle" class="w-3.5 h-3.5 text-blue-600"></i> ${escHtml(data.generatedTask.title)}</div>`;
                     lucide.createIcons();
                 }
             } catch (err) {
@@ -979,7 +987,8 @@
         // Other Features & Utilities
         async function completePriorityAction() {
             try {
-                await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/action/complete`, { method: 'POST' });
+                const actRes = await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/action/complete`, { method: 'POST' });
+                if (!actRes.ok) throw new Error(`Action complete failed (HTTP ${actRes.status})`);
                 initAppEngine(); // Re-fetch to get new action and health score
             } catch(e) { console.error(e); }
         }
@@ -991,18 +1000,19 @@
             
             try {
                 const res = await fetch(`${API_BASE}/api/businesspro/${currentBusinessId}/upload`, { method: 'POST' });
+                if (!res.ok) throw new Error(`Upload failed (HTTP ${res.status})`);
                 const data = await res.json();
                 const bi = data.generatedBI;
                 
                 upDiv.innerHTML = `
                     <div class="bg-emerald-50 border border-emerald-200 p-4 rounded-xl mb-3">
-                        <p class="text-sm font-bold text-emerald-800 flex items-center gap-2"><i data-lucide="check-circle" class="w-4 h-4"></i> ${data.message}</p>
+                        <p class="text-sm font-bold text-emerald-800 flex items-center gap-2"><i data-lucide="check-circle" class="w-4 h-4"></i> ${escHtml(data.message)}</p>
                     </div>
                     <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                        <div class="p-3 bg-white border border-slate-200 rounded-xl"><p class="text-[10px] text-slate-400 font-bold uppercase mb-0.5">Top Segment</p><p class="text-sm font-semibold text-slate-800">${bi.bestCustomerSegment}</p></div>
-                        <div class="p-3 bg-white border border-slate-200 rounded-xl"><p class="text-[10px] text-slate-400 font-bold uppercase mb-0.5">AOV</p><p class="text-sm font-semibold text-slate-800">${bi.averageOrderValue}</p></div>
-                        <div class="p-3 bg-white border border-slate-200 rounded-xl"><p class="text-[10px] text-slate-400 font-bold uppercase mb-0.5">Trend</p><p class="text-sm font-semibold text-emerald-600">${bi.revenueTrend}</p></div>
-                        <div class="p-3 bg-white border border-red-200 rounded-xl sm:col-span-3 bg-red-50/30"><p class="text-[10px] text-red-500 font-bold uppercase mb-0.5">Cost Leakage Detected</p><p class="text-sm font-semibold text-slate-800">${bi.potentialCostLeakage}</p></div>
+                        <div class="p-3 bg-white border border-slate-200 rounded-xl"><p class="text-[10px] text-slate-400 font-bold uppercase mb-0.5">Top Segment</p><p class="text-sm font-semibold text-slate-800">${escHtml(bi.bestCustomerSegment)}</p></div>
+                        <div class="p-3 bg-white border border-slate-200 rounded-xl"><p class="text-[10px] text-slate-400 font-bold uppercase mb-0.5">AOV</p><p class="text-sm font-semibold text-slate-800">${escHtml(bi.averageOrderValue)}</p></div>
+                        <div class="p-3 bg-white border border-slate-200 rounded-xl"><p class="text-[10px] text-slate-400 font-bold uppercase mb-0.5">Trend</p><p class="text-sm font-semibold text-emerald-600">${escHtml(bi.revenueTrend)}</p></div>
+                        <div class="p-3 bg-white border border-red-200 rounded-xl sm:col-span-3 bg-red-50/30"><p class="text-[10px] text-red-500 font-bold uppercase mb-0.5">Cost Leakage Detected</p><p class="text-sm font-semibold text-slate-800">${escHtml(bi.potentialCostLeakage)}</p></div>
                     </div>
                 `;
                 lucide.createIcons();
@@ -1016,11 +1026,11 @@
                     <div class="space-y-4">
                         <div class="p-4 bg-slate-50 rounded-xl border border-slate-100">
                             <h4 class="text-xs font-bold text-blue-600 uppercase tracking-wider mb-1">GST Rules</h4>
-                            <p class="text-sm text-slate-700 font-medium">${c?.gstConsiderations || 'Standard limits'}</p>
+                            <p class="text-sm text-slate-700 font-medium">${escHtml(c?.gstConsiderations || 'Standard limits')}</p>
                         </div>
                         <div class="p-4 bg-slate-50 rounded-xl border border-slate-100">
                             <h4 class="text-xs font-bold text-emerald-600 uppercase tracking-wider mb-1">Udyam Registration</h4>
-                            <p class="text-sm text-slate-700 font-medium">${c?.udyamEligibility || 'Eligible'}</p>
+                            <p class="text-sm text-slate-700 font-medium">${escHtml(c?.udyamEligibility || 'Eligible')}</p>
                         </div>
                     </div>
                     <div>
@@ -1028,8 +1038,8 @@
                         <div class="space-y-3 max-h-64 overflow-y-auto custom-scrollbar pr-2">
                             ${(indiaData.schemes || []).map(s => `
                                 <div class="p-3 bg-white border border-slate-200 rounded-lg">
-                                    <p class="font-bold text-sm text-slate-800">${s.schemeName}</p>
-                                    <p class="text-xs text-slate-500 mt-1">${s.potentialSupportAmount}</p>
+                                    <p class="font-bold text-sm text-slate-800">${escHtml(s.schemeName)}</p>
+                                    <p class="text-xs text-slate-500 mt-1">${escHtml(s.potentialSupportAmount)}</p>
                                 </div>
                             `).join('') || '<p class="text-sm text-slate-500">No schemes matched.</p>'}
                         </div>

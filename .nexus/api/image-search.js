@@ -1,3 +1,5 @@
+import { isSafePublicUrl } from '../../lib/jarvis/security-guardrails.js';
+import { verifyAndLimit } from './auth.js';
 // ============================================================================
 // ARIXAI KEYLESS LIVE IMAGE SEARCH & CORS-SAFE ASSET PROXY — V10
 // Strictly live web image search ONLY — 100% KEYLESS (ZERO external paid API
@@ -693,7 +695,7 @@ function arrayBufferToBase64(buffer) {
  * Fetches an external image server-side with SSRF protection, retry, and LRU caching, returning a CORS-safe data URI.
  */
 export async function proxyImageToDataUri(rawUrl) {
-  if (!isSafeImageUrl(rawUrl)) {
+  if (!isSafeImageUrl(rawUrl) || !isSafePublicUrl(rawUrl)) {
     throw new Error('Blocked unsafe or unsupported image URL');
   }
   if (PROXY_CACHE.has(rawUrl)) {
@@ -704,7 +706,7 @@ export async function proxyImageToDataUri(rawUrl) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const res = await fetchWithTimeout(rawUrl, {
-        redirect: 'follow',
+        redirect: 'manual',
         headers: {
           Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8'
         }
@@ -714,10 +716,35 @@ export async function proxyImageToDataUri(rawUrl) {
         throw new Error(`Image fetch failed with status ${res.status}`);
       }
       const contentType = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      if (!contentType.startsWith('image/')) {
+      if (!contentType.startsWith('image/') || contentType.includes('svg')) {
         throw new Error(`URL did not return an image (got ${contentType || 'unknown'})`);
       }
-      const buf = await res.arrayBuffer();
+      const clHeader = Number(res.headers.get('content-length') || 0);
+      if (clHeader > MAX_PROXY_BYTES) {
+        throw new Error(`Image exceeds maximum allowed size (${clHeader} bytes)`);
+      }
+      let buf;
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let totalBytes = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_PROXY_BYTES) {
+            try { await reader.cancel(); } catch {}
+            throw new Error(`Image exceeds maximum allowed size (${totalBytes} bytes)`);
+          }
+          chunks.push(value);
+        }
+        const merged = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const c of chunks) { merged.set(c, offset); offset += c.byteLength; }
+        buf = merged.buffer;
+      } else {
+        buf = await res.arrayBuffer();
+      }
       if (buf.byteLength === 0 || buf.byteLength > MAX_PROXY_BYTES) {
         throw new Error(`Image size out of bounds (${buf.byteLength} bytes)`);
       }
@@ -745,6 +772,14 @@ export async function proxyImageToDataUri(rawUrl) {
 export default async function handler(req) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204 });
+  }
+
+  const auth = await verifyAndLimit(req, 'none', 'image_search');
+  if (!auth.authorized && !auth.isCreator) {
+    return new Response(JSON.stringify({ error: auth.error || 'Unauthorized' }), {
+      status: auth.status || 401,
+      headers: { 'Content-Type': 'application/json' }
+    });
   }
 
   try {

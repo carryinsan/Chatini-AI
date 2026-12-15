@@ -3,6 +3,58 @@
  * AI Agent Planning & Structured Action Generation Endpoint
  */
 
+import { verifyAndLimit, isVerifiedWebAppOrigin } from './auth.js';
+
+const AGENT_FETCH_TIMEOUT_MS = 20000;
+const AGENT_MAX_UPSTREAM_BYTES = 512 * 1024; // 512 KB cap on upstream LLM response
+const AGENT_MAX_REQUEST_BYTES = 256 * 1024;  // 256 KB cap on incoming request body
+
+function toAuthReq(req) {
+  if (req?.headers && typeof req.headers.get === 'function') return req;
+  const h = new Headers();
+  for (const [k, v] of Object.entries(req?.headers || {})) {
+    if (v !== undefined) h.set(k, Array.isArray(v) ? v.join(', ') : String(v));
+  }
+  const proto = h.get('x-forwarded-proto') || 'https';
+  const host = h.get('host') || 'localhost';
+  const url = String(req?.url || '/').startsWith('http') ? req.url : `${proto}://${host}${req?.url || '/'}`;
+  return { method: req?.method || 'POST', url, headers: h };
+}
+
+async function readBoundedResponseText(response, maxBytes = AGENT_MAX_UPSTREAM_BYTES) {
+  const cl = Number(response.headers?.get?.('content-length') || 0);
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    throw new Error(`Upstream response exceeds ${maxBytes} byte limit`);
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const txt = await response.text();
+    if (new TextEncoder().encode(txt).byteLength > maxBytes) {
+      throw new Error(`Upstream response exceeds ${maxBytes} byte limit`);
+    }
+    return txt;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let total = 0;
+  let out = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        throw new Error(`Upstream response exceeds ${maxBytes} byte limit`);
+      }
+      out += decoder.decode(value, { stream: true });
+    }
+    out += decoder.decode();
+    return out;
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+}
+
 // Allowlisted action types that the model is strictly permitted to output
 const ALLOWED_ACTION_TYPES = new Set([
   "read_page",
@@ -50,11 +102,17 @@ function getGroqApiKeys() {
   return keys;
 }
 
-// Helper: Set standard CORS headers for browser extension & web dashboard
-function setCorsHeaders(res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+// Helper: Set safe origin-verified CORS headers for browser extension & web dashboard
+function setCorsHeaders(req, res) {
+  const authReq = toAuthReq(req);
+  const origin = String(authReq.headers.get("origin") || "").trim();
+  const isExtOrigin = origin.startsWith("chrome-extension://") || origin.startsWith("moz-extension://");
+  if (origin && (isVerifiedWebAppOrigin(authReq) || isExtOrigin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
 }
 
 // Helper: Validate and sanitize structured action from LLM output
@@ -212,67 +270,81 @@ Determine the single next action to execute and return strictly the JSON object:
 // Call Google Gemini API
 async function callGemini(systemPrompt, userPrompt, apiKey) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }]
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AGENT_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }]
+          }
+        ],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: 0.1,
+          maxOutputTokens: 1000
         }
-      ],
-      generationConfig: {
-        responseMimeType: "application/json",
-        temperature: 0.1,
-        maxOutputTokens: 1000
-      }
-    })
-  });
+      })
+    });
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Gemini API error [${response.status}]: ${errorText.slice(0, 150)}`);
+    const rawText = await readBoundedResponseText(response, AGENT_MAX_UPSTREAM_BYTES);
+    if (!response.ok) {
+      throw new Error(`Gemini API error [${response.status}]: ${rawText.slice(0, 150)}`);
+    }
+
+    const result = JSON.parse(rawText);
+    const textOutput = result.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!textOutput) throw new Error("Empty response from Gemini");
+
+    return JSON.parse(textOutput);
+  } finally {
+    clearTimeout(timer);
   }
-
-  const result = await response.json();
-  const textOutput = result.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!textOutput) throw new Error("Empty response from Gemini");
-
-  return JSON.parse(textOutput);
 }
 
 // Call Groq / GPT-OSS API
 async function callGroq(systemPrompt, userPrompt, apiKey) {
   const url = "https://api.groq.com/openai/v1/chat/completions";
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`
-    },
-    body: JSON.stringify({
-      model: "openai/gpt-oss-20b",
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt }
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.1,
-      max_tokens: 1000
-    })
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AGENT_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-20b",
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        response_format: { type: "json_object" },
+        temperature: 0.1,
+        max_tokens: 1000
+      })
+    });
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Groq API error [${response.status}]: ${errorText.slice(0, 150)}`);
+    const rawText = await readBoundedResponseText(response, AGENT_MAX_UPSTREAM_BYTES);
+    if (!response.ok) {
+      throw new Error(`Groq API error [${response.status}]: ${rawText.slice(0, 150)}`);
+    }
+
+    const result = JSON.parse(rawText);
+    const textOutput = result.choices?.[0]?.message?.content;
+    if (!textOutput) throw new Error("Empty response from Groq");
+
+    return JSON.parse(textOutput);
+  } finally {
+    clearTimeout(timer);
   }
-
-  const result = await response.json();
-  const textOutput = result.choices?.[0]?.message?.content;
-  if (!textOutput) throw new Error("Empty response from Groq");
-
-  return JSON.parse(textOutput);
 }
 
 // Router with multi-key pool rotation and cross-provider fallback
@@ -307,7 +379,7 @@ async function routeModelPlanning(systemPrompt, userPrompt) {
 
 // Vercel Serverless Function Handler
 export default async function handler(req, res) {
-  setCorsHeaders(res);
+  setCorsHeaders(req, res);
 
   if (req.method === "OPTIONS") {
     return res.status(200).end();
@@ -320,7 +392,22 @@ export default async function handler(req, res) {
     });
   }
 
+  const auth = await verifyAndLimit(toAuthReq(req), "none", "agent");
+  if (!auth.authorized && !auth.isCreator) {
+    return res.status(auth.status || 401).json({
+      ok: false,
+      error: { code: "UNAUTHORIZED", message: auth.error || "Unauthorized" }
+    });
+  }
+
   try {
+    const rawBodyBytes = new TextEncoder().encode(JSON.stringify(req.body || {})).byteLength;
+    if (rawBodyBytes > AGENT_MAX_REQUEST_BYTES) {
+      return res.status(413).json({
+        ok: false,
+        error: { code: "PAYLOAD_TOO_LARGE", message: "Request payload exceeds 256 KB limit." }
+      });
+    }
     const { taskId, goal, stepIndex, history, pageContext } = req.body || {};
 
     if (!goal || typeof goal !== "string") {
