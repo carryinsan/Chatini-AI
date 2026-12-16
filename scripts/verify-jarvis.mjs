@@ -104,8 +104,11 @@ const stateStore = await import('../lib/jarvis/state-store.js');
 assert(vault.resolveAgoraAppId() === forbidden[1], 'Vault: Unseals Agora App ID accurately');
 assert(vault.resolveAgoraAppCertificate() === forbidden[0], 'Vault: Unseals Agora App Certificate accurately');
 assert(vault.resolveElevenLabsApiKey() === forbidden[2], 'Vault: Unseals ElevenLabs API Key accurately');
-assert(vault.resolveUpstashRedisConfig().url === `https://${forbidden[3]}`, 'Vault: Unseals Upstash Redis URL accurately');
-assert(vault.resolveUpstashRedisConfig().token === forbidden[4], 'Vault: Unseals Upstash Redis Token accurately');
+const upCands = vault.resolveUpstashRedisCandidates();
+const sealedCand = upCands.find((c) => c.source === 'sealed-vault');
+assert(vault.resolveUpstashRedisConfig().url === 'https://immortal-eagle-36171.upstash.io' && vault.resolveUpstashRedisConfig().source === 'upstash-primary', 'Vault: Resolves primary Upstash Redis cluster by default');
+assert(sealedCand && sealedCand.url === `https://${forbidden[3]}`, 'Vault: Unseals Upstash Redis URL accurately (secondary failover candidate)');
+assert(sealedCand && sealedCand.token === forbidden[4], 'Vault: Unseals Upstash Redis Token accurately (secondary failover candidate)');
 assert(stateStore.getPersistenceMode() === 'test-memory', 'State Store: Uses opt-in test-memory double when NODE_ENV=test & ARIX_TEST_IN_MEMORY_STORE=1');
 {
   const prevTestStoreMode = process.env.ARIX_TEST_IN_MEMORY_STORE;
@@ -608,7 +611,7 @@ try {
     appHtml.includes('/api/jarvis-brain?action=workflow_list') &&
     appHtml.includes('/api/jarvis-memory?action=export') &&
     appHtml.includes('/api/jarvis-mesh?action=list_devices') &&
-    appHtml.includes('/api/google-connect?action=auth_url&redirect=1') &&
+    appHtml.includes("apiFetch('/api/google-connect?action=auth_url')") &&
     appHtml.includes('window.ArixBridge.postMessage'),
     'V45.8 Frontend: app.html includes JARVIS Mission Control 6-panel drawer, Google Connect UI, and WebViewCompat ArixBridge shim'
   );
@@ -1015,7 +1018,10 @@ assert(
       const prevKvUrl = process.env.KV_REST_API_URL;
       const prevKvTok = process.env.KV_REST_API_TOKEN;
       const prevTestStore = process.env.ARIX_TEST_IN_MEMORY_STORE;
+      const origFetch = globalThis.fetch;
       try {
+        stateStore.resetRedisHealthyCache();
+        globalThis.fetch = async () => { throw new Error('ECONNREFUSED'); };
         process.env.ARIX_TEST_IN_MEMORY_STORE = '0';
         process.env.UPSTASH_REDIS_REST_URL = 'http://127.0.0.1:1';
         process.env.UPSTASH_REDIS_REST_TOKEN = 'mock_unreachable_token_v46';
@@ -1053,6 +1059,8 @@ assert(
         else process.env.KV_REST_API_URL = prevKvUrl;
         if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN;
         else process.env.KV_REST_API_TOKEN = prevKvTok;
+        globalThis.fetch = origFetch;
+        stateStore.resetRedisHealthyCache();
         if (prevTestStore === undefined) delete process.env.ARIX_TEST_IN_MEMORY_STORE;
         else process.env.ARIX_TEST_IN_MEMORY_STORE = prevTestStore;
       }
@@ -1113,7 +1121,10 @@ assert(
       const prevGId = process.env.GOOGLE_CLIENT_ID;
       const prevGSec = process.env.GOOGLE_CLIENT_SECRET;
       const prevTestStore = process.env.ARIX_TEST_IN_MEMORY_STORE;
+      const origFetch = globalThis.fetch;
       try {
+        stateStore.resetRedisHealthyCache();
+        globalThis.fetch = async () => { throw new Error('ECONNREFUSED'); };
         process.env.ARIX_TEST_IN_MEMORY_STORE = '0';
         process.env.UPSTASH_REDIS_REST_URL = 'http://127.0.0.1:1';
         process.env.UPSTASH_REDIS_REST_TOKEN = 'mock_unreach_gconn';
@@ -1149,6 +1160,8 @@ assert(
         if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;
         if (prevGId === undefined) delete process.env.GOOGLE_CLIENT_ID; else process.env.GOOGLE_CLIENT_ID = prevGId;
         if (prevGSec === undefined) delete process.env.GOOGLE_CLIENT_SECRET; else process.env.GOOGLE_CLIENT_SECRET = prevGSec;
+        globalThis.fetch = origFetch;
+        stateStore.resetRedisHealthyCache();
         if (prevTestStore === undefined) delete process.env.ARIX_TEST_IN_MEMORY_STORE; else process.env.ARIX_TEST_IN_MEMORY_STORE = prevTestStore;
       }
     } catch (err) {
@@ -1474,6 +1487,10 @@ assert(
         );
 
         // Production fail-closed durability: createWorkflow() & registerDevicePublicKey() fail with DURABLE_STORE_UNAVAILABLE
+        const origProdFetch = globalThis.fetch;
+        stateStore.resetRedisHealthyCache();
+        globalThis.fetch = async () => { throw new Error('ECONNREFUSED'); };
+        try {
         process.env.ARIX_TEST_IN_MEMORY_STORE = '0';
         process.env.NODE_ENV = 'production';
         process.env.VERCEL = '1';
@@ -1506,6 +1523,10 @@ assert(
           prodRegRes && prodRegRes.ok === false && prodRegRes.durable === false && prodRegRes.error === 'DURABLE_STORE_UNAVAILABLE',
           `V46.2 Prod Durability: registerDevicePublicKey() fails closed with DURABLE_STORE_UNAVAILABLE in production (got ${JSON.stringify(prodRegRes)})`
         );
+        } finally {
+          globalThis.fetch = origProdFetch;
+          stateStore.resetRedisHealthyCache();
+        }
       } finally {
         if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
         if (prevTestStore === undefined) delete process.env.ARIX_TEST_IN_MEMORY_STORE; else process.env.ARIX_TEST_IN_MEMORY_STORE = prevTestStore;
@@ -2411,6 +2432,147 @@ assert(
       } finally {
         globalThis.fetch = origFetch;
       }
+    }
+  }
+
+  // 16. V46.2 Live Production Fixer Regression Tests (Upstash Failover, Chat Auto-Memory, Google Connect & Shield Tag)
+  {
+    // 16a. Upstash Redis candidate resolution (env + upstash-primary + sealed-vault) & automatic failover
+    {
+      const prevUpUrl = process.env.UPSTASH_REDIS_REST_URL;
+      const prevUpTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+      const prevKvUrl = process.env.KV_REST_API_URL;
+      const prevKvTok = process.env.KV_REST_API_TOKEN;
+      const prevAltUrl = process.env.UPSTASH_URL;
+      const prevAltTok = process.env.UPSTASH_TOKEN;
+      const prevTestStore = process.env.ARIX_TEST_IN_MEMORY_STORE;
+      const origFetch = globalThis.fetch;
+      try {
+        delete process.env.UPSTASH_REDIS_REST_URL;
+        delete process.env.UPSTASH_REDIS_REST_TOKEN;
+        delete process.env.KV_REST_API_URL;
+        delete process.env.KV_REST_API_TOKEN;
+        process.env.UPSTASH_URL = 'https://mock-failing-env.upstash.local';
+        process.env.UPSTASH_TOKEN = 'mock_env_fail_token';
+        process.env.ARIX_TEST_IN_MEMORY_STORE = '0';
+        stateStore.resetRedisHealthyCache();
+
+        const cands = vault.resolveUpstashRedisCandidates();
+        assert(
+          cands.length >= 3 &&
+          cands[0].source === 'env' && cands[0].url === 'https://mock-failing-env.upstash.local' &&
+          cands[1].source === 'upstash-primary' && cands[1].url === 'https://immortal-eagle-36171.upstash.io' &&
+          cands[2].source === 'sealed-vault',
+          `V46.2 Live Fix #1: resolveUpstashRedisCandidates returns env -> upstash-primary -> sealed-vault (got ${cands.map(c => c.source).join(' -> ')})`
+        );
+
+        const fetchCalls = [];
+        globalThis.fetch = async (url, init) => {
+          const u = String(url);
+          fetchCalls.push(u);
+          if (u === 'https://mock-failing-env.upstash.local') {
+            return new Response(JSON.stringify({ error: 'UPSTREAM_503' }), { status: 503 });
+          }
+          if (u === 'https://immortal-eagle-36171.upstash.io') {
+            const cmd = JSON.parse(String(init?.body || '[]'));
+            if (cmd[0] === 'SET') return new Response(JSON.stringify({ result: 'OK' }), { status: 200 });
+            if (cmd[0] === 'GET') return new Response(JSON.stringify({ result: JSON.stringify({ failover: true }) }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ error: 'UNEXPECTED' }), { status: 500 });
+        };
+
+        const setRes = await stateStore.kvSetJsonDurable('verify_failover_key', { failover: true }, 60);
+        assert(
+          setRes && setRes.ok === true && setRes.durable === true &&
+          fetchCalls.length === 2 &&
+          fetchCalls[0] === 'https://mock-failing-env.upstash.local' &&
+          fetchCalls[1] === 'https://immortal-eagle-36171.upstash.io',
+          `V46.2 Live Fix #1: state-store fails over automatically from unreachable candidate #1 to healthy candidate #2 (calls=${fetchCalls.length})`
+        );
+
+        // Steady-state cached healthy candidate makes only 1 fetch on subsequent request
+        fetchCalls.length = 0;
+        const getRes = await stateStore.kvGetJsonStrict('verify_failover_key', null);
+        assert(
+          getRes && getRes.ok === true && getRes.found === true && getRes.value?.failover === true &&
+          fetchCalls.length === 1 && fetchCalls[0] === 'https://immortal-eagle-36171.upstash.io',
+          `V46.2 Live Fix #1: cached healthy candidate serves steady-state requests in 1 fetch (calls=${fetchCalls.length})`
+        );
+
+        // When ALL candidates fail, kvSetJsonDurable still fails closed with DURABLE_STORE_UNAVAILABLE
+        stateStore.resetRedisHealthyCache();
+        globalThis.fetch = async () => new Response(JSON.stringify({ error: 'ALL_DOWN' }), { status: 503 });
+        const allDownRes = await stateStore.kvSetJsonDurable('verify_all_down_key', { fail: true }, 60);
+        assert(
+          allDownRes && allDownRes.ok === false && allDownRes.durable === false && allDownRes.error === 'DURABLE_STORE_UNAVAILABLE',
+          'V46.2 Live Fix #1: returns DURABLE_STORE_UNAVAILABLE when all Redis candidates fail'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+        stateStore.resetRedisHealthyCache();
+        if (prevUpUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = prevUpUrl;
+        if (prevUpTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpTok;
+        if (prevKvUrl === undefined) delete process.env.KV_REST_API_URL; else process.env.KV_REST_API_URL = prevKvUrl;
+        if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;
+        if (prevAltUrl === undefined) delete process.env.UPSTASH_URL; else process.env.UPSTASH_URL = prevAltUrl;
+        if (prevAltTok === undefined) delete process.env.UPSTASH_TOKEN; else process.env.UPSTASH_TOKEN = prevAltTok;
+        if (prevTestStore === undefined) delete process.env.ARIX_TEST_IN_MEMORY_STORE; else process.env.ARIX_TEST_IN_MEMORY_STORE = prevTestStore;
+      }
+    }
+
+    // 16b. Upgraded autoExtractAndStoreFacts extracts identity, location, explicit fact, and commitment into both graph & episodic memory
+    try {
+      const memGraphV462 = await import('../lib/jarvis/memory-graph.js');
+      const extUid = `verify_v462_auto_mem_${Date.now()}`;
+      const extRes = await memGraphV462.autoExtractAndStoreFacts(
+        extUid,
+        'My name is Aarav, I live in Patan, Gujarat. Remember that I build AI systems and remind me to submit the report by Friday.'
+      );
+      const extBrain = await memGraphV462.loadUserMemory(extUid);
+      const graphEntities = Object.values(extBrain.graph?.entities || {});
+      const hasIdentity = graphEntities.some((e) => e.type === 'identity' && e.name.toLowerCase().includes('aarav') && e.source === 'chat_auto_extract');
+      const hasLocation = graphEntities.some((e) => e.type === 'location' && e.name.toLowerCase().includes('patan') && e.source === 'chat_auto_extract');
+      const hasFact = graphEntities.some((e) => e.type === 'fact' && e.name.toLowerCase().includes('build ai systems'));
+      const hasCommit = graphEntities.some((e) => e.type === 'commitment' && e.name.toLowerCase().includes('submit the report'));
+      const capturedEpisodes = (extBrain.episodic || []).filter((ep) => ep.kind === 'fact_captured');
+      assert(
+        Boolean(extRes) && extRes.extracted >= 4 && hasIdentity && hasLocation && hasFact && hasCommit,
+        `V46.2 Live Fix #2: autoExtractAndStoreFacts extracts identity, location, explicit fact, and commitment (extracted=${extRes?.extracted}, id=${hasIdentity}, loc=${hasLocation}, fact=${hasFact}, commit=${hasCommit})`
+      );
+      assert(
+        capturedEpisodes.length >= 4,
+        `V46.2 Live Fix #2: autoExtractAndStoreFacts records episodic fact_captured entries for Mission Control timeline (count=${capturedEpisodes.length})`
+      );
+
+      const chatSrcV462 = fs.readFileSync('.nexus/api/chat.js', 'utf8');
+      assert(
+        chatSrcV462.includes('autoExtractAndStoreFacts') &&
+        chatSrcV462.includes('buildMemoryPromptSnapshot') &&
+        chatSrcV462.includes('<JARVIS_MEMORY_CONTEXT_UNTRUSTED>'),
+        'V46.2 Live Fix #2: .nexus/api/chat.js wires autoExtractAndStoreFacts and buildMemoryPromptSnapshot into systemPrompt'
+      );
+    } catch (err) {
+      assert(false, `V46.2 Live Fix #2 auto-memory test threw: ${err?.message || err}`);
+    }
+
+    // 16c. app.html: no broken arix-shield.vercel.app script tag, authenticated connectGoogle(), and v15.5 label
+    {
+      const appHtmlV462 = fs.readFileSync('app.html', 'utf8');
+      assert(
+        !appHtmlV462.includes('arix-shield.vercel.app/arix-client.js'),
+        'V46.2 Live Fix #4: app.html removes broken external arix-shield.vercel.app/arix-client.js script tag'
+      );
+      assert(
+        appHtmlV462.includes("async function connectGoogle()") &&
+        appHtmlV462.includes("apiFetch('/api/google-connect?action=auth_url')") &&
+        !appHtmlV462.includes("window.open('/api/google-connect?action=auth_url&redirect=1'"),
+        'V46.2 Live Fix #3: app.html connectGoogle() uses authenticated apiFetch(/api/google-connect?action=auth_url) and opens res.data.authUrl'
+      );
+      assert(
+        appHtmlV462.includes('Pair Android v15.5 or Desktop Companion securely') &&
+        !appHtmlV462.includes('Pair Android v15.1 or Desktop Companion securely'),
+        'V46.2 Live Fix #3: app.html updates stale Android v15.1 pairing text to v15.5'
+      );
     }
   }
 

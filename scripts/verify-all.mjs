@@ -235,7 +235,7 @@ assert(extContentJs.includes('escapeHtml(payload.modelId'), 'chrome-extension/co
 
 // 9. app.html security, UX, sync, KaTeX, v5/v6 bridge, and Defect #7/#8/#9/#11/#12/#14/#19/#20/#21/#22 checks
 const appHtml = appHtmlRaw;
-assert(appHtml.includes('data-arix-key="ARIX_LIVE_mA-MAi0JwUlclNWQdoc0pW_i"'), 'Hardcoded Arix API key preserved in app.html');
+assert(!appHtml.includes('arix-shield.vercel.app/arix-client.js'), 'Broken external arix-shield.vercel.app script tag removed from app.html');
 assert(!appHtml.includes('Live Custom UI'), 'app.html does not output "Live Custom UI" label in chat');
 assert(appHtml.includes('renderMathInElement') && appHtml.includes('auto-render.min.js'), 'KaTeX auto-render injected into <arix_canvas>');
 assert(!appHtml.includes('${t.task}'), 'Sentinel task rendering does not interpolate t.task into innerHTML');
@@ -1621,7 +1621,7 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     assert(
       appHtmlV458.includes('jarvis-mission-control-drawer') &&
       appHtmlV458.includes('window.ArixBridge.postMessage') &&
-      appHtmlV458.includes('/api/google-connect?action=auth_url&redirect=1'),
+      appHtmlV458.includes("apiFetch('/api/google-connect?action=auth_url')"),
       'V45.8 Frontend: app.html contains JARVIS Mission Control drawer, Google Connect UI, and WebViewCompat bridge shim'
     );
   }
@@ -2085,7 +2085,10 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
       const prevKvUrl = process.env.KV_REST_API_URL;
       const prevKvTok = process.env.KV_REST_API_TOKEN;
       const prevTestStore = process.env.ARIX_TEST_IN_MEMORY_STORE;
+      const origFetch = globalThis.fetch;
       try {
+        stateStore.resetRedisHealthyCache();
+        globalThis.fetch = async () => { throw new Error('ECONNREFUSED'); };
         process.env.ARIX_TEST_IN_MEMORY_STORE = '0';
         process.env.UPSTASH_REDIS_REST_URL = 'http://127.0.0.1:1';
         process.env.UPSTASH_REDIS_REST_TOKEN = 'mock_unreachable_token_v46';
@@ -2123,6 +2126,8 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
         else process.env.KV_REST_API_URL = prevKvUrl;
         if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN;
         else process.env.KV_REST_API_TOKEN = prevKvTok;
+        globalThis.fetch = origFetch;
+        stateStore.resetRedisHealthyCache();
         if (prevTestStore === undefined) delete process.env.ARIX_TEST_IN_MEMORY_STORE;
         else process.env.ARIX_TEST_IN_MEMORY_STORE = prevTestStore;
       }
@@ -2183,7 +2188,10 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
       const prevGId = process.env.GOOGLE_CLIENT_ID;
       const prevGSec = process.env.GOOGLE_CLIENT_SECRET;
       const prevTestStore = process.env.ARIX_TEST_IN_MEMORY_STORE;
+      const origFetch = globalThis.fetch;
       try {
+        stateStore.resetRedisHealthyCache();
+        globalThis.fetch = async () => { throw new Error('ECONNREFUSED'); };
         process.env.ARIX_TEST_IN_MEMORY_STORE = '0';
         process.env.UPSTASH_REDIS_REST_URL = 'http://127.0.0.1:1';
         process.env.UPSTASH_REDIS_REST_TOKEN = 'mock_unreach_gconn';
@@ -2219,6 +2227,8 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
         if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;
         if (prevGId === undefined) delete process.env.GOOGLE_CLIENT_ID; else process.env.GOOGLE_CLIENT_ID = prevGId;
         if (prevGSec === undefined) delete process.env.GOOGLE_CLIENT_SECRET; else process.env.GOOGLE_CLIENT_SECRET = prevGSec;
+        globalThis.fetch = origFetch;
+        stateStore.resetRedisHealthyCache();
         if (prevTestStore === undefined) delete process.env.ARIX_TEST_IN_MEMORY_STORE; else process.env.ARIX_TEST_IN_MEMORY_STORE = prevTestStore;
       }
     } catch (err) {

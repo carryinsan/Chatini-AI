@@ -121,8 +121,6 @@
 <script type="module" src="./lib/paid.js"></script>
 <!-- Arix App Updates -->
 <script src="./lib/updates.js"></script>
-<!-- ArixShield Telemetry & Proof-of-Possession -->
-<script src="https://arix-shield.vercel.app/arix-client.js" data-arix-key="ARIX_LIVE_mA-MAi0JwUlclNWQdoc0pW_i" defer></script>
 
 <!-- Global Quota Interceptor Logic. -->
 <script>
@@ -16662,7 +16660,7 @@ window.toggleRightSidebar = function(forceOpen) {
         <div class="flex items-center justify-between gap-2">
           <div>
             <div class="text-xs font-extrabold text-slate-900">Device Pairing</div>
-            <div class="text-[11px] text-slate-500">Pair Android v15.1 or Desktop Companion securely</div>
+            <div class="text-[11px] text-slate-500">Pair Android v15.5 or Desktop Companion securely</div>
           </div>
           <button id="jmc-gen-pairing-btn" type="button" class="jmc-btn jmc-btn-primary" onclick="window.ArixJarvisMissionControl.generatePairingCode()">Generate Pairing Code</button>
         </div>
@@ -17096,9 +17094,31 @@ window.ArixJarvisMissionControl = (function() {
     }
   }
 
-  function connectGoogle() {
-    pushTimeline('Google Connect', 'Opening Google OAuth authorization...');
-    window.open('/api/google-connect?action=auth_url&redirect=1', '_blank', 'noopener,noreferrer');
+  async function connectGoogle() {
+    var detail = document.getElementById('jmc-google-status-detail');
+    pushTimeline('Google Connect', 'Requesting authenticated Google OAuth link...');
+    try {
+      var res = await apiFetch('/api/google-connect?action=auth_url');
+      if (!res.ok || !res.data || !res.data.authUrl) {
+        var errMsg = (res && res.data && res.data.error) || 'Could not start Google Workspace connection. Please sign in and try again.';
+        if (detail) detail.textContent = errMsg;
+        if (typeof showToast === 'function') showToast(errMsg);
+        pushTimeline('Google Connect Failed', errMsg);
+        return;
+      }
+      pushTimeline('Google Connect', 'Opening Google OAuth authorization...');
+      window.open(res.data.authUrl, '_blank', 'noopener,noreferrer');
+      var onReturnFocus = function() {
+        window.removeEventListener('focus', onReturnFocus);
+        refreshGoogle();
+      };
+      window.addEventListener('focus', onReturnFocus, { once: true });
+    } catch (_) {
+      var netErr = 'Network error starting Google Workspace connection.';
+      if (detail) detail.textContent = netErr;
+      if (typeof showToast === 'function') showToast(netErr);
+      pushTimeline('Google Connect Failed', netErr);
+    }
   }
 
   async function syncGoogle() {
