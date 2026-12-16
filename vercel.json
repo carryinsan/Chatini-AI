@@ -171,7 +171,7 @@
       "schedule": "0 0 * * *"
     },
     {
-      "path": "/api/jarvis-memory?action=sleep_consolidation&userId=owner",
+      "path": "/api/jarvis-memory?action=sleep_consolidation_all",
       "schedule": "0 2 * * *"
     }
   ]

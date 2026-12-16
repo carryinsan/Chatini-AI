@@ -24,6 +24,9 @@ import { buildCompactDeviceDirective, ARIX_TOOL_SELECTION_GUIDE, ARIX_ANDROID_PE
  */
 
 import { enforceAiEndpointAccess } from './auth.js';
+import { buildLiveGoogleContextForPrompt } from '../../lib/jarvis/google-connectors.js';
+import { resolveAuthenticatedUserId, sanitizeUserId, verifyAuthNotRevoked } from '../../lib/jarvis/auth-guard.js';
+import { authenticateArixSession } from './otp.js';
 import {
   getStorageMode,
   safeOwnerId,
@@ -3373,8 +3376,28 @@ export default async function handler(req) {
         });
       }
 
+      let pilotGoogleContext = '';
+      try {
+        let pUid = '';
+        const devAuth = resolveAuthenticatedUserId(req, body?.userId || '', '');
+        if (devAuth.ok && devAuth.authenticated && devAuth.userId) {
+          const rev = await verifyAuthNotRevoked(devAuth).catch(() => ({ ok: true }));
+          if (rev.ok) pUid = devAuth.userId;
+        }
+        if (!pUid) {
+          const sess = await authenticateArixSession(req).catch(() => null);
+          if (sess?.authenticated && (sess.user?.id || sess.user?.uid)) {
+            pUid = sanitizeUserId(sess.user.id || sess.user.uid, '');
+          }
+        }
+        if (pUid) {
+          const gCtx = await buildLiveGoogleContextForPrompt(pUid, goal || '');
+          if (gCtx && gCtx.trim()) pilotGoogleContext = `\n\n${gCtx.trim()}`;
+        }
+      } catch { /* non-blocking live Google context */ }
+
       const res = await handlePlan({
-        goal: (goal || 'Analyze the attached files and prepare a clear deliverable.')
+        goal: (goal || 'Analyze the attached files and prepare a clear deliverable.') + pilotGoogleContext
           + buildCompactDeviceDirective(body?.deviceCapabilities, body?.deviceContext)
           + (() => {
               const langCode = String(body?.appLanguage || 'en').toLowerCase();

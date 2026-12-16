@@ -9,6 +9,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const syntaxOnly = process.argv.includes('--syntax-only');
 
+// V46.2: Deterministic offline test isolation (opt-in test-only in-memory store double; never active in production/Vercel)
+process.env.NODE_ENV = 'test';
+process.env.ARIX_TEST_IN_MEMORY_STORE = '1';
+delete process.env.VERCEL;
+
 let passed = 0;
 let failed = 0;
 
@@ -359,7 +364,7 @@ if (fs.existsSync(v5ModPath)) {
 
 // 12. V7 Release Metadata, 19 Bug Regressions, 3 Screenshot UI Fixes & 11 V7 Flagship Unit Tests
 const pkgJson = JSON.parse(read('package.json'));
-assert(pkgJson.version === '11.0.0', 'Bug #19: package.json version matches Oracle 11.0 (11.0.0)');
+assert(pkgJson.version === '46.2.0', 'Bug #19: package.json version matches Arix JARVIS V46.2 (46.2.0)');
 
 // Bug #1: Consistent privacy enforcement across persistProfile, saveProfileSafe & cloudEnabled
 assert(appHtml.includes("localStorage.removeItem('Arix_user_profile')"), 'Bug #1: Disabling local_persistence deletes stored local profile');
@@ -1241,7 +1246,7 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     const tokRes = await agoraApi.default(new Request('https://arix.local/api/agora-rtc', {
       method: 'POST',
       headers: v38AuthHeaders,
-      body: JSON.stringify({ action: 'session', userId: 'tester', channelName: 'jarvis_live' })
+      body: JSON.stringify({ action: 'session', userId: 'tester', channelName: `jarvis_live_v38_${Date.now()}` })
     }));
     const tokJson = await tokRes.json();
     assert(tokRes.status === 200 && tokJson.ok && tokJson.token.startsWith('007'), 'V38: POST /api/agora-rtc?action=session mints live 007 token');
@@ -1288,7 +1293,7 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     const meshReg = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
       method: 'POST',
       headers: v38AuthHeaders,
-      body: JSON.stringify({ action: 'register_device', userId: 'v38_mesh', deviceId: 'pc_1', platform: 'desktop', name: 'Work Laptop' })
+      body: JSON.stringify({ action: 'register_device', userId: 'tester', deviceId: 'verify_all_dev', platform: 'desktop', name: 'Work Laptop' })
     }));
     assert((await meshReg.json()).ok === true, 'V38: Multi-device mesh registers desktop companion');
 
@@ -1414,5 +1419,1075 @@ Analyze the probability of the Consortium flipping vs withdrawing vs keeping con
     assert(anHtml.includes('\\u2028') && anHtml.includes('\\u2029') && anHtml.includes('\\u003C'), 'V45.7 XSS: analytics.html escJsArg escapes control/script-breakout characters');
   }
 
-console.log(`Verification complete: ${passed} passed, ${failed} failed.`);
+// =========================================================================
+  // V45.8 (v15.1) HARDENED BEHAVIORAL, SECURITY & MISSION CONTROL REGRESSION TESTS
+  // =========================================================================
+  {
+    const authGuard = await import('../lib/jarvis/auth-guard.js');
+    const meshApi = await import('../.nexus/api/jarvis-mesh.js');
+    const brainApi = await import('../.nexus/api/jarvis-brain.js');
+    const workflowsMod = await import('../lib/jarvis/durable-workflows.js');
+    const googleConn = await import('../lib/jarvis/google-connectors.js');
+
+    // 1. auth-guard.js jti generation + revokeDeviceToken / revokeDevice / isTokenOrDeviceRevoked
+    try {
+      const revUid = `verify_all_rev_${Date.now()}`;
+      const tokA = authGuard.issueSignedDeviceToken(revUid, 'dev_a');
+      const verA = authGuard.verifySignedDeviceToken(tokA);
+      const payloadA = JSON.parse(Buffer.from(tokA.split('.')[1], 'base64url').toString('utf8'));
+      const jtiA = verA.jti || payloadA.jti;
+      assert(verA.valid === true && typeof jtiA === 'string' && jtiA.length >= 8, 'V45.8 Auth Guard: issueSignedDeviceToken generates unique jti');
+      assert(
+        typeof authGuard.revokeDeviceToken === 'function' &&
+        typeof authGuard.revokeDevice === 'function' &&
+        typeof authGuard.isTokenOrDeviceRevoked === 'function',
+        'V45.8 Auth Guard: exports revokeDeviceToken, revokeDevice, isTokenOrDeviceRevoked'
+      );
+      if (typeof authGuard.isTokenOrDeviceRevoked === 'function') {
+        const pre = await authGuard.isTokenOrDeviceRevoked({ jti: jtiA, userId: revUid, deviceId: 'dev_a' });
+        assert((typeof pre === 'boolean' ? pre : Boolean(pre?.revoked)) === false, 'V45.8 Auth Guard: newly issued token is not revoked');
+        await authGuard.revokeDeviceToken(jtiA, 600);
+        const postTok = await authGuard.isTokenOrDeviceRevoked({ jti: jtiA, userId: revUid, deviceId: 'dev_a' });
+        assert((typeof postTok === 'boolean' ? postTok : Boolean(postTok?.revoked)) === true, 'V45.8 Auth Guard: revokeDeviceToken marks jti revoked');
+
+        const tokB = authGuard.issueSignedDeviceToken(revUid, 'dev_b');
+        const verB = authGuard.verifySignedDeviceToken(tokB);
+        await authGuard.revokeDevice(revUid, 'dev_b', 600);
+        const postDev = await authGuard.isTokenOrDeviceRevoked({ jti: verB.jti || '', userId: revUid, deviceId: 'dev_b' });
+        assert((typeof postDev === 'boolean' ? postDev : Boolean(postDev?.revoked)) === true, 'V45.8 Auth Guard: revokeDevice revokes device tokens');
+      }
+    } catch (err) {
+      assert(false, `V45.8 Auth Guard test threw: ${err?.message || err}`);
+    }
+
+    // 2. jarvis-mesh.js device-token binding (403 cross-device poll/ack) + pairing code creation/claim
+    try {
+      const meshUid = `verify_all_mesh_${Date.now()}`;
+      const tokA = authGuard.issueSignedDeviceToken(meshUid, 'dev_A');
+      const headersA = { 'Content-Type': 'application/json', Authorization: `Bearer ${tokA}`, 'X-Arix-Device-Id': 'dev_A' };
+      const disp = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+        method: 'POST',
+        headers: headersA,
+        body: JSON.stringify({ action: 'dispatch', targetDeviceId: 'dev_B', commandType: 'open_app', payload: { app: 'notes' } })
+      }));
+      const dispJson = await disp.json();
+      const cmdId = dispJson?.command?.id;
+      assert(disp.status === 200 && Boolean(cmdId), 'V45.8 Mesh: dispatches command for dev_B');
+
+      const pollCross = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh?action=poll&deviceId=dev_B', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${tokA}`, 'X-Arix-Device-Id': 'dev_A' }
+      }));
+      assert(pollCross.status === 403, 'V45.8 Mesh: blocks cross-device poll with 403');
+
+      const ackCross = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+        method: 'POST',
+        headers: headersA,
+        body: JSON.stringify({ action: 'ack', commandId: cmdId, deviceId: 'dev_A', result: { ok: true, operation: 'open_app' } })
+      }));
+      assert(ackCross.status === 403, 'V45.8 Mesh: blocks cross-device ack with 403');
+
+      const pairRes = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authGuard.getWorkerPushHeaders() },
+        body: JSON.stringify({ action: 'create_pairing_code', userId: meshUid, platform: 'android' })
+      }));
+      const pairJson = await pairRes.json();
+      const code = pairJson?.code || pairJson?.pairingCode;
+      assert(pairRes.status === 200 && pairJson.ok === true && typeof code === 'string' && code.length >= 6, 'V45.8 Mesh: create_pairing_code succeeds');
+      if (code) {
+        const claimRes = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'claim_pairing_code', code, pairingCode: code, deviceId: 'paired_dev_v151', platform: 'android' })
+        }));
+        const claimJson = await claimRes.json();
+        assert(claimRes.status === 200 && claimJson.ok === true && typeof claimJson.deviceToken === 'string' && claimJson.deviceToken.startsWith('arix1.'),
+          'V45.8 Mesh: claim_pairing_code mints signed arix1 device token');
+      }
+    } catch (err) {
+      assert(false, `V45.8 Mesh test threw: ${err?.message || err}`);
+    }
+
+    // 3. jarvis-brain.js workflow_resume denies unregistered actions & returns AWAITING_DEVICE_ACK for queued device commands
+    try {
+      const ownerTok = authGuard.issueSignedDeviceToken('owner', 'verify_all_dev');
+      const ownerHdrs = { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerTok}` };
+
+      const wfBad = await workflowsMod.createWorkflow({
+        userId: 'owner',
+        title: 'V45.8 Deny Unregistered',
+        goal: 'Deny unregistered action',
+        steps: [{ name: 'bad_step', action: 'unregistered_fake_tool_v458', params: {} }]
+      });
+      const badRes = await brainApi.default(new Request('https://arix.local/api/jarvis-brain', {
+        method: 'POST',
+        headers: ownerHdrs,
+        body: JSON.stringify({ action: 'workflow_resume', workflowId: wfBad.id })
+      }));
+      const badJson = await badRes.json();
+      assert(
+        badRes.status === 403 && badJson.error === 'DENIED_UNREGISTERED_ACTION' && badJson.verified === false && badJson.workflow?.status !== 'COMPLETED',
+        'V45.8 Brain: workflow_resume denies unregistered actions with DENIED_UNREGISTERED_ACTION'
+      );
+
+      const wfDev = await workflowsMod.createWorkflow({
+        userId: 'owner',
+        title: 'V45.8 Device Ack Workflow',
+        goal: 'Queue device command',
+        steps: [{ name: 'phone_step', action: 'phone_mesh_action', params: { commandType: 'open_app', targetDeviceId: 'verify_all_dev' } }]
+      });
+      const devRes = await brainApi.default(new Request('https://arix.local/api/jarvis-brain', {
+        method: 'POST',
+        headers: ownerHdrs,
+        body: JSON.stringify({ action: 'workflow_resume', workflowId: wfDev.id })
+      }));
+      const devJson = await devRes.json();
+      assert(
+        devRes.status === 200 && devJson.awaitingDeviceAck === true && devJson.verified === false && devJson.workflow?.status === 'AWAITING_DEVICE_ACK',
+        'V45.8 Brain: workflow_resume returns AWAITING_DEVICE_ACK for queued device commands'
+      );
+    } catch (err) {
+      assert(false, `V45.8 Brain workflow_resume test threw: ${err?.message || err}`);
+    }
+
+    // 4. lib/jarvis/state-machine.js 14 canonical states + recordJarvisActivity / getJarvisActivityState
+    try {
+      const smPath = path.join(ROOT, 'lib/jarvis/state-machine.js');
+      assert(fs.existsSync(smPath), 'V45.8 State Machine: lib/jarvis/state-machine.js exists');
+      if (fs.existsSync(smPath)) {
+        const sm = await import('../lib/jarvis/state-machine.js');
+        const list = Array.isArray(sm.JARVIS_STATES)
+          ? sm.JARVIS_STATES
+          : (sm.JARVIS_STATES && typeof sm.JARVIS_STATES === 'object' ? Object.values(sm.JARVIS_STATES) : (Array.isArray(sm.CANONICAL_STATES) ? sm.CANONICAL_STATES : []));
+        assert(list.length === 14, `V45.8 State Machine: defines 14 canonical states (found ${list.length})`);
+        assert(typeof sm.recordJarvisActivity === 'function' && typeof sm.getJarvisActivityState === 'function',
+          'V45.8 State Machine: exports recordJarvisActivity & getJarvisActivityState');
+        const uid = `verify_all_sm_${Date.now()}`;
+        await sm.recordJarvisActivity(uid, 'RESEARCHING', 'V45.8 state check');
+        const st = await sm.getJarvisActivityState(uid);
+        assert(st && (st.state === 'RESEARCHING' || st.currentState === 'RESEARCHING'), 'V45.8 State Machine: persists RESEARCHING state');
+      }
+    } catch (err) {
+      assert(false, `V45.8 State Machine test threw: ${err?.message || err}`);
+    }
+
+    // 5. lib/jarvis/personality/personality-core.js composed/honest tone selection
+    try {
+      const persPath = path.join(ROOT, 'lib/jarvis/personality/personality-core.js');
+      assert(fs.existsSync(persPath), 'V45.8 Personality: lib/jarvis/personality/personality-core.js exists');
+      if (fs.existsSync(persPath)) {
+        const pers = await import('../lib/jarvis/personality/personality-core.js');
+        const fn = pers.selectTone || pers.selectPersonalityTone || pers.getToneProfile || pers.buildPersonalityPrompt;
+        assert(typeof fn === 'function', 'V45.8 Personality: exports tone selection function');
+        const res = fn({ state: 'ERROR', urgency: 'high', failed: true, verified: false, userMessage: 'What failed?' });
+        const serialized = typeof res === 'string' ? res : JSON.stringify(res || {});
+        assert(serialized.length > 0 && /composed|honest|calm|direct|verify|transparent|clear/i.test(serialized),
+          'V45.8 Personality: selects composed/honest tone');
+      }
+    } catch (err) {
+      assert(false, `V45.8 Personality test threw: ${err?.message || err}`);
+    }
+
+    // 6. lib/jarvis/google-connectors.js buildLiveGoogleContextForPrompt & chat.js / agora-rtc.js / jarvis-brain.js wiring
+    assert(typeof googleConn.buildLiveGoogleContextForPrompt === 'function', 'V45.8 Google Connectors: exports buildLiveGoogleContextForPrompt');
+    assert(read('.nexus/api/chat.js').includes('buildLiveGoogleContextForPrompt'), 'V45.8 Wiring: chat.js uses buildLiveGoogleContextForPrompt');
+    assert(read('.nexus/api/agora-rtc.js').includes('buildLiveGoogleContextForPrompt'), 'V45.8 Wiring: agora-rtc.js uses buildLiveGoogleContextForPrompt');
+    assert(read('.nexus/api/jarvis-brain.js').includes('buildLiveGoogleContextForPrompt'), 'V45.8 Wiring: jarvis-brain.js uses buildLiveGoogleContextForPrompt');
+
+    // 7. desktop-companion/arix-desktop-daemon.mjs ARIX_ALLOW_SCREENSHOT & ARIX_ALLOW_CLIPBOARD opt-in guards
+    const daemonSrcV458 = read('desktop-companion/arix-desktop-daemon.mjs');
+    assert(daemonSrcV458.includes('ARIX_ALLOW_SCREENSHOT') && daemonSrcV458.includes('ARIX_ALLOW_CLIPBOARD'),
+      'V45.8 Desktop Companion: enforces ARIX_ALLOW_SCREENSHOT and ARIX_ALLOW_CLIPBOARD opt-in guards');
+
+    // 8. app.html inline <script> syntax verification via vm.Script + Mission Control & WebViewCompat shim
+    const appHtmlV458 = read('app.html');
+    const scriptRegex = /<script(?![^>]*\bsrc\s*=)(?![^>]*type\s*=\s*["'](?:application\/(?:ld\+)?json|importmap|text\/template)["'])[^>]*>([\s\S]*?)<\/script>/gi;
+    let smMatch;
+    let inlineScripts = 0;
+    let inlineErrors = 0;
+    while ((smMatch = scriptRegex.exec(appHtmlV458)) !== null) {
+      const code = smMatch[1].trim();
+      if (!code) continue;
+      inlineScripts++;
+      try {
+        new vm.Script(code, { filename: `app.html#script-${inlineScripts}` });
+      } catch (err) {
+        inlineErrors++;
+        console.error(`FAIL: app.html inline script #${inlineScripts} syntax error:`, err.message);
+      }
+    }
+    assert(inlineScripts > 0 && inlineErrors === 0, `V45.8 Frontend: all ${inlineScripts} inline <script> blocks in app.html parse with 0 syntax errors`);
+    assert(
+      appHtmlV458.includes('jarvis-mission-control-drawer') &&
+      appHtmlV458.includes('window.ArixBridge.postMessage') &&
+      appHtmlV458.includes('/api/google-connect?action=auth_url&redirect=1'),
+      'V45.8 Frontend: app.html contains JARVIS Mission Control drawer, Google Connect UI, and WebViewCompat bridge shim'
+    );
+  }
+
+
+  // =========================================================================
+  // V45.9 (v15.2) BEHAVIORAL, DURABILITY, SECURITY & POSTCONDITION REGRESSION TESTS
+  // =========================================================================
+  {
+    const stateStore = await import('../lib/jarvis/state-store.js');
+    const authGuard = await import('../lib/jarvis/auth-guard.js');
+    const meshApi = await import('../.nexus/api/jarvis-mesh.js');
+    const workflowsMod = await import('../lib/jarvis/durable-workflows.js');
+    const memGraph = await import('../lib/jarvis/memory-graph.js');
+    const updatesApi = await import('../.nexus/api/updates.js');
+
+    // 1. updates.js APK manifest v15.2 / 152 / 15.2-V45.9-VERIFIED
+    try {
+      const apkRes = await updatesApi.default(new Request('https://arix.local/api/updates?action=apk_manifest', { method: 'GET' }));
+      const apkJson = await apkRes.json();
+      assert(
+        apkJson.ok === true && Number(apkJson.versionCode) === 155 && apkJson.versionName === '15.5-V46.2',
+        `V46.2 Updates API: apk_manifest returns versionCode 155 & 15.5-V46.2 (got ${apkJson.versionCode}/${apkJson.versionName})`
+      );
+    } catch (err) {
+      assert(false, `V45.9 Updates API test threw: ${err?.message || err}`);
+    }
+
+    // 2. state-store.js: kvSetJsonDurable & kvGetJsonStrict
+    try {
+      assert(
+        typeof stateStore.kvSetJsonDurable === 'function' && typeof stateStore.kvGetJsonStrict === 'function',
+        'V45.9 State Store: exports kvSetJsonDurable and kvGetJsonStrict'
+      );
+      if (typeof stateStore.kvSetJsonDurable === 'function' && typeof stateStore.kvGetJsonStrict === 'function') {
+        const k = `verify_v459_durable:${Date.now()}`;
+        const setRes = await stateStore.kvSetJsonDurable(k, { ok: true, v: '45.9' }, 60);
+        const setOk = setRes === true || Boolean(setRes?.ok);
+        const strictRes = await stateStore.kvGetJsonStrict(k, null);
+        const strictVal = (strictRes && typeof strictRes === 'object' && 'value' in strictRes) ? strictRes.value : strictRes;
+        assert(setOk && strictVal?.v === '45.9', 'V45.9 State Store: kvSetJsonDurable & kvGetJsonStrict round-trip succeeds');
+        await stateStore.kvDelete(k).catch(() => {});
+      }
+    } catch (err) {
+      assert(false, `V45.9 State Store test threw: ${err?.message || err}`);
+    }
+
+    // 3. jarvis-brain.js: fail-closed verifyAuthNotRevoked + string queryText + no \x08 backspace bytes
+    {
+      const brainSrc = read('.nexus/api/jarvis-brain.js');
+      assert(
+        !brainSrc.includes('.catch(() => ({ ok: true }))'),
+        'V45.9 Brain: NO fail-open .catch(() => ({ ok: true })) on verifyAuthNotRevoked'
+      );
+      assert(
+        (brainSrc.includes('buildLiveGoogleContextForPrompt(userId, queryText)') || brainSrc.includes("buildLiveGoogleContextForPrompt(userId, String(queryText || ''))")) &&
+        !brainSrc.includes('buildLiveGoogleContextForPrompt(userId, { query: queryText })'),
+        'V45.9 Brain: buildLiveGoogleContextForPrompt passes string queryText (no { query: queryText } bug)'
+      );
+      assert(
+        !brainSrc.includes('\x08'),
+        'V45.9 Brain: zero literal \x08 backspace bytes in regexes'
+      );
+    }
+
+    // 4. jarvis-mesh.js: poll with device_token omits devices, invalid ack -> 400 INVALID_ACK_RECEIPT, ws_ticket -> wst_
+    try {
+      const uid = `verify_all_v459_mesh_${Date.now()}`;
+      const devTok = authGuard.issueSignedDeviceToken(uid, 'dev_v459');
+      const devHdrs = { 'Content-Type': 'application/json', Authorization: `Bearer ${devTok}`, 'X-Arix-Device-Id': 'dev_v459' };
+
+      const pollRes = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh?action=poll&deviceId=dev_v459', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${devTok}`, 'X-Arix-Device-Id': 'dev_v459' }
+      }));
+      const pollJson = await pollRes.json();
+      assert(
+        pollRes.status === 200 && pollJson.ok === true && !('devices' in pollJson),
+        'V45.9 Mesh: GET ?action=poll with device_token omits devices list'
+      );
+
+      const dispRes = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+        method: 'POST',
+        headers: devHdrs,
+        body: JSON.stringify({ action: 'dispatch', targetDeviceId: 'dev_v459', commandType: 'system_stats', payload: {} })
+      }));
+      const dispJson = await dispRes.json();
+      const cmdId = dispJson?.command?.id;
+      const badAckRes = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+        method: 'POST',
+        headers: devHdrs,
+        body: JSON.stringify({ action: 'ack', commandId: cmdId, deviceId: 'dev_v459', result: { note: 'missing boolean ok' } })
+      }));
+      const badAckJson = await badAckRes.json();
+      assert(
+        badAckRes.status === 400 && badAckJson.error === 'INVALID_ACK_RECEIPT',
+        `V45.9 Mesh: POST action=ack without boolean result.ok returns 400 INVALID_ACK_RECEIPT (got ${badAckRes.status}/${badAckJson.error})`
+      );
+
+      const ticketRes = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+        method: 'POST',
+        headers: devHdrs,
+        body: JSON.stringify({ action: 'ws_ticket', platform: 'desktop' })
+      }));
+      const ticketJson = await ticketRes.json();
+      const ticketStr = String(ticketJson?.ticket || ticketJson?.wsTicket || '');
+      assert(
+        ticketRes.status === 200 && ticketJson.ok === true && ticketStr.startsWith('wst_'),
+        `V45.9 Mesh: POST action=ws_ticket returns wst_ single-use ticket (got ${ticketRes.status}/${ticketStr.slice(0, 12)})`
+      );
+    } catch (err) {
+      assert(false, `V45.9 Mesh behavioral test threw: ${err?.message || err}`);
+    }
+
+    // 5. durable-workflows.js: updateWorkflowStep COMPLETED without explicit verified:true defaults to verified:false
+    try {
+      const wf = await workflowsMod.createWorkflow({
+        userId: `verify_all_v459_wf_${Date.now()}`,
+        title: 'V45.9 Unverified Step Default Test',
+        steps: [{ name: 'step_one', action: 'noop' }]
+      });
+      const updated = await workflowsMod.updateWorkflowStep(wf.id, 0, { status: 'COMPLETED', output: { ok: true } });
+      assert(
+        updated?.steps?.[0]?.verified === false,
+        `V45.9 Workflows: updateWorkflowStep COMPLETED without explicit verified:true defaults to verified:false (got ${updated?.steps?.[0]?.verified})`
+      );
+    } catch (err) {
+      assert(false, `V45.9 Workflows behavioral test threw: ${err?.message || err}`);
+    }
+
+    // 6. memory-graph.js: fencing token monotonic increment & stale-writer guard
+    try {
+      const mgUid = `verify_all_v459_mg_${Date.now()}`;
+      const lock1 = await memGraph.acquireUserMemoryLock(mgUid);
+      const ft1 = Number(lock1?.fencingToken || 0);
+      if (lock1?.token) await memGraph.releaseUserMemoryLock(mgUid, lock1.token);
+      const lock2 = await memGraph.acquireUserMemoryLock(mgUid);
+      const ft2 = Number(lock2?.fencingToken || 0);
+      assert(
+        Number.isFinite(ft1) && ft1 >= 1 && Number.isFinite(ft2) && ft2 > ft1,
+        `V45.9 Memory Graph: fencingToken increments monotonically (${ft1} -> ${ft2})`
+      );
+      try {
+        const freshBrain = await memGraph.loadUserMemory(mgUid);
+        freshBrain.working = { ...(freshBrain.working || {}), marker: 'fresh_v459' };
+        await memGraph.saveUserMemory(mgUid, freshBrain, { fencingToken: ft2 });
+        let staleBlocked = false;
+        try {
+          const staleRes = await memGraph.saveUserMemory(mgUid, { ...freshBrain, working: { marker: 'stale_overwrite' } }, { fencingToken: ft1 });
+          if (staleRes === false || staleRes?.ok === false || staleRes?.stale === true) staleBlocked = true;
+        } catch {
+          staleBlocked = true;
+        }
+        const reloaded = await memGraph.loadUserMemory(mgUid);
+        assert(
+          staleBlocked && reloaded?.working?.marker === 'fresh_v459',
+          'V45.9 Memory Graph: stale-writer guard rejects lower fencingToken and preserves newer state'
+        );
+      } finally {
+        if (lock2?.token) await memGraph.releaseUserMemoryLock(mgUid, lock2.token);
+      }
+    } catch (err) {
+      assert(false, `V45.9 Memory Graph fencing token test threw: ${err?.message || err}`);
+    }
+
+    // 7. vercel.json: memory cron uses sleep_consolidation_all
+    {
+      const vj = JSON.parse(read('vercel.json'));
+      const memCron = (vj.crons || []).find((c) => String(c.path || '').includes('/api/jarvis-memory'));
+      assert(
+        Boolean(memCron) && String(memCron.path).includes('sleep_consolidation_all'),
+        `V45.9 Cron: vercel.json memory cron uses sleep_consolidation_all (got ${memCron?.path})`
+      );
+    }
+
+    // 8. jarvis-realtime-worker/server.mjs: strict mesh_ack, ws_ticket, inline revocation, UTC consolidation_lease
+    {
+      const workerSrc = read('jarvis-realtime-worker/server.mjs');
+      assert(
+        workerSrc.includes('INVALID_ACK_RECEIPT') && !workerSrc.includes('? msg.result : { ok: true }'),
+        'V45.9 Worker: strict mesh_ack validation rejects missing/malformed result with INVALID_ACK_RECEIPT'
+      );
+      assert(
+        workerSrc.includes('arix:jarvis:ws_ticket:') && workerSrc.includes("'GETDEL'") && !workerSrc.includes("allowQueryToken = true") && !workerSrc.includes('{ allowQueryToken: true }'),
+        'V45.9 Worker: consumes single-use ws_ticket via GETDEL and removes general ?token= WS auth'
+      );
+      assert(
+        workerSrc.includes('storeUnavailable: true') &&
+        workerSrc.includes('enforceActiveSessionRevocation') &&
+        workerSrc.includes('REVOCATION_RECHECK_MS') &&
+        workerSrc.includes('4401') &&
+        workerSrc.includes("msg.type === 'tool_call'") &&
+        workerSrc.includes("msg.type === 'mesh_dispatch'") &&
+        workerSrc.includes("msg.type === 'mesh_ack'"),
+        'V45.9 Worker: fail-closed revocation store + inline & periodic revocation checks (4401)'
+      );
+      assert(
+        workerSrc.includes('consolidation_lease:') &&
+        workerSrc.includes('72000') &&
+        workerSrc.includes('leasePreAcquired: true') &&
+        workerSrc.includes('data.skipped === true'),
+        'V45.9 Worker: shared UTC consolidation_lease with leasePreAcquired:true and skipped guard'
+      );
+    }
+
+    // 9. desktop-companion/arix-desktop-daemon.mjs: SHA-256 read-back postcondition verification & ws_ticket
+    {
+      const daemonSrc = read('desktop-companion/arix-desktop-daemon.mjs');
+      assert(
+        daemonSrc.includes("createHash('sha256')") &&
+        daemonSrc.includes('readBackMatched') &&
+        daemonSrc.includes("operation: 'write_file'") &&
+        daemonSrc.includes("action: 'ws_ticket'") &&
+        daemonSrc.includes('&ticket=') &&
+        !daemonSrc.includes('&token=${encodeURIComponent(activeDeviceToken)}'),
+        'V45.9 Desktop Companion: write_file SHA-256 read-back verification, structured receipts, and ws_ticket WS auth'
+      );
+    }
+
+    // 10. app.html: credentials: 'same-origin' and X-Arix-Device-Token on /api/chat
+    {
+      const appHtmlV459 = read('app.html');
+      const chatMatches = [...appHtmlV459.matchAll(/fetch\(\s*['"]\/api\/chat['"]\s*,\s*\{[\s\S]{0,250}/g)];
+      assert(
+        chatMatches.length >= 2 &&
+        chatMatches.every((m) => m[0].includes("credentials: 'same-origin'")) &&
+        appHtmlV459.includes('X-Arix-Device-Token') &&
+        appHtmlV459.includes('arix_device_token') &&
+        appHtmlV459.includes('jarvis_device_token'),
+        'V45.9 Frontend: all /api/chat fetches pass credentials: same-origin and attach X-Arix-Device-Token'
+      );
+    }
+  }
+
+
+
+  // =========================================================================
+  // V46.0 (v15.3) BEHAVIORAL, DURABILITY, SECURITY & ISOLATION REGRESSION TESTS
+  // =========================================================================
+  {
+    const secGuard = await import('../lib/jarvis/security-guardrails.js');
+    const mcpReg = await import('../lib/jarvis/mcp-registry.js');
+    const workflowsMod = await import('../lib/jarvis/durable-workflows.js');
+    const meshApi = await import('../.nexus/api/jarvis-mesh.js');
+    const authGuard = await import('../lib/jarvis/auth-guard.js');
+    const memGraph = await import('../lib/jarvis/memory-graph.js');
+    const stateStore = await import('../lib/jarvis/state-store.js');
+    const updatesApi = await import('../.nexus/api/updates.js');
+
+    // 1. V46.0 updates.js APK manifest v15.3 / 153 / 15.3-V46.0-VERIFIED
+    try {
+      const apkRes = await updatesApi.default(new Request('https://arix.local/api/updates?action=apk_manifest', { method: 'GET' }));
+      const apkJson = await apkRes.json();
+      assert(
+        apkJson.ok === true && Number(apkJson.versionCode) === 155 && apkJson.versionName === '15.5-V46.2',
+        `V46.2 Updates API: apk_manifest returns versionCode 155 & 15.5-V46.2 (got ${apkJson.versionCode}/${apkJson.versionName})`
+      );
+    } catch (err) {
+      assert(false, `V46.0 Updates API test threw: ${err?.message || err}`);
+    }
+
+    // 2. security-guardrails.js: unknown/unregistered action returns DENIED (allowed:false, blocked:true), NOT TIER_1_REVERSIBLE
+    {
+      const unk = secGuard.classifyActionRisk('totally_unknown_hallucinated_action_v46', {});
+      assert(
+        unk && unk.tierName === 'DENIED' && unk.allowed === false && unk.blocked === true && unk.tierName !== 'TIER_1_REVERSIBLE',
+        `V46.0 Security Guardrails: unknown action returns DENIED (allowed:false, blocked:true), got ${JSON.stringify(unk)}`
+      );
+    }
+
+    // 3. mcp-registry.js: executeMcpTool does NOT default verified = ok when tool omits verified:true
+    {
+      const mcpRegSrc = read('lib/jarvis/mcp-registry.js');
+      assert(
+        !mcpRegSrc.includes('const verified = out?.verified !== undefined ? Boolean(out.verified) : ok;'),
+        'V46.0 MCP Registry: executeMcpTool does not default verified = ok'
+      );
+      const memToolRes = await mcpReg.executeMcpTool('memory_search', { query: 'v46_probe' }, { userId: `verify_v46_mcp_${Date.now()}` });
+      assert(
+        memToolRes && memToolRes.verified !== true,
+        `V46.0 MCP Registry: ordinary tool result without explicit verified:true is not marked verified:true (got ${memToolRes?.verified})`
+      );
+    }
+
+    // 4. jarvis-brain.js: no unconditional verified: true on ordinary MCP execution branch
+    {
+      const brainSrcV46 = read('.nexus/api/jarvis-brain.js');
+      assert(
+        !brainSrcV46.includes('updateWorkflowStep(wf.id, idx, { status: WORKFLOW_STATES.COMPLETED, verified: true, output })') &&
+        !brainSrcV46.includes('return json({ ok: true, resumed: true, verified: true, executedStep: idx, workflow: nextWf })'),
+        'V46.0 Brain: no unconditional verified:true on ordinary MCP workflow execution branch'
+      );
+    }
+
+    // 5. durable-workflows.js: concrete targetDeviceId rejects missing actualDeviceId, enforces VALID_WORKFLOW_TRANSITIONS, verified only when ackResult.verified === true
+    try {
+      const wfUid = `verify_v46_wf_${Date.now()}`;
+      assert(
+        workflowsMod.VALID_WORKFLOW_TRANSITIONS && typeof workflowsMod.VALID_WORKFLOW_TRANSITIONS === 'object',
+        'V46.0 Workflows: exports VALID_WORKFLOW_TRANSITIONS state transition map'
+      );
+      const wf = await workflowsMod.createWorkflow({
+        userId: wfUid,
+        title: 'V46.0 Strict Device ACK Test',
+        steps: [{ name: 'device_op', action: 'phone_mesh_action', targetDeviceId: 'pixel_9_concrete_v46' }]
+      });
+      const cmdId = `cmd_v46_${Date.now()}`;
+      await workflowsMod.updateWorkflowStep(wf.id, 0, {
+        status: workflowsMod.WORKFLOW_STATES.AWAITING_DEVICE_ACK,
+        commandId: cmdId,
+        targetDeviceId: 'pixel_9_concrete_v46'
+      });
+
+      // Missing actualDeviceId must be rejected when targetDeviceId is concrete
+      const missingDevAck = await workflowsMod.resolveWorkflowStepByDeviceAck(wfUid, cmdId, '', {
+        ok: true,
+        operation: 'open_app',
+        verified: true
+      });
+      assert(
+        missingDevAck && missingDevAck.ok === false,
+        `V46.0 Workflows: resolveWorkflowStepByDeviceAck rejects missing actualDeviceId when targetDeviceId is concrete (got ${JSON.stringify(missingDevAck)})`
+      );
+
+      // ackResult with ok:true but verified:false must NOT mark step verified:true
+      const unverifiedAck = await workflowsMod.resolveWorkflowStepByDeviceAck(wfUid, cmdId, 'pixel_9_concrete_v46', {
+        ok: true,
+        operation: 'open_app',
+        verified: false
+      });
+      assert(
+        unverifiedAck && unverifiedAck.verified !== true && unverifiedAck.workflow?.steps?.[0]?.verified !== true,
+        `V46.0 Workflows: resolveWorkflowStepByDeviceAck only sets verified:true when ackResult.verified === true (got ${unverifiedAck?.verified})`
+      );
+
+      // Separate workflow verifying ackResult.verified === true succeeds
+      const wf2 = await workflowsMod.createWorkflow({
+        userId: wfUid,
+        title: 'V46.0 Verified Device ACK Test',
+        steps: [{ name: 'write_op', action: 'desktop_mesh_action', targetDeviceId: 'laptop_v46' }]
+      });
+      const cmdId2 = `cmd_v46_ok_${Date.now()}`;
+      await workflowsMod.updateWorkflowStep(wf2.id, 0, {
+        status: workflowsMod.WORKFLOW_STATES.AWAITING_DEVICE_ACK,
+        commandId: cmdId2,
+        targetDeviceId: 'laptop_v46'
+      });
+      const verifiedAck = await workflowsMod.resolveWorkflowStepByDeviceAck(wfUid, cmdId2, 'laptop_v46', {
+        ok: true,
+        operation: 'write_file',
+        verified: true
+      });
+      assert(
+        verifiedAck && verifiedAck.ok === true && verifiedAck.verified === true && verifiedAck.workflow?.steps?.[0]?.verified === true,
+        `V46.0 Workflows: resolveWorkflowStepByDeviceAck marks verified:true when ackResult.verified === true`
+      );
+    } catch (err) {
+      assert(false, `V46.0 Workflows behavioral test threw: ${err?.message || err}`);
+    }
+
+    // 6. jarvis-mesh.js: create_pairing_code uses kvSetJsonDurable; POST action=ack requires result.operation matching commandType
+    try {
+      const meshSrcV46 = read('.nexus/api/jarvis-mesh.js');
+      const pairIdx = meshSrcV46.indexOf("if (action === 'create_pairing_code')");
+      const pairBlock = pairIdx >= 0 ? meshSrcV46.slice(pairIdx, pairIdx + 1800) : meshSrcV46;
+      assert(
+        pairBlock.includes('kvSetJsonDurable'),
+        'V46.0 Mesh: create_pairing_code persists pairing code via kvSetJsonDurable'
+      );
+
+      const mUid = `verify_v46_mesh_${Date.now()}`;
+      const mTok = authGuard.issueSignedDeviceToken(mUid, 'dev_v46');
+      const mHdrs = { 'Content-Type': 'application/json', Authorization: `Bearer ${mTok}`, 'X-Arix-Device-Id': 'dev_v46' };
+      const dRes = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+        method: 'POST',
+        headers: mHdrs,
+        body: JSON.stringify({ action: 'dispatch', targetDeviceId: 'dev_v46', commandType: 'system_stats', payload: {} })
+      }));
+      const dJson = await dRes.json();
+      const cId = dJson?.command?.id;
+      const badOpAck = await meshApi.default(new Request('https://arix.local/api/jarvis-mesh', {
+        method: 'POST',
+        headers: mHdrs,
+        body: JSON.stringify({ action: 'ack', commandId: cId, deviceId: 'dev_v46', result: { ok: true, operation: 'mismatched_op' } })
+      }));
+      const badOpJson = await badOpAck.json();
+      assert(
+        badOpAck.status === 400 && badOpJson.error === 'INVALID_ACK_RECEIPT',
+        `V46.0 Mesh: POST action=ack rejects mismatched result.operation with 400 INVALID_ACK_RECEIPT (got ${badOpAck.status}/${badOpJson.error})`
+      );
+    } catch (err) {
+      assert(false, `V46.0 Mesh behavioral test threw: ${err?.message || err}`);
+    }
+
+    // 7. google-oauth.js / google-connectors.js: uses kvSetJsonDurable
+    {
+      const oauthPath = fs.existsSync(path.join(ROOT, 'lib/jarvis/google-oauth.js'))
+        ? 'lib/jarvis/google-oauth.js'
+        : 'lib/jarvis/google-connectors.js';
+      const oauthSrc = read(oauthPath);
+      assert(oauthSrc.includes('kvSetJsonDurable'), `V46.0 Google OAuth: ${oauthPath} persists tokens/state via kvSetJsonDurable`);
+    }
+
+    // 8. jarvis-realtime-worker/server.mjs: pending_ack_receipt fallback (no direct COMPLETED mutation), operation check, 45s heartbeat
+    {
+      const workerSrcV46 = read('jarvis-realtime-worker/server.mjs');
+      assert(
+        workerSrcV46.includes('pending_ack_receipt:') &&
+        workerSrcV46.includes('pending_ack_index:') &&
+        workerSrcV46.includes("status: 'PENDING_VERIFICATION'") &&
+        !workerSrcV46.includes("await kvSetJson(`wf:${wfId}`, wf"),
+        'V46.0 Worker: mesh_ack fallback writes pending_ack_receipt/pending_ack_index instead of mutating workflow to COMPLETED'
+      );
+      assert(
+        workerSrcV46.includes('msg.result?.operation') && workerSrcV46.includes('const HEARTBEAT_MS = 45_000'),
+        'V46.0 Worker: validates msg.result.operation on mesh_ack and tunes HEARTBEAT_MS to 45_000'
+      );
+    }
+
+    // 9. desktop-companion/arix-desktop-daemon.mjs: strict verified receipt & exponential backoff with jitter capped at 60s
+    {
+      const daemonSrcV46 = read('desktop-companion/arix-desktop-daemon.mjs');
+      assert(
+        daemonSrcV46.includes('hasRealPostcondition') &&
+        daemonSrcV46.includes('MAX_RECONNECT_DELAY_MS = 60_000') &&
+        daemonSrcV46.includes('Math.random()'),
+        'V46.0 Desktop Companion: enforces postcondition-only verified:true receipts and 60s capped exponential backoff with jitter'
+      );
+    }
+
+    // 10. memory-graph.js: per-category record helpers (upsertFactRecord, upsertCommitmentRecord, appendVisualObservation, recordMemoryContradiction) + monotonic fencing
+    try {
+      const catUid = `verify_v46_cat_${Date.now()}`;
+      const f1 = await memGraph.upsertFactRecord(catUid, { key: 'home_city', subject: 'Home City', value: 'Patan', source: 'user' });
+      const f2 = await memGraph.upsertFactRecord(catUid, { key: 'home_city', subject: 'Home City', value: 'Ahmedabad', source: 'user' });
+      const c1 = await memGraph.upsertCommitmentRecord(catUid, { title: 'Ship V46.0 release', status: 'open', withPerson: 'Team' });
+      const v1 = await memGraph.appendVisualObservation(catUid, { summary: 'Desk with laptop', objects: ['laptop'] });
+      const ct1 = await memGraph.recordMemoryContradiction(catUid, { key: 'home_city', previousValue: 'Patan', newValue: 'Ahmedabad' });
+      assert(
+        f1.ok && f2.ok && f2.fencingToken > f1.fencingToken &&
+        c1.ok && c1.key.startsWith('mem_commitments:') &&
+        v1.ok && v1.key.startsWith('mem_visual:') &&
+        ct1.ok && ct1.fencingToken > f2.fencingToken,
+        `V46.0 Memory Graph: per-category helpers persist under separate keys with monotonic fencing (${f1?.fencingToken} -> ${f2?.fencingToken} -> ${ct1?.fencingToken})`
+      );
+      let staleCatRejected = false;
+      try {
+        await memGraph.upsertFactRecord(catUid, { key: 'stale', value: 'x' }, { fencingToken: f1.fencingToken });
+      } catch (e) {
+        if (String(e?.code || e?.message).includes('STALE_FENCING_TOKEN')) staleCatRejected = true;
+      }
+      assert(staleCatRejected, 'V46.0 Memory Graph: per-category helpers reject stale fencingToken');
+    } catch (err) {
+      assert(false, `V46.0 Memory Graph per-category test threw: ${err?.message || err}`);
+    }
+
+    // 11. Isolated DURABLE_STORE_UNAVAILABLE test with mocked unreachable Redis (restores env vars in finally)
+    {
+      const prevUpUrl = process.env.UPSTASH_REDIS_REST_URL;
+      const prevUpTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+      const prevKvUrl = process.env.KV_REST_API_URL;
+      const prevKvTok = process.env.KV_REST_API_TOKEN;
+      const prevTestStore = process.env.ARIX_TEST_IN_MEMORY_STORE;
+      try {
+        process.env.ARIX_TEST_IN_MEMORY_STORE = '0';
+        process.env.UPSTASH_REDIS_REST_URL = 'http://127.0.0.1:1';
+        process.env.UPSTASH_REDIS_REST_TOKEN = 'mock_unreachable_token_v46';
+        delete process.env.KV_REST_API_URL;
+        delete process.env.KV_REST_API_TOKEN;
+
+        const durRes = await stateStore.kvSetJsonDurable(`verify_v46_unreach_${Date.now()}`, { test: true }, 30);
+        assert(
+          durRes && durRes.ok === false && durRes.durable === false && durRes.error === 'DURABLE_STORE_UNAVAILABLE',
+          'V46.0 Durability (Isolated): kvSetJsonDurable returns DURABLE_STORE_UNAVAILABLE when Redis is unreachable'
+        );
+
+        let wfThrew = false;
+        try {
+          await workflowsMod.createWorkflow({ userId: `unreach_${Date.now()}`, title: 'Should Fail', steps: [{ name: 's1', action: 'noop' }] });
+        } catch (e) {
+          if (String(e?.code || e?.message).includes('DURABLE_STORE_UNAVAILABLE')) wfThrew = true;
+        }
+        assert(wfThrew, 'V46.0 Durability (Isolated): createWorkflow throws DURABLE_STORE_UNAVAILABLE when Redis is unreachable');
+
+        let memThrew = false;
+        try {
+          const b = await memGraph.loadUserMemory(`unreach_mem_${Date.now()}`);
+          await memGraph.saveUserMemory(`unreach_mem_${Date.now()}`, b, { requireDurable: true });
+        } catch (e) {
+          if (String(e?.code || e?.message).includes('DURABLE_STORE_UNAVAILABLE')) memThrew = true;
+        }
+        assert(memThrew, 'V46.0 Durability (Isolated): saveUserMemory({ requireDurable: true }) throws DURABLE_STORE_UNAVAILABLE when Redis is unreachable');
+      } finally {
+        if (prevUpUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+        else process.env.UPSTASH_REDIS_REST_URL = prevUpUrl;
+        if (prevUpTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+        else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpTok;
+        if (prevKvUrl === undefined) delete process.env.KV_REST_API_URL;
+        else process.env.KV_REST_API_URL = prevKvUrl;
+        if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN;
+        else process.env.KV_REST_API_TOKEN = prevKvTok;
+        if (prevTestStore === undefined) delete process.env.ARIX_TEST_IN_MEMORY_STORE;
+        else process.env.ARIX_TEST_IN_MEMORY_STORE = prevTestStore;
+      }
+    }
+
+    // 12. V46.0 Audit Bugfix Regression Suite (6 fixes)
+    // 12a. Platform-targeted workflow steps ('desktop' resolved by concrete 'desktop_macbook'; empty actualDeviceId rejected)
+    try {
+      const platUid = `verify_v46_plat_${Date.now()}`;
+      const wfPlat = await workflowsMod.createWorkflow({
+        userId: platUid,
+        title: 'V46.0 Platform Target Workflow Test',
+        steps: [{ name: 'write_desktop', action: 'desktop_mesh_action', params: { commandType: 'write_file' }, targetDeviceId: 'desktop' }]
+      });
+      const platCmdId = `cmd_v46_plat_${Date.now()}`;
+      await workflowsMod.updateWorkflowStep(wfPlat.id, 0, {
+        status: workflowsMod.WORKFLOW_STATES.AWAITING_DEVICE_ACK,
+        commandId: platCmdId,
+        targetDeviceId: 'desktop'
+      });
+      const emptyDevPlatAck = await workflowsMod.resolveWorkflowStepByDeviceAck(platUid, platCmdId, '', {
+        ok: true,
+        operation: 'write_file',
+        verified: true
+      });
+      assert(
+        emptyDevPlatAck && emptyDevPlatAck.ok === false && emptyDevPlatAck.error === 'MISSING_DEVICE_IDENTITY',
+        `V46.0 Audit Fix #1: platform target 'desktop' rejects missing actualDeviceId with MISSING_DEVICE_IDENTITY (got ${JSON.stringify(emptyDevPlatAck)})`
+      );
+      const concretePlatAck = await workflowsMod.resolveWorkflowStepByDeviceAck(platUid, platCmdId, 'desktop_macbook', {
+        ok: true,
+        operation: 'write_file',
+        verified: true
+      });
+      assert(
+        concretePlatAck && concretePlatAck.ok === true && concretePlatAck.verified === true && concretePlatAck.workflow?.status === 'COMPLETED',
+        `V46.0 Audit Fix #1: platform target 'desktop' resolves with concrete device 'desktop_macbook' (got ${JSON.stringify(concretePlatAck)})`
+      );
+    } catch (err) {
+      assert(false, `V46.0 Audit Fix #1 threw: ${err?.message || err}`);
+    }
+
+    // 12b. google-connect.js HTTP 503 status propagation on DURABLE_STORE_UNAVAILABLE and revocation store outage
+    try {
+      const gConnSrc = read('.nexus/api/google-connect.js', 'utf8');
+      assert(
+        gConnSrc.includes('ex.status || 400') &&
+        gConnSrc.includes('res.status || 400') &&
+        gConnSrc.includes('revCheck.status || 401') &&
+        gConnSrc.includes('storeUnavailable: Boolean(revCheck.storeUnavailable)'),
+        'V46.0 Audit Fix #2: google-connect.js propagates ex.status, res.status, and revCheck.status with storeUnavailable'
+      );
+      const gConnMod = await import('../.nexus/api/google-connect.js');
+      const prevUpUrl = process.env.UPSTASH_REDIS_REST_URL;
+      const prevUpTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+      const prevKvUrl = process.env.KV_REST_API_URL;
+      const prevKvTok = process.env.KV_REST_API_TOKEN;
+      const prevGId = process.env.GOOGLE_CLIENT_ID;
+      const prevGSec = process.env.GOOGLE_CLIENT_SECRET;
+      const prevTestStore = process.env.ARIX_TEST_IN_MEMORY_STORE;
+      try {
+        process.env.ARIX_TEST_IN_MEMORY_STORE = '0';
+        process.env.UPSTASH_REDIS_REST_URL = 'http://127.0.0.1:1';
+        process.env.UPSTASH_REDIS_REST_TOKEN = 'mock_unreach_gconn';
+        delete process.env.KV_REST_API_URL;
+        delete process.env.KV_REST_API_TOKEN;
+        process.env.GOOGLE_CLIENT_ID = 'mock_client_id.apps.googleusercontent.com';
+        process.env.GOOGLE_CLIENT_SECRET = 'mock_client_secret_value';
+
+        const workerAuthUrlRes = await gConnMod.default(new Request('https://lexis-ai-chatini.vercel.app/api/google-connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authGuard.getWorkerPushHeaders() },
+          body: JSON.stringify({ action: 'auth_url', userId: `gconn_503_${Date.now()}` })
+        }));
+        assert(
+          workerAuthUrlRes.status === 503,
+          `V46.0 Audit Fix #2: POST /api/google-connect auth_url surfaces HTTP 503 on DURABLE_STORE_UNAVAILABLE (got ${workerAuthUrlRes.status})`
+        );
+
+        const devTok503 = authGuard.issueSignedDeviceToken(`gconn_rev_${Date.now()}`, 'dev_gconn_503');
+        const rev503Res = await gConnMod.default(new Request('https://lexis-ai-chatini.vercel.app/api/google-connect?action=status', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${devTok503}` }
+        }));
+        const rev503Json = await rev503Res.json();
+        assert(
+          rev503Res.status === 503 && rev503Json.storeUnavailable === true,
+          `V46.0 Audit Fix #2: GET /api/google-connect surfaces HTTP 503 with storeUnavailable:true when revocation store is down (got ${rev503Res.status})`
+        );
+      } finally {
+        if (prevUpUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = prevUpUrl;
+        if (prevUpTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpTok;
+        if (prevKvUrl === undefined) delete process.env.KV_REST_API_URL; else process.env.KV_REST_API_URL = prevKvUrl;
+        if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;
+        if (prevGId === undefined) delete process.env.GOOGLE_CLIENT_ID; else process.env.GOOGLE_CLIENT_ID = prevGId;
+        if (prevGSec === undefined) delete process.env.GOOGLE_CLIENT_SECRET; else process.env.GOOGLE_CLIENT_SECRET = prevGSec;
+        if (prevTestStore === undefined) delete process.env.ARIX_TEST_IN_MEMORY_STORE; else process.env.ARIX_TEST_IN_MEMORY_STORE = prevTestStore;
+      }
+    } catch (err) {
+      assert(false, `V46.0 Audit Fix #2 threw: ${err?.message || err}`);
+    }
+
+    // 12c. phone_mesh_action Tier-2 confirmation & DENIED unknown command classification
+    try {
+      const pUid = `verify_v46_phone_${Date.now()}`;
+      const smsRes = await mcpReg.executeMcpTool('phone_mesh_action', { commandType: 'send_sms', payload: { to: '+919876543210', text: 'Hi' } }, { userId: pUid });
+      assert(
+        smsRes && smsRes.requiresConfirmation === true && smsRes.risk?.tier === secGuard.RISK_TIERS.TIER_2_HIGH_RISK,
+        `V46.0 Audit Fix #3: phone_mesh_action(send_sms) requires Tier-2 confirmation`
+      );
+      const callRes = await mcpReg.executeMcpTool('phone_mesh_action', { commandType: 'make_call', payload: { to: '+919876543210' } }, { userId: pUid });
+      assert(
+        callRes && callRes.requiresConfirmation === true && callRes.risk?.tier === secGuard.RISK_TIERS.TIER_2_HIGH_RISK,
+        `V46.0 Audit Fix #3: phone_mesh_action(make_call) requires Tier-2 confirmation`
+      );
+      const unkPhoneRes = await mcpReg.executeMcpTool('phone_mesh_action', { commandType: 'evil_unknown_phone_cmd_v46', payload: {} }, { userId: pUid });
+      assert(
+        unkPhoneRes && unkPhoneRes.blocked === true && unkPhoneRes.error === 'ACTION_DENIED_BY_POLICY' && unkPhoneRes.risk?.tier === secGuard.RISK_TIERS.DENIED,
+        `V46.0 Audit Fix #3: phone_mesh_action(unknown) hits RISK_TIERS.DENIED`
+      );
+    } catch (err) {
+      assert(false, `V46.0 Audit Fix #3 threw: ${err?.message || err}`);
+    }
+
+    // 12d. auth.js production quota fallback detects KV_REST_API_URL / UPSTASH_URL and engages degraded emergency quota (503 after 3/min)
+    try {
+      const authApiSrc = read('.nexus/api/auth.js', 'utf8');
+      assert(
+        authApiSrc.includes('process.env.KV_REST_API_URL || UPSTASH_URL'),
+        'V46.0 Audit Fix #4: auth.js atomicConsumeQuota checks KV_REST_API_URL and default UPSTASH_URL'
+      );
+      const authApiMod = await import('../.nexus/api/auth.js');
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevUpUrl = process.env.UPSTASH_REDIS_REST_URL;
+      const prevUpTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+      const prevKvUrl = process.env.KV_REST_API_URL;
+      const prevKvTok = process.env.KV_REST_API_TOKEN;
+      try {
+        process.env.NODE_ENV = 'production';
+        delete process.env.UPSTASH_REDIS_REST_URL;
+        delete process.env.UPSTASH_REDIS_REST_TOKEN;
+        process.env.KV_REST_API_URL = 'http://127.0.0.1:1';
+        process.env.KV_REST_API_TOKEN = 'mock_kv_unreach';
+        const ipTest = `198.51.100.${(Date.now() % 200) + 10}`;
+        let hit503 = false;
+        for (let i = 0; i < 4; i++) {
+          const req = new Request('https://arix-ai.vercel.app/api/chat', {
+            method: 'POST',
+            headers: { origin: 'https://arix-ai.vercel.app', 'x-real-ip': ipTest }
+          });
+          const qRes = await authApiMod.verifyAndLimit(req, 'flux', 'none');
+          if (i === 3 && qRes.authorized === false && qRes.status === 503) hit503 = true;
+        }
+        assert(hit503, 'V46.0 Audit Fix #4: production quota fallback returns 503 after 3 req/min when KV_REST_API_URL is unreachable');
+      } finally {
+        if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
+        if (prevUpUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = prevUpUrl;
+        if (prevUpTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpTok;
+        if (prevKvUrl === undefined) delete process.env.KV_REST_API_URL; else process.env.KV_REST_API_URL = prevKvUrl;
+        if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;
+      }
+    } catch (err) {
+      assert(false, `V46.0 Audit Fix #4 threw: ${err?.message || err}`);
+    }
+
+    // 12e. ws_ticket iat propagation in auth-guard.js, jarvis-mesh.js, and server.mjs
+    try {
+      const iatSample = Math.floor(Date.now() / 1000);
+      const wsMinted = await authGuard.issueWsTicket({ userId: `ws_iat_${Date.now()}`, deviceId: 'dev_repaired', jti: 'jti_repaired', iat: iatSample, ttlSeconds: 60 });
+      assert(wsMinted.ok === true && wsMinted.iat === iatSample, 'V46.0 Audit Fix #5: issueWsTicket stores and returns iat');
+      const wsConsumed = await authGuard.consumeWsTicket(wsMinted.ticket);
+      assert(wsConsumed.valid === true && wsConsumed.iat === iatSample, 'V46.0 Audit Fix #5: consumeWsTicket returns stored iat');
+      const meshSrcIat = read('.nexus/api/jarvis-mesh.js', 'utf8');
+      assert(meshSrcIat.includes('iat: auth.iat || Math.floor(Date.now() / 1000)'), 'V46.0 Audit Fix #5: jarvis-mesh.js passes iat into issueWsTicket');
+    } catch (err) {
+      assert(false, `V46.0 Audit Fix #5 threw: ${err?.message || err}`);
+    }
+
+    // 12f. server.mjs ACK validation ordering (operation check + forward before Redis mutation + 4xx mesh_ack_error) and reconcilePendingAckReceipts()
+    {
+      const workerSrcFix6 = read('jarvis-realtime-worker/server.mjs', 'utf8');
+      const opCheckIdx = workerSrcFix6.indexOf('suppliedOp !== expectedOp');
+      const fetchAckIdx = workerSrcFix6.indexOf("action: 'ack'", opCheckIdx);
+      const meshSaveIdx = workerSrcFix6.indexOf('await kvSetJson(`mesh:${userId}`, mesh', opCheckIdx);
+      assert(
+        opCheckIdx > 0 && fetchAckIdx > opCheckIdx && meshSaveIdx > fetchAckIdx &&
+        workerSrcFix6.includes("type: 'mesh_ack_error'") &&
+        workerSrcFix6.includes('async function reconcilePendingAckReceipts(') &&
+        workerSrcFix6.includes('await reconcilePendingAckReceipts(users)'),
+        'V46.0 Audit Fix #6: server.mjs validates operation, forwards ACK before Redis mutation, handles 4xx mesh_ack_error, and runs reconcilePendingAckReceipts()'
+      );
+    }
+  }
+
+
+
+  // =========================================================================
+  // V46.1 (v15.4) BEHAVIORAL, POP CRYPTO, WORLD MODEL, HONESTY & HUD TESTS
+  // =========================================================================
+  {
+    const cryptoMod = await import('node:crypto');
+    const authGuard = await import('../lib/jarvis/auth-guard.js');
+    const memGraph = await import('../lib/jarvis/memory-graph.js');
+    const mcpReg = await import('../lib/jarvis/mcp-registry.js');
+    const updatesApi = await import('../.nexus/api/updates.js');
+
+    // 1. V46.1 Release Metadata & Updates API (v15.4 / 154 / 15.4-V46.1-VERIFIED)
+    try {
+      const pkg461 = JSON.parse(read('package.json'));
+      assert(
+        pkg461.version === '46.2.0',
+        `V46.2 Release: package.json version is 46.2.0 (got ${pkg461.version})`
+      );
+      const apkRes = await updatesApi.default(new Request('https://arix.local/api/updates?action=apk_manifest', { method: 'GET' }));
+      const apkJson = await apkRes.json();
+      assert(
+        apkJson.ok === true && Number(apkJson.versionCode) === 155 && apkJson.versionName === '15.5-V46.2',
+        `V46.2 Updates API: apk_manifest returns versionCode 155 & 15.5-V46.2 (got ${apkJson.versionCode}/${apkJson.versionName})`
+      );
+    } catch (err) {
+      assert(false, `V46.1 Release/Updates API test threw: ${err?.message || err}`);
+    }
+
+    // 2. auth-guard.js: Real ECDSA P-256 Proof-of-Possession (PoP), Nonce Replay Protection & Invalid Signature Rejection
+    try {
+      assert(
+        typeof authGuard.registerDevicePublicKey === 'function' &&
+        typeof authGuard.verifyDeviceProofOfPossession === 'function',
+        'V46.1 Auth Guard PoP: exports registerDevicePublicKey and verifyDeviceProofOfPossession'
+      );
+      if (typeof authGuard.registerDevicePublicKey === 'function' && typeof authGuard.verifyDeviceProofOfPossession === 'function') {
+        const { publicKey, privateKey } = cryptoMod.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+        const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+        const popUid = `verify_v461_pop_${Date.now()}`;
+        const popDid = 'dev_pop_ecdsa_v461';
+
+        const regRes = await authGuard.registerDevicePublicKey(popUid, popDid, pubPem);
+        assert(
+          regRes && regRes.ok === true,
+          `V46.1 Auth Guard PoP: registerDevicePublicKey persists ECDSA P-256 public key (got ${JSON.stringify(regRes)})`
+        );
+
+        const popMethod = 'POST';
+        const popPath = '/api/jarvis-mesh';
+        const popBody = JSON.stringify({ action: 'ack', commandId: 'cmd_pop_v461', result: { ok: true, operation: 'open_app' } });
+        const popBodyHash = authGuard.computeCanonicalBodySha256(popBody, popMethod);
+        const popTs = String(Date.now());
+        const popNonce = `nonce_${cryptoMod.randomBytes(12).toString('hex')}`;
+
+        const canonical = authGuard.buildPopCanonicalPayload({
+          method: popMethod,
+          url: `https://arix.local${popPath}`,
+          timestamp: popTs,
+          nonce: popNonce,
+          deviceId: popDid,
+          body: popBody
+        });
+
+        const validSig = cryptoMod.sign('sha256', Buffer.from(canonical, 'utf8'), privateKey).toString('base64');
+        const popDevToken = authGuard.issueSignedDeviceToken(popUid, popDid);
+        const popAuth = { ok: true, authenticated: true, userId: popUid, deviceId: popDid, source: 'device_token' };
+
+        const makePopReq = (sigVal, nonceVal = popNonce) => new Request(`https://arix.local${popPath}`, {
+          method: popMethod,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${popDevToken}`,
+            'X-Arix-Device-Id': popDid,
+            'X-Arix-Device-Ts': popTs,
+            'X-Arix-Device-Nonce': nonceVal,
+            'X-Arix-Device-Sig': sigVal,
+            'X-Device-Body-Sha256': popBodyHash
+          },
+          body: popBody
+        });
+
+        const popOk = await authGuard.verifyDeviceProofOfPossession(makePopReq(validSig), popAuth, popBody);
+        assert(
+          popOk && popOk.ok === true && popOk.popBound === true,
+          `V46.1 Auth Guard PoP: valid ECDSA P-256 signature returns { ok: true, popBound: true } (got ${JSON.stringify(popOk)})`
+        );
+
+        const popReplay = await authGuard.verifyDeviceProofOfPossession(makePopReq(validSig), popAuth, popBody);
+        assert(
+          popReplay && popReplay.ok === false && popReplay.error === 'REPLAYED_POP_NONCE',
+          `V46.1 Auth Guard PoP: replaying same nonce returns { ok: false, error: 'REPLAYED_POP_NONCE' } (got ${JSON.stringify(popReplay)})`
+        );
+
+        const badNonce = `nonce_${cryptoMod.randomBytes(12).toString('hex')}`;
+        const badSig = cryptoMod.randomBytes(64).toString('base64');
+        const popInvalid = await authGuard.verifyDeviceProofOfPossession(makePopReq(badSig, badNonce), popAuth, popBody);
+        assert(
+          popInvalid && popInvalid.ok === false && popInvalid.error === 'INVALID_DEVICE_POP_SIGNATURE',
+          `V46.1 Auth Guard PoP: invalid signature returns { ok: false, error: 'INVALID_DEVICE_POP_SIGNATURE' } (got ${JSON.stringify(popInvalid)})`
+        );
+      }
+    } catch (err) {
+      assert(false, `V46.1 Auth Guard PoP behavioral test threw: ${err?.message || err}`);
+    }
+
+    // 3. memory-graph.js: buildPersonalWorldModel(uid) returns structured facts, commitments, contradictions, visualObservations, and summaryText
+    try {
+      assert(
+        typeof memGraph.buildPersonalWorldModel === 'function',
+        'V46.1 Memory Graph: exports buildPersonalWorldModel(uid)'
+      );
+      if (typeof memGraph.buildPersonalWorldModel === 'function') {
+        const wmUid = `verify_v461_wm_${Date.now()}`;
+        await memGraph.upsertFactRecord(wmUid, { key: 'role', subject: 'Role', value: 'Principal Engineer', source: 'user' });
+        await memGraph.upsertCommitmentRecord(wmUid, { title: 'Ship V46.1 release', status: 'open', withPerson: 'Team' });
+        await memGraph.appendVisualObservation(wmUid, { summary: 'Desk with laptop and monitor', objects: ['laptop', 'monitor'] });
+        await memGraph.recordMemoryContradiction(wmUid, { key: 'city', previousValue: 'Patan', newValue: 'Bengaluru' });
+        const wm = await memGraph.buildPersonalWorldModel(wmUid);
+        assert(
+          wm &&
+          Array.isArray(wm.facts) && wm.facts.length >= 1 &&
+          Array.isArray(wm.commitments) && wm.commitments.length >= 1 &&
+          Array.isArray(wm.contradictions) && wm.contradictions.length >= 1 &&
+          Array.isArray(wm.visualObservations) && wm.visualObservations.length >= 1 &&
+          typeof wm.summaryText === 'string' && wm.summaryText.trim().length > 0,
+          `V46.1 Memory Graph: buildPersonalWorldModel returns structured facts, commitments, contradictions, visualObservations, and summaryText (got ${wm ? Object.keys(wm).join(',') : 'null'})`
+        );
+      }
+    } catch (err) {
+      assert(false, `V46.1 Memory Graph buildPersonalWorldModel test threw: ${err?.message || err}`);
+    }
+
+    // 4. mcp-registry.js / research: live-vs-knowledge honesty fields (liveSearchUsed, knowledgeFallback)
+    try {
+      const mcpSrcV461 = read('lib/jarvis/mcp-registry.js');
+      assert(
+        mcpSrcV461.includes('liveSearchUsed') && mcpSrcV461.includes('knowledgeFallback'),
+        'V46.1 MCP Research: mcp-registry.js defines liveSearchUsed and knowledgeFallback honesty fields'
+      );
+      const resOut = await mcpReg.executeMcpTool('web_research', { query: 'Arix JARVIS V46.1 verification' }, { userId: `verify_v461_res_${Date.now()}` });
+      const resData = (resOut && typeof resOut.liveSearchUsed === 'boolean')
+        ? resOut
+        : (resOut?.structuredContent || resOut?.result || resOut || {});
+      assert(
+        typeof resData.liveSearchUsed === 'boolean' && typeof resData.knowledgeFallback === 'boolean',
+        `V46.1 MCP Research: web_research returns boolean liveSearchUsed & knowledgeFallback (got liveSearchUsed=${resData?.liveSearchUsed}, knowledgeFallback=${resData?.knowledgeFallback})`
+      );
+    } catch (err) {
+      assert(false, `V46.1 MCP Research honesty test threw: ${err?.message || err}`);
+    }
+
+    // 5. jarvis-realtime-worker/server.mjs: broadcasts authoritative_task_event and handles POST /workflow-event
+    {
+      const workerSrcV461 = read('jarvis-realtime-worker/server.mjs');
+      const wfEventIdx = workerSrcV461.indexOf("url.pathname === '/workflow-event'");
+      const wfEventBlock = wfEventIdx >= 0 ? workerSrcV461.slice(wfEventIdx, wfEventIdx + 1200) : '';
+      assert(
+        workerSrcV461.includes("type: 'authoritative_task_event'") &&
+        workerSrcV461.includes('broadcastAuthoritativeTaskEvent(') &&
+        wfEventIdx > 0 &&
+        wfEventBlock.includes('isAuthorizedWorkerPush(req)') &&
+        workerSrcV461.includes('workflowId') &&
+        workerSrcV461.includes('stepIndex') &&
+        workerSrcV461.includes('targetDeviceId') &&
+        workerSrcV461.includes('sources'),
+        'V46.1 Worker: handles authenticated POST /workflow-event and broadcasts standardized authoritative_task_event on verified mesh_ack and workflow events'
+      );
+    }
+  }
+
+console.log(`V46.2 (v15.5) Verification complete: ${passed} passed, ${failed} failed.`);
 process.exit(failed ? 1 : 0);
+

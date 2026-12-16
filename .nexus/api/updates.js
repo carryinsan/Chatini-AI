@@ -49,7 +49,7 @@ export default async function handler(req) {
   const redisUrl = String(env.UPSTASH_REDIS_REST_URL || env.UPSTASH_URL || '').trim().replace(/\/+$/, '');
   const redisToken = String(env.UPSTASH_REDIS_REST_TOKEN || env.UPSTASH_TOKEN || '').trim();
 
-  // V45: Android APK OTA Manifest endpoint for AppUpdateManager.kt
+  // V46.2: Android APK OTA Manifest endpoint for AppUpdateManager.kt
   if (action === 'apk_manifest') {
     let redisManifest = null;
     if (redisUrl && redisToken) {
@@ -71,19 +71,19 @@ export default async function handler(req) {
       } catch {}
     }
 
-    const versionCode = Number(redisManifest?.versionCode || env.ARIX_APK_VERSION_CODE || 149);
-    const versionName = String(redisManifest?.versionName || env.ARIX_APK_VERSION_NAME || '14.9-V45.6-VERIFIED');
+    const versionCode = Number(redisManifest?.versionCode || env.ARIX_APK_VERSION_CODE || 155);
+    const versionName = String(redisManifest?.versionName || env.ARIX_APK_VERSION_NAME || '15.5-V46.2');
     const apkUrl = String(redisManifest?.apkUrl || env.ARIX_APK_URL || '').trim();
     const sha256 = String(redisManifest?.sha256 || env.ARIX_APK_SHA256 || '').trim();
     const changelog = String(
       redisManifest?.changelog ||
       env.ARIX_APK_CHANGELOG ||
-      'Arix Klyq v14.9 synced with V45.6 Hardened Exoskeleton: zero-bypass Tier-2 confirmation flow, fixed Gemini Live run_phone_action & shadow_result contracts, SHA-256 OTA verification, SSRF & command-injection hardening.'
+      'Arix Klyq v15.5 synced with Arix JARVIS V46.2: Android Keystore-backed ECDSA P-256 PoP v2 (sorted query + canonical body SHA-256), fail-closed key rotation and production durability, device-token mesh privacy, PWM truth/provenance labels, and honest research retrieval vs claim verification.'
     );
-    return json({ ok: true, versionCode, versionName, apkUrl, sha256, changelog });
+    return json({ ok: true, versionCode, versionName, serverVersion: 'V46.2', apkUrl, sha256, changelog });
   }
 
-  if (!redisUrl || !redisToken) return json({ ok: true, update: null, configured: false }, 200);
+  if (!redisUrl || !redisToken) return json({ ok: true, update: null, configured: false, serverVersion: 'V46.2' }, 200);
 
   try {
     const response = await fetch(redisUrl, {
@@ -92,10 +92,10 @@ export default async function handler(req) {
       body: JSON.stringify(['GET', 'app:system_update']),
       signal: AbortSignal.timeout(8000)
     });
-    if (!response.ok) return json({ ok: true, update: null, unavailable: true }, 200);
+    if (!response.ok) return json({ ok: true, update: null, unavailable: true, serverVersion: 'V46.2' }, 200);
 
     const payload = await response.json();
-    if (payload?.error) return json({ ok: true, update: null, unavailable: true }, 200);
+    if (payload?.error) return json({ ok: true, update: null, unavailable: true, serverVersion: 'V46.2' }, 200);
     let update = payload?.result ?? null;
     if (typeof update === 'string') {
       if (update.length > MAX_UPDATE_BYTES) return json({ ok: false, update: null, error: 'Update payload exceeds the allowed size.' }, 413);
@@ -104,8 +104,8 @@ export default async function handler(req) {
     }
     if (update && (typeof update !== 'object' || Array.isArray(update))) update = null;
     if (update && JSON.stringify(update).length > MAX_UPDATE_BYTES) return json({ ok: false, update: null, error: 'Update payload exceeds the allowed size.' }, 413);
-    return json({ ok: true, update });
+    return json({ ok: true, update, serverVersion: 'V46.2' });
   } catch {
-    return json({ ok: true, update: null, unavailable: true }, 200);
+    return json({ ok: true, update: null, unavailable: true, serverVersion: 'V46.2' }, 200);
   }
 }

@@ -19,8 +19,9 @@ const PORT = Number(process.env.PORT || 8787);
 const STARTED_AT = Date.now();
 const MAX_WS_FRAME_BYTES = 1048576; // 1 MB — supports VisorArActivity 640x360 JPEG + live audio
 const MAX_RX_BUFFER_BYTES = 2097152; // 2 MB cap
-const HEARTBEAT_MS = 25_000;
+const HEARTBEAT_MS = 45_000; // V46.0: 45s idle WS heartbeat reduces mobile battery/radio wakeups
 const PROACTIVE_TICK_MS = 60_000;
+const REVOCATION_RECHECK_MS = 5 * 60 * 1000;
 
 // ── 1. Zero-Plaintext Sealed Vault (Env overrides supported) ─────────────────
 const _AGORA_ID_S = Object.freeze([114, 59, 211, 88, 167, 42, 199, 73]);
@@ -95,7 +96,7 @@ function verifySignedDeviceToken(rawToken) {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
     if (!parsed || typeof parsed !== 'object' || !parsed.sub) return { valid: false };
     if (Math.floor(Date.now() / 1000) > Number(parsed.exp || 0)) return { valid: false, expired: true };
-    return { valid: true, userId: String(parsed.sub).slice(0, 64), deviceId: String(parsed.did || '').slice(0, 64) };
+    return { valid: true, userId: String(parsed.sub).slice(0, 64), deviceId: String(parsed.did || '').slice(0, 64), jti: String(parsed.jti || '').slice(0, 80), iat: Number(parsed.iat || 0) };
   } catch {
     return { valid: false };
   }
@@ -108,7 +109,7 @@ function timingSafeStrEqual(a, b) {
   return crypto.timingSafeEqual(Buffer.from(sa), Buffer.from(sb));
 }
 
-function authenticateWorkerRequest(req, urlObj = null) {
+function authenticateWorkerRequest(req) {
   if (isAuthorizedWorkerPush(req)) {
     return { authorized: true, userId: null, via: 'secret' };
   }
@@ -117,8 +118,9 @@ function authenticateWorkerRequest(req, urlObj = null) {
   const authHdr = String(req.headers['authorization'] || '').trim();
   const bearer = authHdr.toLowerCase().startsWith('bearer ') ? authHdr.slice(7).trim() : '';
   const devHdr = String(req.headers['x-arix-device-token'] || '').trim();
-  const queryTok = urlObj ? String(urlObj.searchParams.get('token') || '').trim() : '';
-  const candidates = [devHdr, bearer, queryTok].filter(Boolean);
+  // V45.9: NEVER accept long-lived ?token= query-parameter bearer tokens on HTTP or WebSocket upgrades.
+  // Require Authorization: Bearer, X-Arix-Device-Token, X-Arix-Worker-Secret headers, or single-use ?ticket=wst_...
+  const candidates = [devHdr, bearer].filter(Boolean);
   for (const candidate of candidates) {
     if (timingSafeStrEqual(candidate, expected) || (envWorkerSecret && timingSafeStrEqual(candidate, envWorkerSecret))) {
       return { authorized: true, userId: null, via: 'secret' };
@@ -130,6 +132,8 @@ function authenticateWorkerRequest(req, urlObj = null) {
           authorized: true,
           userId: verified.userId || null,
           deviceId: verified.deviceId || null,
+          jti: verified.jti || '',
+          iat: Number(verified.iat || 0),
           via: 'token'
         };
       }
@@ -138,13 +142,173 @@ function authenticateWorkerRequest(req, urlObj = null) {
   return { authorized: false, userId: null, via: 'none' };
 }
 
-function isAuthorizedWorkerRequest(req, urlObj = null) {
-  return authenticateWorkerRequest(req, urlObj).authorized;
+async function consumeWsTicketInRedis(rawTicket) {
+  const ticket = String(rawTicket || '').trim();
+  if (!/^wst_[a-zA-Z0-9_-]{8,128}$/.test(ticket)) {
+    return { valid: false, storeUnavailable: false };
+  }
+  const { url, token } = getUpstash();
+  if (!url || !token) {
+    return { valid: false, storeUnavailable: true };
+  }
+  const key = `arix:jarvis:ws_ticket:${ticket}`;
+  let res = await upstashCmdStrict(['GETDEL', key]);
+  if (!res.ok && res.redisError) {
+    // Fallback for Redis servers without GETDEL: GET then DEL
+    const getRes = await upstashCmdStrict(['GET', key]);
+    if (!getRes.ok) {
+      return { valid: false, storeUnavailable: true };
+    }
+    if (getRes.result != null) {
+      await upstashCmd(['DEL', key]);
+    }
+    res = getRes;
+  } else if (!res.ok) {
+    return { valid: false, storeUnavailable: true };
+  }
+  if (res.result == null || res.result === '') {
+    return { valid: false, storeUnavailable: false };
+  }
+  try {
+    const parsed = typeof res.result === 'string' ? JSON.parse(res.result) : res.result;
+    if (!parsed || typeof parsed !== 'object' || !parsed.userId) {
+      return { valid: false, storeUnavailable: false };
+    }
+    const expRaw = Number(parsed.expiresAt || parsed.exp || 0);
+    if (expRaw > 0) {
+      const expMs = expRaw < 1e12 ? expRaw * 1000 : expRaw;
+      if (Date.now() > expMs) {
+        return { valid: false, expired: true, storeUnavailable: false };
+      }
+    }
+    return {
+      valid: true,
+      storeUnavailable: false,
+      userId: String(parsed.userId).slice(0, 64),
+      deviceId: parsed.deviceId ? String(parsed.deviceId).slice(0, 64) : null,
+      platform: parsed.platform ? String(parsed.platform).slice(0, 32) : null,
+      jti: String(parsed.jti || '').slice(0, 80),
+      iat: Number(parsed.iat || 0)
+    };
+  } catch {
+    return { valid: false, storeUnavailable: false };
+  }
 }
 
-function isAuthorizedTwilioStreamRequest(req, urlObj) {
-  // 1. Standard worker secret or signed device token (header or query)
-  if (authenticateWorkerRequest(req, urlObj).authorized) return true;
+function parseRevocationEntry(raw, tokenIatSeconds = 0, isDeviceKey = false) {
+  if (raw === null || raw === undefined || raw === '') return false;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '0' || trimmed === 'false') return false;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.revoked === false) return false;
+        if (isDeviceKey && tokenIatSeconds > 0 && Number(parsed.revokedAt || 0) > 0) {
+          return tokenIatSeconds * 1000 <= Number(parsed.revokedAt);
+        }
+        return Boolean(parsed.revoked !== false);
+      }
+    } catch {
+      return true;
+    }
+  }
+  return Boolean(raw);
+}
+
+async function isTokenOrDeviceRevokedInRedis(userId, deviceId, jti = '', tokenIatSeconds = 0) {
+  const { url, token } = getUpstash();
+  if (!url || !token) {
+    return { revoked: false, storeUnavailable: false };
+  }
+  const cleanJti = String(jti || '').trim().slice(0, 80);
+  const cleanUid = String(userId || '').trim().replace(/[^a-zA-Z0-9._:@-]/g, '_').slice(0, 64);
+  const cleanDid = String(deviceId || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '_').slice(0, 64);
+
+  if (cleanJti) {
+    const jtiRes = await upstashCmdStrict([
+      'MGET',
+      `arix:jarvis:revoked:jti:${cleanJti}`,
+      `arix:jarvis:revoked_jti:${cleanJti}`
+    ]);
+    if (!jtiRes.ok) {
+      return { revoked: false, storeUnavailable: true };
+    }
+    const jtiVals = jtiRes.result;
+    if (Array.isArray(jtiVals)) {
+      if (jtiVals.some((v) => parseRevocationEntry(v, tokenIatSeconds, false))) {
+        return { revoked: true, storeUnavailable: false };
+      }
+    } else if (parseRevocationEntry(jtiVals, tokenIatSeconds, false)) {
+      return { revoked: true, storeUnavailable: false };
+    }
+  }
+
+  if (cleanUid && cleanDid) {
+    const devRes = await upstashCmdStrict([
+      'MGET',
+      `arix:jarvis:revoked:device:${cleanUid}:${cleanDid}`,
+      `arix:jarvis:revoked_dev:${cleanUid}:${cleanDid}`
+    ]);
+    if (!devRes.ok) {
+      return { revoked: false, storeUnavailable: true };
+    }
+    const devVals = devRes.result;
+    if (Array.isArray(devVals)) {
+      if (devVals.some((v) => parseRevocationEntry(v, tokenIatSeconds, true))) {
+        return { revoked: true, storeUnavailable: false };
+      }
+    } else if (parseRevocationEntry(devVals, tokenIatSeconds, true)) {
+      return { revoked: true, storeUnavailable: false };
+    }
+  }
+
+  return { revoked: false, storeUnavailable: false };
+}
+
+async function authenticateWorkerRequestAsync(req, urlObj = null, { allowWsTicket = false } = {}) {
+  let auth = authenticateWorkerRequest(req);
+  if (!auth.authorized && allowWsTicket && urlObj) {
+    const ticketParam = String(urlObj.searchParams.get('ticket') || '').trim();
+    if (ticketParam) {
+      const ticketRes = await consumeWsTicketInRedis(ticketParam);
+      if (ticketRes.storeUnavailable) {
+        return { authorized: false, storeUnavailable: true, status: 503, userId: null, deviceId: null, via: 'unavailable' };
+      }
+      if (ticketRes.valid) {
+        auth = {
+          authorized: true,
+          userId: ticketRes.userId,
+          deviceId: ticketRes.deviceId || null,
+          platform: ticketRes.platform || null,
+          jti: ticketRes.jti || '',
+          iat: Number(ticketRes.iat || 0),
+          via: 'ticket'
+        };
+      }
+    }
+  }
+  if (!auth.authorized) return auth;
+  if (auth.via === 'token' || auth.via === 'ticket') {
+    const rev = await isTokenOrDeviceRevokedInRedis(auth.userId, auth.deviceId, auth.jti || '', Number(auth.iat || 0));
+    if (rev.storeUnavailable) {
+      return { authorized: false, storeUnavailable: true, status: 503, revoked: false, userId: null, deviceId: null, via: 'unavailable' };
+    }
+    if (rev.revoked) {
+      return { authorized: false, revoked: true, status: 401, userId: null, deviceId: null, via: 'revoked' };
+    }
+  }
+  return auth;
+}
+
+async function isAuthorizedWorkerRequestAsync(req) {
+  const auth = await authenticateWorkerRequestAsync(req, null, { allowWsTicket: false });
+  return auth.authorized;
+}
+
+async function isAuthorizedTwilioStreamRequest(req, urlObj) {
+  // 1. Standard worker secret or signed device token (header or query) with Redis revocation check
+  if ((await authenticateWorkerRequestAsync(req, urlObj)).authorized) return true;
 
   // 2. Twilio X-Twilio-Signature verification when TWILIO_AUTH_TOKEN is configured
   const twilioAuthToken = String(process.env.TWILIO_AUTH_TOKEN || '').trim();
@@ -228,9 +392,9 @@ function memFallbackSet(k, v, ttlSec = 86400) {
   }
 }
 
-async function upstashCmd(args) {
+async function upstashCmdStrict(args) {
   const { url, token } = getUpstash();
-  if (!url || !token) return null;
+  if (!url || !token) return { ok: false, configured: false, result: null };
   try {
     const resp = await fetch(url, {
       method: 'POST',
@@ -238,12 +402,18 @@ async function upstashCmd(args) {
       body: JSON.stringify(args),
       signal: AbortSignal.timeout(3000)
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) return { ok: false, configured: true, status: resp.status, result: null };
     const data = await resp.json();
-    return data?.result ?? null;
-  } catch {
-    return null;
+    if (data?.error) return { ok: false, configured: true, redisError: String(data.error), result: null };
+    return { ok: true, configured: true, result: data?.result ?? null };
+  } catch (err) {
+    return { ok: false, configured: true, error: err?.message || 'Upstash unreachable', result: null };
   }
+}
+
+async function upstashCmd(args) {
+  const res = await upstashCmdStrict(args);
+  return res.ok ? res.result : null;
 }
 
 async function kvGetJson(key, fallback = null) {
@@ -357,6 +527,30 @@ function wsEncodeFrame(opcode, payloadBuf) {
 
 const wsEncodeText = (text) => wsEncodeFrame(0x1, Buffer.from(String(text), 'utf8'));
 
+function wsEncodeClose(code = 1000, reason = '') {
+  const reasonBuf = Buffer.from(String(reason || ''), 'utf8').subarray(0, 123);
+  const payload = Buffer.allocUnsafe(2 + reasonBuf.length);
+  payload.writeUInt16BE(code & 0xffff, 0);
+  reasonBuf.copy(payload, 2);
+  return wsEncodeFrame(0x8, payload);
+}
+
+async function enforceActiveSessionRevocation(socket, meta, upstream = null) {
+  if (!meta || meta.authVia === 'secret') return true;
+  const rev = await isTokenOrDeviceRevokedInRedis(meta.userId, meta.deviceId, meta.jti || '', Number(meta.iat || 0));
+  meta.lastRevocationCheck = Date.now();
+  if (rev.revoked || rev.storeUnavailable) {
+    const reason = rev.revoked ? 'Token or device revoked' : 'Revocation store unavailable';
+    safeWrite(socket, wsEncodeClose(4401, reason));
+    clients.delete(socket);
+    liveStreams.delete(socket);
+    try { upstream?.close(); } catch {}
+    try { socket.end(); } catch {}
+    return false;
+  }
+  return true;
+}
+
 function wsTryConsumeFrame(buf) {
   if (buf.length < 2) return null;
   const fin = (buf[0] & 0x80) !== 0;
@@ -408,6 +602,33 @@ function broadcastToUser(userId, msgObj, excludeSocket = null, targetDeviceId = 
     if (matchesTarget && safeWrite(sock, frame)) delivered++;
   }
   return delivered;
+}
+
+// V46.1: Standardized Authoritative Backend Task Event frame for Android HUD & connected clients
+function buildAuthoritativeTaskEvent(event = {}) {
+  const rawStep = event.stepIndex;
+  const stepIndex = Number.isInteger(rawStep)
+    ? rawStep
+    : (rawStep !== null && rawStep !== undefined && rawStep !== '' && Number.isFinite(Number(rawStep))
+        ? Number(rawStep)
+        : null);
+  return {
+    type: 'authoritative_task_event',
+    workflowId: event.workflowId ?? null,
+    stepIndex,
+    state: String(event.state || 'UPDATED'),
+    verified: event.verified === true,
+    outcome: String(event.outcome || ''),
+    targetDeviceId: String(event.targetDeviceId || 'all'),
+    sources: Array.isArray(event.sources) ? event.sources : [],
+    detail: String(event.detail || ''),
+    ts: Number(event.ts || Date.now())
+  };
+}
+
+function broadcastAuthoritativeTaskEvent(userId, event = {}) {
+  const frameObj = buildAuthoritativeTaskEvent(event);
+  return broadcastToUser(userId, frameObj, null, 'all');
 }
 
 // ── 5. HTTP Helper & Routes ──────────────────────────────────────────────────
@@ -489,8 +710,35 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // V46.1: Authenticated Internal Authoritative Task Event Bridge from Vercel Serverless
+  if (url.pathname === '/workflow-event' && req.method === 'POST') {
+    if (!isAuthorizedWorkerPush(req)) {
+      return sendJson(req, res, 401, { ok: false, error: 'Unauthorized workflow event push.' });
+    }
+    try {
+      const b = await readJsonBody(req);
+      const userId = String(b.userId || 'owner');
+      const eventFrame = buildAuthoritativeTaskEvent({
+        workflowId: b.workflowId ?? b.workflow?.id ?? null,
+        stepIndex: b.stepIndex ?? null,
+        state: b.state || b.status || b.workflow?.status || 'UPDATED',
+        verified: b.verified === true,
+        outcome: b.outcome || b.result?.outcome || b.summary || '',
+        targetDeviceId: b.targetDeviceId || b.deviceId || 'all',
+        sources: Array.isArray(b.sources) ? b.sources : [],
+        detail: b.detail || b.message || b.error || '',
+        ts: Number(b.ts || Date.now())
+      });
+      const pushed = broadcastToUser(userId, eventFrame, null, 'all');
+      return sendJson(req, res, 200, { ok: true, pushedSockets: pushed, event: eventFrame });
+    } catch (e) {
+      return sendJson(req, res, 400, { ok: false, error: e?.message || 'Bad workflow-event payload' });
+    }
+  }
+
   if (url.pathname === '/agora-token' && req.method === 'POST') {
-    if (!isAuthorizedWorkerRequest(req, url)) return sendJson(req, res, 401, { ok: false, error: 'Unauthorized.' });
+    const httpAuth = await authenticateWorkerRequestAsync(req, null, { allowWsTicket: false });
+    if (!httpAuth.authorized) return sendJson(req, res, httpAuth.storeUnavailable ? 503 : 401, { ok: false, error: httpAuth.storeUnavailable ? 'Authentication store unavailable.' : 'Unauthorized or revoked token. Provide a valid Authorization: Bearer or X-Arix-Device-Token header.' });
     if (!checkIpRateLimit(req, 'agora_token', 25)) return sendJson(req, res, 429, { ok: false, error: 'Rate limit exceeded.' });
     try {
       const b = await readJsonBody(req);
@@ -505,7 +753,8 @@ const server = http.createServer(async (req, res) => {
 
   // V45: True Chunked Streaming /tts (zero full-buffer latency) + OpenAI fallback
   if (url.pathname === '/tts' && req.method === 'POST') {
-    if (!isAuthorizedWorkerRequest(req, url)) return sendJson(req, res, 401, { ok: false, error: 'Unauthorized.' });
+    const httpAuth = await authenticateWorkerRequestAsync(req, null, { allowWsTicket: false });
+    if (!httpAuth.authorized) return sendJson(req, res, httpAuth.storeUnavailable ? 503 : 401, { ok: false, error: httpAuth.storeUnavailable ? 'Authentication store unavailable.' : 'Unauthorized or revoked token. Provide a valid Authorization: Bearer or X-Arix-Device-Token header.' });
     if (!checkIpRateLimit(req, 'tts', 30)) return sendJson(req, res, 429, { ok: false, error: 'TTS rate limit exceeded.' });
     try {
       const b = await readJsonBody(req);
@@ -591,7 +840,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/agora-agent/start' && req.method === 'POST') {
-    if (!isAuthorizedWorkerRequest(req, url)) return sendJson(req, res, 401, { ok: false, error: 'Unauthorized.' });
+    const httpAuth = await authenticateWorkerRequestAsync(req, null, { allowWsTicket: false });
+    if (!httpAuth.authorized) return sendJson(req, res, httpAuth.storeUnavailable ? 503 : 401, { ok: false, error: httpAuth.storeUnavailable ? 'Authentication store unavailable.' : 'Unauthorized or revoked token. Provide a valid Authorization: Bearer or X-Arix-Device-Token header.' });
     if (!checkIpRateLimit(req, 'agora_agent_start', 15)) return sendJson(req, res, 429, { ok: false, error: 'Rate limit exceeded.' });
     try {
       const b = await readJsonBody(req);
@@ -663,7 +913,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/agora-agent/stop' && req.method === 'POST') {
-    if (!isAuthorizedWorkerRequest(req, url)) return sendJson(req, res, 401, { ok: false, error: 'Unauthorized.' });
+    const httpAuth = await authenticateWorkerRequestAsync(req, null, { allowWsTicket: false });
+    if (!httpAuth.authorized) return sendJson(req, res, httpAuth.storeUnavailable ? 503 : 401, { ok: false, error: httpAuth.storeUnavailable ? 'Authentication store unavailable.' : 'Unauthorized or revoked token. Provide a valid Authorization: Bearer or X-Arix-Device-Token header.' });
     if (!checkIpRateLimit(req, 'agora_agent_stop', 15)) return sendJson(req, res, 429, { ok: false, error: 'Rate limit exceeded.' });
     try {
       const b = await readJsonBody(req);
@@ -935,7 +1186,7 @@ function attachTwilioMediaStream(socket) {
 }
 
 // ── 5c. V45 Native Multimodal Live Speech-to-Speech + Vision + Tools Proxy (/gemini-live) ──
-const liveStreams = new Set();
+const liveStreams = new Map(); // socket -> { meta, getUpstream }
 const activeUsers = new Set(['owner']);
 function trackActiveUser(uid) {
   const u = String(uid || '').trim();
@@ -950,6 +1201,17 @@ function trackActiveUser(uid) {
 const VERCEL_BASE_URL = String(process.env.ARIX_VERCEL_BASE_URL || 'https://lexis-ai-chatini.vercel.app').replace(/\/+$/, '');
 const DEFAULT_TZ = String(process.env.ARIX_TIMEZONE || 'Asia/Kolkata');
 
+const LIVE_CLOUD_TOOLS = new Set([
+  'search_memory',
+  'check_calendar',
+  'list_calendar',
+  'search_gmail',
+  'read_gmail',
+  'list_tasks',
+  'get_weather',
+  'send_to_desktop'
+]);
+
 const GEMINI_LIVE_FUNCTION_DECLARATIONS = [
   {
     name: 'search_memory',
@@ -957,14 +1219,29 @@ const GEMINI_LIVE_FUNCTION_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } }, required: ['query'] }
   },
   {
+    name: 'list_calendar',
+    description: 'Read upcoming events and schedule from the user connected Google Calendar.',
+    parameters: { type: 'OBJECT', properties: { hoursAhead: { type: 'NUMBER' }, maxResults: { type: 'NUMBER' } } }
+  },
+  {
     name: 'check_calendar',
     description: 'Fetch upcoming events from the user connected Google Calendar.',
     parameters: { type: 'OBJECT', properties: { hoursAhead: { type: 'NUMBER' } } }
   },
   {
+    name: 'read_gmail',
+    description: 'Read recent or matching emails from the user connected Gmail inbox.',
+    parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' }, maxResults: { type: 'NUMBER' } } }
+  },
+  {
     name: 'search_gmail',
     description: 'Search recent emails in the user connected Gmail.',
-    parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } } }
+    parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' }, maxResults: { type: 'NUMBER' } } }
+  },
+  {
+    name: 'list_tasks',
+    description: 'List open tasks and to-dos from the user connected Google Tasks.',
+    parameters: { type: 'OBJECT', properties: { maxResults: { type: 'NUMBER' } } }
   },
   {
     name: 'get_weather',
@@ -1014,11 +1291,34 @@ async function executeCloudLiveTool(userId, call) {
     const d = resp.ok ? await resp.json() : { error: `HTTP ${resp.status}` };
     return d?.result?.structuredContent || d?.result?.content?.[0]?.text || d;
   };
+  const googleConnectCall = async (action, payload = {}) => {
+    const resp = await fetch(`${VERCEL_BASE_URL}/api/google-connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action, userId, ...payload }),
+      signal: AbortSignal.timeout(9000)
+    });
+    const d = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    return d;
+  };
 
   try {
     if (name === 'search_memory') return await mcpCall('memory_search', { query: args.query || '' });
-    if (name === 'check_calendar') return await mcpCall('google_calendar_upcoming', { hoursAhead: Number(args.hoursAhead || 48) });
-    if (name === 'search_gmail') return await mcpCall('google_gmail_search', { query: args.query || 'newer_than:7d', maxResults: 6 });
+    if (name === 'list_calendar' || name === 'check_calendar') {
+      return await googleConnectCall('calendar', {
+        hoursAhead: Number(args.hoursAhead || 48),
+        maxResults: Number(args.maxResults || 12)
+      });
+    }
+    if (name === 'read_gmail' || name === 'search_gmail') {
+      return await googleConnectCall('gmail', {
+        query: String(args.query || 'newer_than:7d'),
+        maxResults: Number(args.maxResults || 8)
+      });
+    }
+    if (name === 'list_tasks') {
+      return await googleConnectCall('tasks', { maxResults: Number(args.maxResults || 15) });
+    }
     if (name === 'get_weather') return await mcpCall('weather_and_local', { city: args.city || 'Patan, Gujarat' });
     if (name === 'send_to_desktop') {
       let parsed = {};
@@ -1046,11 +1346,15 @@ async function buildCompactRedisMemoryText(userId) {
   }
 }
 
-async function attachGeminiLiveBridge(socket, url, verifiedUserId = null) {
-  const userId = verifiedUserId || 'owner';
+async function attachGeminiLiveBridge(socket, url, authMeta = null) {
+  const liveMeta = (authMeta && typeof authMeta === 'object')
+    ? { ...authMeta, lastRevocationCheck: Date.now() }
+    : { userId: String(authMeta || 'owner'), deviceId: null, authVia: 'secret', jti: '', iat: 0, lastRevocationCheck: Date.now() };
+  const userId = liveMeta.userId || 'owner';
   const ownerName = url.searchParams.get('ownerName') || 'Sir';
   trackActiveUser(userId);
-  liveStreams.add(socket);
+  let upstream = null;
+  liveStreams.set(socket, { meta: liveMeta, getUpstream: () => upstream });
 
   const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY_1 || '').trim();
   const model = String(
@@ -1059,7 +1363,6 @@ async function attachGeminiLiveBridge(socket, url, verifiedUserId = null) {
     'models/gemini-2.5-flash-native-audio-preview-09-2025'
   );
   const apiVersion = String(process.env.GEMINI_LIVE_API_VERSION || 'v1beta');
-  let upstream = null;
   let rxBuf = Buffer.alloc(0);
   const pendingClientFrames = [];
   let closed = false;
@@ -1146,7 +1449,7 @@ async function attachGeminiLiveBridge(socket, url, verifiedUserId = null) {
                 text: [
                   `You are Arix Klyq, ${ownerName}'s real-time voice and vision personal AI assistant.`,
                   `Current local time (${DEFAULT_TZ}): ${localNowStr}.`,
-                  'Respond concisely (1-2 natural spoken sentences), warmly, with zero markdown. Use your tools whenever asked about calendar, Gmail, memory, weather, laptop, or phone controls.',
+                  'Respond concisely (1-2 natural spoken sentences), warmly, with zero markdown. Use your tools (read_gmail, list_calendar, list_tasks, search_memory, get_weather, send_to_desktop, run_phone_action) whenever asked about Gmail, Calendar, Tasks, memory, weather, laptop, or phone controls.',
                   memSnapshot ? `User Memory Context:\n${memSnapshot}` : ''
                 ].filter(Boolean).join('\n')
               }]
@@ -1178,7 +1481,8 @@ async function attachGeminiLiveBridge(socket, url, verifiedUserId = null) {
               const parsed = JSON.parse(textPayload);
               const calls = parsed?.toolCall?.functionCalls;
               if (Array.isArray(calls) && calls.length) {
-                const cloudCalls = calls.filter((c) => c.name !== 'run_phone_action' && c.name !== 'run_gui_goal');
+                if (!(await enforceActiveSessionRevocation(socket, liveMeta, upstream))) return;
+                const cloudCalls = calls.filter((c) => LIVE_CLOUD_TOOLS.has(c.name));
                 const deviceCalls = calls.filter((c) => c.name === 'run_phone_action' || c.name === 'run_gui_goal');
 
                 if (cloudCalls.length) {
@@ -1218,7 +1522,7 @@ async function attachGeminiLiveBridge(socket, url, verifiedUserId = null) {
 }
 
 // ── 6. Persistent RFC 6455 WebSocket Mesh Hub + Twilio Media Streams + Gemini Live ──
-server.on('upgrade', (req, socket) => {
+server.on('upgrade', async (req, socket) => {
   const key = req.headers['sec-websocket-key'];
   if (!key) { socket.destroy(); return; }
   const url = new URL(req.url || '/', `http://localhost:${PORT}`);
@@ -1228,9 +1532,9 @@ server.on('upgrade', (req, socket) => {
     socket.destroy();
     return;
   }
-  // Authenticate every WebSocket upgrade path (fail closed)
+  // Authenticate every WebSocket upgrade path (fail closed + Redis revocation check)
   if (url.pathname === '/twilio-stream') {
-    if (!isAuthorizedTwilioStreamRequest(req, url)) {
+    if (!(await isAuthorizedTwilioStreamRequest(req, url))) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -1247,22 +1551,26 @@ server.on('upgrade', (req, socket) => {
     return;
   }
 
-  const auth = authenticateWorkerRequest(req, url);
+  const auth = await authenticateWorkerRequestAsync(req, url, { allowWsTicket: true });
   if (!auth.authorized) {
-    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    const statusLine = auth.storeUnavailable ? 'HTTP/1.1 503 Service Unavailable' : 'HTTP/1.1 401 Unauthorized';
+    socket.write(`${statusLine}\r\nConnection: close\r\n\r\n`);
     socket.destroy();
     return;
   }
 
   const requestedUserId = String(url.searchParams.get('userId') || '').trim();
-  if (auth.via === 'token') {
+  const isUserScopedAuth = auth.via === 'token' || auth.via === 'ticket';
+  if (isUserScopedAuth) {
     if (!auth.userId || (requestedUserId && requestedUserId !== auth.userId)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
   }
-  const resolvedUserId = auth.via === 'token' ? auth.userId : (requestedUserId || 'owner');
+  const resolvedUserId = isUserScopedAuth ? auth.userId : (requestedUserId || 'owner');
+  const resolvedDeviceId = (isUserScopedAuth && auth.deviceId) ? auth.deviceId : (url.searchParams.get('deviceId') || `dev_${crypto.randomBytes(3).toString('hex')}`);
+  const resolvedPlatform = (auth.via === 'ticket' && auth.platform) ? auth.platform : (url.searchParams.get('platform') || 'unknown');
 
   const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
 
@@ -1274,15 +1582,35 @@ server.on('upgrade', (req, socket) => {
   );
   socket.setNoDelay(true);
   if (url.pathname === '/gemini-live') {
-    attachGeminiLiveBridge(socket, url, resolvedUserId).catch(() => {});
+    attachGeminiLiveBridge(socket, url, {
+      userId: resolvedUserId,
+      deviceId: resolvedDeviceId,
+      platform: resolvedPlatform,
+      authVia: auth.via,
+      jti: auth.jti || '',
+      iat: Number(auth.iat || 0)
+    }).catch(() => {});
     return;
   }
 
   const userId = resolvedUserId;
   trackActiveUser(userId);
-  const deviceId = (auth.via === 'token' && auth.deviceId) ? auth.deviceId : (url.searchParams.get('deviceId') || `dev_${crypto.randomBytes(3).toString('hex')}`);
-  const platform = url.searchParams.get('platform') || 'unknown';
-  const meta = { userId, deviceId, platform, lastPong: Date.now(), rxBuf: Buffer.alloc(0), fragChunks: [], fragOpcode: 0, msgQueue: Promise.resolve() };
+  const deviceId = resolvedDeviceId;
+  const platform = resolvedPlatform;
+  const meta = {
+    userId,
+    deviceId,
+    platform,
+    authVia: auth.via,
+    jti: auth.jti || '',
+    iat: Number(auth.iat || 0),
+    lastRevocationCheck: Date.now(),
+    lastPong: Date.now(),
+    rxBuf: Buffer.alloc(0),
+    fragChunks: [],
+    fragOpcode: 0,
+    msgQueue: Promise.resolve()
+  };
   clients.set(socket, meta);
 
   safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'welcome', userId, deviceId, platform, ts: Date.now() })));
@@ -1346,8 +1674,14 @@ server.on('upgrade', (req, socket) => {
       meta.msgQueue = meta.msgQueue.then(async () => {
       try {
         const msg = JSON.parse(rawText);
+        if (msg.type === 'tool_call' || msg.type === 'mesh_dispatch' || msg.type === 'mesh_ack' || msg.type === 'mesh_command_result') {
+          if (!(await enforceActiveSessionRevocation(socket, meta))) return;
+        }
         if (msg.type === 'ping') {
           safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'pong', ts: Date.now() })));
+        } else if (msg.type === 'tool_call') {
+          const toolResult = await executeCloudLiveTool(userId, { id: msg.id || `ws_${Date.now()}`, name: msg.name, args: msg.args || {} });
+          safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'tool_result', id: msg.id || null, name: msg.name || '', result: toolResult })));
         } else if (msg.type === 'mesh_dispatch') {
           const reqCmdType = String(msg.commandType || 'open_url').toLowerCase();
           if (new Set(['shell', 'type_text', 'hotkey', 'write_file']).has(reqCmdType)) {
@@ -1373,9 +1707,111 @@ server.on('upgrade', (req, socket) => {
           safeWrite(socket, wsEncodeText(JSON.stringify({ type: 'dispatch_ack', id: cmd.id })));
         } else if ((msg.type === 'mesh_ack' || msg.type === 'mesh_command_result') && msg.commandId) {
           const cmdId = String(msg.commandId);
-          const resultObj = msg.result || {};
+          const hasValidOperation = typeof msg.result?.operation === 'string' && msg.result.operation.trim().length > 0;
+          if (!msg.result || typeof msg.result !== 'object' || Array.isArray(msg.result) || typeof msg.result.ok !== 'boolean' || !hasValidOperation) {
+            safeWrite(socket, wsEncodeText(JSON.stringify({
+              type: 'mesh_ack_rejected',
+              commandId: cmdId,
+              error: 'INVALID_ACK_RECEIPT'
+            })));
+            return;
+          }
+          const resultObj = msg.result;
+          let ackAccepted = false;
           try {
             const mesh = (await kvGetJson(`mesh:${userId}`, { devices: {}, queue: [] })) || { devices: {}, queue: [] };
+            const pendingCmd = (mesh.queue || []).find((item) => item.id === cmdId);
+            if (!pendingCmd) {
+              safeWrite(socket, wsEncodeText(JSON.stringify({
+                type: 'mesh_ack_rejected',
+                commandId: cmdId,
+                error: 'COMMAND_NOT_FOUND'
+              })));
+              return;
+            }
+
+            // Target-device ownership check: reject cross-device ACKs when command targeted a specific device or platform
+            const expectedTarget = String(pendingCmd.targetDeviceId || 'all').trim();
+            const expectedLower = expectedTarget.toLowerCase();
+            const sockDevLower = String(deviceId || '').trim().toLowerCase();
+            const sockPlatLower = String(platform || '').trim().toLowerCase();
+            const isPlatformTarget = expectedLower === 'desktop' || expectedLower === 'android' || expectedLower === 'phone' || expectedLower === 'web';
+            let targetAllowed = true;
+            if (expectedLower && expectedLower !== 'all') {
+              if (isPlatformTarget) {
+                const platMatch = sockPlatLower === expectedLower || (expectedLower === 'phone' && sockPlatLower === 'android');
+                targetAllowed = platMatch || sockDevLower === expectedLower;
+              } else {
+                targetAllowed = Boolean(sockDevLower) && sockDevLower === expectedLower;
+              }
+            }
+            if (!targetAllowed) {
+              safeWrite(socket, wsEncodeText(JSON.stringify({
+                type: 'mesh_ack_rejected',
+                commandId: cmdId,
+                error: 'CROSS_DEVICE_ACK_REJECTED',
+                expectedTarget,
+                actualDeviceId: deviceId
+              })));
+              return;
+            }
+
+            // Strictly validate result.operation matches queued pendingCmd.commandType BEFORE forwarding or mutating Redis
+            const suppliedOp = String(resultObj.operation || '').trim().toLowerCase();
+            const expectedOp = String(pendingCmd.commandType || '').trim().toLowerCase();
+            if (!expectedOp || suppliedOp !== expectedOp) {
+              safeWrite(socket, wsEncodeText(JSON.stringify({
+                type: 'mesh_ack_rejected',
+                commandId: cmdId,
+                error: 'INVALID_ACK_RECEIPT'
+              })));
+              return;
+            }
+
+            // Forward valid mesh_ack to /api/jarvis-mesh FIRST before mutating mesh:${userId} or broadcasting mesh_command_result
+            let notifiedApi = false;
+            let ackApiBody = null;
+            let clientRejected = false;
+            let rejectError = 'ACK_REJECTED';
+            try {
+              const ackResp = await fetch(`${VERCEL_BASE_URL}/api/jarvis-mesh`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Arix-Worker-Secret': getWorkerBridgeSecret(),
+                  'X-Arix-User-Id': userId,
+                  'X-Arix-Device-Id': deviceId
+                },
+                body: JSON.stringify({
+                  action: 'ack',
+                  userId,
+                  deviceId,
+                  ackPlatform: platform,
+                  commandId: cmdId,
+                  result: resultObj
+                }),
+                signal: AbortSignal.timeout(8000)
+              });
+              if (ackResp.ok) {
+                notifiedApi = true;
+                ackApiBody = await ackResp.json().catch(() => null);
+              } else if (ackResp.status >= 400 && ackResp.status < 500) {
+                clientRejected = true;
+                const errBody = await ackResp.json().catch(() => null);
+                rejectError = String(errBody?.error || `HTTP_${ackResp.status}`);
+              }
+            } catch {}
+
+            // On 4xx client rejection: notify socket and do NOT mark mesh.queue acked or enqueue pending_ack_receipt
+            if (clientRejected) {
+              safeWrite(socket, wsEncodeText(JSON.stringify({
+                type: 'mesh_ack_error',
+                commandId: cmdId,
+                error: rejectError
+              })));
+              return;
+            }
+
             let ackedItem = null;
             mesh.queue = (mesh.queue || []).map((item) => {
               if (item.id === cmdId) {
@@ -1385,30 +1821,87 @@ server.on('upgrade', (req, socket) => {
               return item;
             });
             await kvSetJson(`mesh:${userId}`, mesh, 86400 * 14);
-            const wfId = ackedItem?.payload?.workflowId || resultObj?.workflowId;
-            if (wfId) {
-              const wf = await kvGetJson(`wf:${wfId}`, null);
-              if (wf && wf.userId && wf.userId === userId && Array.isArray(wf.steps)) {
-                let targetIdx = wf.steps.findIndex((s) => resultObj?.stepId && s.id === resultObj.stepId);
-                if (targetIdx < 0) targetIdx = wf.steps.findIndex((s) => s.status === 'AWAITING_DEVICE');
-                if (targetIdx < 0) targetIdx = wf.steps.findIndex((s) => s.status === 'PENDING');
-                if (targetIdx >= 0) {
-                  wf.steps[targetIdx] = {
-                    ...wf.steps[targetIdx],
-                    status: resultObj?.ok === false ? 'FAILED' : 'COMPLETED',
-                    output: resultObj,
-                    completedAt: new Date().toISOString()
-                  };
-                }
-                const allDone = wf.steps.every((s) => s.status === 'COMPLETED');
-                if (resultObj?.ok === false) wf.status = 'FAILED';
-                else if (allDone) wf.status = 'COMPLETED';
-                wf.updatedAt = new Date().toISOString();
-                await kvSetJson(`wf:${wfId}`, wf, 86400 * 7);
-              }
+            ackAccepted = true;
+
+            // V46.0: NEVER directly mutate workflow records to COMPLETED/verified from the worker.
+            // ONLY on network/5xx transient outages, queue raw device receipt under
+            // arix:jarvis:pending_ack_receipt:<commandId> (24h TTL) + arix:jarvis:pending_ack_index:<userId>
+            // so reconcilePendingAckReceipts() replays it to Vercel once reachable.
+            // V46.1: Broadcast authoritative_task_event to all connected sockets for this userId upon verified /api/jarvis-mesh acceptance
+            if (notifiedApi && ackApiBody?.ok === true) {
+              const wfRes = ackApiBody.workflowResolution || null;
+              const wfObj = wfRes?.workflow || null;
+              const resolvedWfId = wfRes?.workflowId || wfObj?.id || ackedItem?.payload?.workflowId || resultObj?.workflowId || null;
+              const resolvedStepIdx = Number.isInteger(wfRes?.stepIndex)
+                ? wfRes.stepIndex
+                : (Number.isInteger(ackedItem?.payload?.stepIndex)
+                    ? ackedItem.payload.stepIndex
+                    : (Number.isInteger(resultObj?.stepIndex) ? resultObj.stepIndex : null));
+              const isVerified = (wfRes && wfRes.ok === true) ? (wfRes.verified === true || wfRes.alreadyVerified === true) : resultObj?.verified === true;
+              const resolvedState = wfObj?.status
+                || wfRes?.state
+                || (resultObj?.ok ? (isVerified ? 'COMPLETED' : 'COMPLETED_UNVERIFIED') : 'FAILED');
+              const resolvedOutcome = String(
+                wfRes?.outcome ||
+                resultObj?.outcome ||
+                resultObj?.message ||
+                resultObj?.summary ||
+                (resultObj?.ok ? `${resultObj.operation} completed` : `${resultObj.operation} failed`)
+              );
+              const resolvedSources = Array.isArray(wfRes?.sources)
+                ? wfRes.sources
+                : (Array.isArray(resultObj?.sources) ? resultObj.sources : []);
+              const resolvedDetail = String(
+                wfRes?.detail ||
+                resultObj?.detail ||
+                resultObj?.error ||
+                (isVerified ? 'Verified by authoritative backend ACK.' : 'Acknowledged by device.')
+              );
+              broadcastAuthoritativeTaskEvent(userId, {
+                workflowId: resolvedWfId,
+                stepIndex: resolvedStepIdx,
+                state: resolvedState,
+                verified: isVerified,
+                outcome: resolvedOutcome,
+                targetDeviceId: ackedItem?.targetDeviceId || deviceId || 'all',
+                sources: resolvedSources,
+                detail: resolvedDetail,
+                ts: Date.now()
+              });
+            }
+
+            if (!notifiedApi) {
+              const cmdRef = await kvGetJson(`wf_cmd:${cmdId}`, null);
+              const workflowId = cmdRef?.workflowId || ackedItem?.payload?.workflowId || resultObj?.workflowId || null;
+              const stepIndex = Number.isInteger(cmdRef?.stepIndex)
+                ? cmdRef.stepIndex
+                : (Number.isInteger(ackedItem?.payload?.stepIndex)
+                    ? ackedItem.payload.stepIndex
+                    : (Number.isInteger(resultObj?.stepIndex) ? resultObj.stepIndex : null));
+              const pendingReceipt = {
+                commandId: cmdId,
+                userId,
+                workflowId,
+                stepIndex,
+                deviceId,
+                ackPlatform: platform,
+                result: resultObj,
+                receivedAt: new Date().toISOString(),
+                verified: false,
+                status: 'PENDING_VERIFICATION'
+              };
+              await kvSetJson(`pending_ack_receipt:${cmdId}`, pendingReceipt, 86400);
+              const existingPendingIdx = await kvGetJson(`pending_ack_index:${userId}`, []);
+              const nextPendingIdx = Array.from(new Set([
+                ...(Array.isArray(existingPendingIdx) ? existingPendingIdx : []),
+                cmdId
+              ])).slice(-100);
+              await kvSetJson(`pending_ack_index:${userId}`, nextPendingIdx, 86400);
             }
           } catch {}
-          broadcastToUser(userId, { type: 'mesh_command_result', commandId: cmdId, fromDeviceId: deviceId, result: resultObj }, socket, 'all');
+          if (ackAccepted) {
+            broadcastToUser(userId, { type: 'mesh_command_result', commandId: cmdId, fromDeviceId: deviceId, result: resultObj }, socket, 'all');
+          }
         }
       } catch {}
       });
@@ -1429,6 +1922,19 @@ const hbTimer = setInterval(() => {
       try { sock.destroy(); } catch {}
     } else {
       safeWrite(sock, pingFrame);
+      if (meta.authVia !== 'secret' && (now - Number(meta.lastRevocationCheck || 0) >= REVOCATION_RECHECK_MS)) {
+        enforceActiveSessionRevocation(sock, meta).catch(() => {});
+      }
+    }
+  }
+  for (const [sock, entry] of liveStreams.entries()) {
+    if (sock.destroyed) {
+      liveStreams.delete(sock);
+      continue;
+    }
+    const lMeta = entry?.meta;
+    if (lMeta && lMeta.authVia !== 'secret' && (now - Number(lMeta.lastRevocationCheck || 0) >= REVOCATION_RECHECK_MS)) {
+      enforceActiveSessionRevocation(sock, lMeta, entry.getUpstream?.()).catch(() => {});
     }
   }
 }, HEARTBEAT_MS);
@@ -1447,6 +1953,85 @@ function getLocalTimeParts(date = new Date(), tz = DEFAULT_TZ) {
   }
 }
 
+async function reconcilePendingAckReceipts(users = Array.from(activeUsers)) {
+  for (const userId of users) {
+    try {
+      const pendingIdx = await kvGetJson(`pending_ack_index:${userId}`, []);
+      if (!Array.isArray(pendingIdx) || pendingIdx.length === 0) continue;
+      const remaining = [];
+      let changed = false;
+      for (const rawCmdId of pendingIdx) {
+        const cmdId = String(rawCmdId || '').trim();
+        if (!cmdId) {
+          changed = true;
+          continue;
+        }
+        const receipt = await kvGetJson(`pending_ack_receipt:${cmdId}`, null);
+        if (!receipt || typeof receipt !== 'object') {
+          changed = true;
+          continue;
+        }
+        try {
+          const resp = await fetch(`${VERCEL_BASE_URL}/api/jarvis-mesh`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Arix-Worker-Secret': getWorkerBridgeSecret(),
+              'X-Arix-User-Id': receipt.userId || userId,
+              'X-Arix-Device-Id': receipt.deviceId || ''
+            },
+            body: JSON.stringify({
+              action: 'ack',
+              userId: receipt.userId || userId,
+              deviceId: receipt.deviceId || '',
+              ackPlatform: receipt.ackPlatform || '',
+              commandId: cmdId,
+              result: receipt.result
+            }),
+            signal: AbortSignal.timeout(8000)
+          });
+          if (resp.ok || (resp.status >= 400 && resp.status < 500)) {
+            if (resp.ok) {
+              const recBody = await resp.json().catch(() => null);
+              if (recBody?.ok === true) {
+                const wfRes = recBody.workflowResolution || null;
+                const wfObj = wfRes?.workflow || null;
+                const isVerified = (wfRes && wfRes.ok === true) ? (wfRes.verified === true || wfRes.alreadyVerified === true) : receipt.result?.verified === true;
+                broadcastAuthoritativeTaskEvent(receipt.userId || userId, {
+                  workflowId: wfRes?.workflowId || wfObj?.id || receipt.workflowId || null,
+                  stepIndex: Number.isInteger(wfRes?.stepIndex) ? wfRes.stepIndex : (Number.isInteger(receipt.stepIndex) ? receipt.stepIndex : null),
+                  state: wfObj?.status || wfRes?.state || (receipt.result?.ok ? (isVerified ? 'COMPLETED' : 'COMPLETED_UNVERIFIED') : 'FAILED'),
+                  verified: isVerified,
+                  outcome: String(wfRes?.outcome || receipt.result?.outcome || receipt.result?.message || ''),
+                  targetDeviceId: receipt.deviceId || 'all',
+                  sources: Array.isArray(wfRes?.sources) ? wfRes.sources : (Array.isArray(receipt.result?.sources) ? receipt.result.sources : []),
+                  detail: String(wfRes?.detail || receipt.result?.detail || 'Reconciled authoritative backend ACK.'),
+                  ts: Date.now()
+                });
+              }
+            }
+            await upstashCmd(['DEL', `arix:jarvis:pending_ack_receipt:${cmdId}`]);
+            memFallback.delete(`arix:jarvis:pending_ack_receipt:${cmdId}`);
+            changed = true;
+          } else {
+            remaining.push(cmdId);
+          }
+        } catch {
+          remaining.push(cmdId);
+        }
+      }
+      if (changed) {
+        if (remaining.length > 0) {
+          await kvSetJson(`pending_ack_index:${userId}`, remaining, 86400);
+        } else {
+          await upstashCmd(['DEL', `arix:jarvis:pending_ack_index:${userId}`]);
+          memFallback.delete(`arix:jarvis:pending_ack_index:${userId}`);
+        }
+      }
+    } catch {}
+  }
+}
+
 const proactiveTimer = setInterval(async () => {
   const now = new Date();
   const nowMs = now.getTime();
@@ -1460,6 +2045,9 @@ const proactiveTimer = setInterval(async () => {
     if (merged.length) await kvSetJson('active_users_index', merged, 86400 * 30);
   } catch {}
   const users = Array.from(activeUsers);
+
+  // 0. Reconcile any queued pending_ack_receipt records with Vercel /api/jarvis-mesh
+  await reconcilePendingAckReceipts(users);
 
   // 1. Check due Redis reminders every 60s for every active user
   for (const userId of users) {
@@ -1508,27 +2096,36 @@ const proactiveTimer = setInterval(async () => {
     } catch {}
   }
 
-  // 2. 02:00 AM Local Sleep Consolidation + Morning Brief (Redis-persisted per-user daily lease)
+  // 2. 02:00 AM Local Sleep Consolidation + Morning Brief (Shared UTC idempotent lease with jarvis-memory.js)
   const { dayKey, hour } = getLocalTimeParts(now, DEFAULT_TZ);
   if (hour === 2) {
+    const utcDayKey = now.toISOString().slice(0, 10);
     for (const userId of users) {
       try {
-        const claimed = await kvSetIfNotExists(`morning_brief_day:${userId}:${dayKey}`, { dayKey, ts: nowMs }, 86400 * 2);
+        const cleanUid = String(userId || 'owner').trim().replace(/[^a-zA-Z0-9._:@-]/g, '_').slice(0, 64) || 'owner';
+        // Acquires Redis key arix:jarvis:consolidation_lease:<cleanUid>:<utcDayKey> (SET ... EX 72000 NX)
+        const claimed = await kvSetIfNotExists(
+          `consolidation_lease:${cleanUid}:${utcDayKey}`,
+          { utcDayKey, dayKey, acquiredBy: 'realtime_worker', ts: nowMs },
+          72000
+        );
         if (!claimed) continue;
         const resp = await fetch(`${VERCEL_BASE_URL}/api/jarvis-memory?action=sleep_consolidation&userId=${encodeURIComponent(userId)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Arix-Worker-Secret': getWorkerBridgeSecret() },
-          body: JSON.stringify({ action: 'sleep_consolidation', userId }),
+          body: JSON.stringify({ action: 'sleep_consolidation', userId, utcDayKey, leasePreAcquired: true }),
           signal: AbortSignal.timeout(15_000)
         });
         const data = resp.ok ? await resp.json() : null;
-        const brief = data?.morningBrief || {
-          date: dayKey,
+        if (!data || data.skipped === true) continue;
+        const brief = data.morningBrief || {
+          date: utcDayKey,
           timezone: DEFAULT_TZ,
           headline: 'Overnight memory consolidation completed.',
           summary: 'Overnight memory consolidation completed.',
           generatedAt: now.toISOString()
         };
+        await kvSetJson(`morning_brief_day:${cleanUid}:${utcDayKey}`, { utcDayKey, dayKey, ts: nowMs }, 86400 * 2);
         await kvSetJson(`morning_brief:${userId}`, brief, 86400 * 3);
         broadcastToUser(userId, { type: 'morning_brief_ready', userId, brief });
       } catch {}
@@ -1547,7 +2144,7 @@ function shutdown() {
     try { safeWrite(sock, wsEncodeFrame(0x8, Buffer.alloc(0))); sock.end(); } catch {}
   }
   twilioStreams.clear();
-  for (const sock of liveStreams.values()) {
+  for (const sock of liveStreams.keys()) {
     try { safeWrite(sock, wsEncodeFrame(0x8, Buffer.alloc(0))); sock.end(); } catch {}
   }
   liveStreams.clear();

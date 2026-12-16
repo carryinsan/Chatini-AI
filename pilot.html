@@ -1769,10 +1769,178 @@
     animation-duration: 2.6s !important;
   }
 </style>
+<script id="arix-webview-bridge-shim">
+  (function() {
+    try {
+      if (window.ArixBridge && typeof window.ArixBridge.postMessage === 'function' && !window.ArixDevice) {
+        var ALLOWLISTED_METHODS = [
+          'executeAction', 'getDeviceCapabilitiesJson', 'getDeviceStatus', 'syncUserId',
+          'openVoice', 'openVisor', 'setMicMode', 'setEarbudCopilotMode',
+          'pauseEarbudCopilot', 'stopEarbudCopilot', 'runUniversalGuiGoal',
+          'setHudKeepScreenOn', 'setAcousticCueConfig', 'setServerUrl'
+        ];
+        var pending = {};
+        var reqSeq = 0;
+        var cachedCapabilitiesJson = JSON.stringify({ online: true, bridge: 'ArixBridge', perms: {} });
+        var cachedStatusJson = JSON.stringify({ online: true, bridge: 'ArixBridge' });
+
+        function toJsonString(val, fallbackStr) {
+          if (typeof val === 'string' && val.trim()) {
+            try { JSON.parse(val); return val; } catch (_) {}
+          }
+          if (val && typeof val === 'object') {
+            try { return JSON.stringify(val); } catch (_) {}
+          }
+          return fallbackStr;
+        }
+
+        function updateSnapshots(method, payload) {
+          if (method === 'getDeviceCapabilitiesJson') {
+            cachedCapabilitiesJson = toJsonString(payload, cachedCapabilitiesJson);
+            return;
+          }
+          if (method === 'getDeviceStatus') {
+            cachedStatusJson = toJsonString(payload, cachedStatusJson);
+            return;
+          }
+          if (payload && typeof payload === 'object') {
+            if (payload.type === 'device_capabilities' || payload.type === 'capabilities_snapshot' || payload.capabilities) {
+              cachedCapabilitiesJson = toJsonString(payload.capabilities || payload.data || payload.result || payload, cachedCapabilitiesJson);
+            }
+            if (payload.type === 'device_status' || payload.type === 'status_snapshot' || payload.status) {
+              cachedStatusJson = toJsonString(payload.status || payload.data || payload.result || payload, cachedStatusJson);
+            }
+          }
+        }
+
+        function handleIncoming(ev) {
+          try {
+            var raw = (ev && typeof ev === 'object' && 'data' in ev) ? ev.data : ev;
+            var msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (!msg || typeof msg !== 'object') return;
+            var reqId = msg.id ? String(msg.id) : '';
+            if (reqId && pending[reqId]) {
+              var entry = pending[reqId];
+              delete pending[reqId];
+              clearTimeout(entry.timer);
+              var val = ('result' in msg) ? msg.result : (('data' in msg) ? msg.data : msg);
+              updateSnapshots(entry.method, val);
+              entry.resolve(val);
+            } else {
+              updateSnapshots(msg.method || '', msg);
+            }
+            window.dispatchEvent(new CustomEvent('arix-bridge-message', { detail: msg }));
+          } catch (_) {}
+        }
+
+        var prevOnMessage = typeof window.ArixBridge.onmessage === 'function' ? window.ArixBridge.onmessage : null;
+        window.ArixBridge.onmessage = function(ev) {
+          handleIncoming(ev);
+          if (prevOnMessage) {
+            try { prevOnMessage.call(window.ArixBridge, ev); } catch (_) {}
+          }
+        };
+        try {
+          if (typeof window.ArixBridge.addEventListener === 'function') {
+            window.ArixBridge.addEventListener('message', handleIncoming);
+          }
+        } catch (_) {}
+
+        var invokeBridgeAsync = function(method, args, timeoutMs) {
+          var m = String(method);
+          var id = 'ab_' + Date.now().toString(36) + '_' + (++reqSeq);
+          return new Promise(function(resolve) {
+            var settled = false;
+            var done = function(val) {
+              if (settled) return;
+              settled = true;
+              resolve(val);
+            };
+            var timer = setTimeout(function() {
+              if (pending[id]) delete pending[id];
+              if (m === 'getDeviceCapabilitiesJson') done(cachedCapabilitiesJson);
+              else if (m === 'getDeviceStatus') done(cachedStatusJson);
+              else done({ ok: false, timeout: true, id: id, method: m });
+            }, Number(timeoutMs || 12000));
+            pending[id] = { method: m, resolve: done, timer: timer };
+            try {
+              window.ArixBridge.postMessage(JSON.stringify({
+                id: id,
+                method: m,
+                args: Array.prototype.slice.call(args || [])
+              }));
+            } catch (err) {
+              if (pending[id]) delete pending[id];
+              clearTimeout(timer);
+              done({ ok: false, error: String(err && err.message ? err.message : err), id: id, method: m });
+            }
+          });
+        };
+
+        var invokeBridge = function(method, args) {
+          var m = String(method);
+          if (m === 'getDeviceCapabilitiesJson') {
+            invokeBridgeAsync(m, args, 5000);
+            return cachedCapabilitiesJson;
+          }
+          if (m === 'getDeviceStatus') {
+            invokeBridgeAsync(m, args, 5000);
+            return cachedStatusJson;
+          }
+          return invokeBridgeAsync(m, args);
+        };
+
+        if (typeof Proxy === 'function') {
+          var base = {
+            __arixBridgeShim: true,
+            _invoke: invokeBridge,
+            _invokeAsync: invokeBridgeAsync,
+            _getCachedCapabilitiesJson: function() { return cachedCapabilitiesJson; },
+            _getCachedStatusJson: function() { return cachedStatusJson; }
+          };
+          window.ArixDevice = new Proxy(base, {
+            get: function(target, prop) {
+              if (prop in target) return target[prop];
+              if (typeof prop === 'symbol' || prop === 'then' || prop === 'toJSON') return undefined;
+              return function() { return invokeBridge(prop, arguments); };
+            }
+          });
+          var asyncBase = { __arixBridgeShim: true, _invokeAsync: invokeBridgeAsync };
+          window.ArixDeviceAsync = new Proxy(asyncBase, {
+            get: function(target, prop) {
+              if (prop in target) return target[prop];
+              if (typeof prop === 'symbol' || prop === 'then' || prop === 'toJSON') return undefined;
+              return function() { return invokeBridgeAsync(prop, arguments); };
+            }
+          });
+        } else {
+          var fallback = {
+            __arixBridgeShim: true,
+            _invoke: invokeBridge,
+            _invokeAsync: invokeBridgeAsync,
+            _getCachedCapabilitiesJson: function() { return cachedCapabilitiesJson; },
+            _getCachedStatusJson: function() { return cachedStatusJson; }
+          };
+          var asyncFallback = { __arixBridgeShim: true, _invokeAsync: invokeBridgeAsync };
+          ALLOWLISTED_METHODS.forEach(function(m) {
+            fallback[m] = function() { return invokeBridge(m, arguments); };
+            asyncFallback[m] = function() { return invokeBridgeAsync(m, arguments); };
+          });
+          window.ArixDevice = fallback;
+          window.ArixDeviceAsync = asyncFallback;
+        }
+
+        // Prefetch initial capabilities & status snapshots from Android
+        invokeBridgeAsync('getDeviceCapabilitiesJson', [], 4000);
+        invokeBridgeAsync('getDeviceStatus', [], 4000);
+      }
+    } catch (_) {}
+  })();
+</script>
 <script>
   (function(){
     try {
-      if (window.ArixDevice || /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent || '')) {
+      if (window.ArixDevice || window.ArixBridge || /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent || '')) {
         document.documentElement.classList.add('arix-mobile-perf');
       }
     } catch (_) {}

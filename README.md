@@ -1,37 +1,40 @@
-# Arix AI Studio Pro v7 — Adaptive Personal AI Workspace
+# Arix JARVIS V46.2 — Personal AI Exoskeleton & Klyq Android v15.5 Platform
 
-Production-grade web platform and serverless API gateway for **Arix AI Studio Pro v7**, combining a unified 10-dimension personal intelligence engine, 4-layer semantic memory with strict project isolation, 5-signal outcome learning, a multi-step workflow execution engine with approval checkpoints and rollback, persistent server-backed reminders, Adaptive Dock 3.0, interactive expertise calibration quizzes, versioned deliverables, hardened multi-layer security, and zero-env browser extension support.
+Production-grade web platform, voice runtime, and serverless API gateway for **Arix JARVIS V46.2** (paired with **Arix Klyq Android v15.5**, `versionCode: 155`, `versionName: "15.5-V46.2"`), enforcing Android Keystore-backed ECDSA P-256 Proof-of-Possession v2 (bound to sorted query parameters and canonical SHA-256 body hash), fail-closed key rotation, strict production durability with an opt-in offline test store double, device-token mesh privacy, Personal World Model truth/provenance labels, and explicit separation of live web research retrieval from factual claim verification.
 
-## Architecture Overview
+## What's New in Arix JARVIS V46.2 + Klyq Android v15.5
 
-### Canonical Entry Points
-- **`app.html`** *(Canonical Studio Application)*: Full-featured Arix AI Studio Pro v7 web app with:
-  - Strict origin-isolated HTML artifact sandboxing (`srcdoc` without `allow-same-origin`).
-  - Hardened `<arix_canvas>` visual studio featuring overflow-safe card containment (no text bleeding), prose-aware KaTeX math guarding (prevents English sentences from collapsing into math italics), and an automatic WCAG contrast normalizer (eliminates white-on-white or dark-on-dark camouflage).
-  - Consistent privacy enforcement across both legacy (`persistProfile`) and v7 (`saveProfileSafe`, `cloudEnabled`) paths, including immediate `localStorage.removeItem('Arix_user_profile')` when Local Persistence is disabled.
-  - DOM-safe Google Drive rendering, schema-validated structured artifacts with recoverable error UI, and cancellable Sentinel reminders.
-- **`sw.js`**: Service worker for caching, `CANCEL_TASK` cancellation, and automatic recurring reminder rescheduling (`daily`, `weekly`, `monthly`, `weekdays`, `custom`) with `REMINDER_FIRED` client sync.
-- **`package.json`**: Version `7.0.0`.
+### 1. PoP v2 Bound to Sorted Query + Canonical SHA-256 Body Hash (`lib/jarvis/auth-guard.js`, `.nexus/api/jarvis-mesh.js`)
+- Exported **`canonicalizeJson(value)`**, **`computeCanonicalBodySha256(body, method)`**, **`canonicalizePathAndQuery(rawUrl)`**, and **`buildPopCanonicalPayload({ method, url, timestamp, nonce, deviceId, body })`**.
+- Canonical PoP v2 signing payload:
+  `${METHOD}|${canonicalPathAndSortedQuery}|${timestamp}|${nonce}|${deviceId}|${canonicalBodySha256}`
+- **`verifyDeviceProofOfPossession(request, auth, bodyOverride)`** verifies ECDSA P-256 SHA-256 signatures (ASN.1 DER or IEEE-P1363 64-byte) against the v2 payload, validates `X-Device-Body-Sha256` when provided (`401 POP_BODY_HASH_MISMATCH`), checks the ±5 minute timestamp window, and enforces one-time nonce replay protection (`pop_nonce:<deviceId>:<nonce>`).
+- **`.nexus/api/jarvis-mesh.js`** enforces PoP v2 on both **`GET /api/jarvis-mesh`** and **`POST /api/jarvis-mesh`** (`ws_ticket`, `register_device` key rotation, `handoff`/`dispatch`/`dispatch_and_wait`, `ack`, `iot_bridge`) for key-bound device tokens.
 
-### Core Modules
-- **`lib/arix-v5-engine.js`** *(Exports `ArixV5Core`/`ArixV5UI`, `ArixV6Core`/`ArixV6UI`, `ArixV7Core`/`ArixV7UI`)*:
-  1. **Unified Personal Intelligence Engine (10 Dimensions)**: `communication_tone`, `answer_depth`, `technical_complexity`, `working_style`, `preferred_deliverables`, `decision_style`, `initiative_level`, `priority_balance`, `learning_style`, and `tool_preference` with per-domain overrides, provenance, confidence, and a 2-observation outlier guard.
-  2. **Intelligent Memory 2.0 (4 Layers)**: `Personal`, `Project` (strictly isolated by `activeProjectId`), `Session`, and `Task` layers with token-relevance + time/confidence decay retrieval, contradiction & outdated-decision detection, and uncertain-fact confirmation queue.
-  3. **Real Outcome-Learning Engine**: Captures independent Task Completion, Answer Quality (`Accurate`/`Inaccurate`), Explanation Level, and Length Fit (preserving prior saved selections), linked with `modelId`, `toolUsed`, `domain`, and `strategyUsed`.
-  4. **Multi-Step Workflow Execution Engine**: Real step-by-step runner (`createWorkflowRun`, `executeNextWorkflowStep`, `approveWorkflowStep`, `pauseWorkflowRun`, `rollbackWorkflowRun`) with `{{prev.output}}` chaining, human approval checkpoints, pause/resume, retry, rollback, and execution history.
-  5. **Adaptive Dock 3.0**: HTML5 drag-and-drop custom ordering, working Hide (`×`), Unhide, Pin, Lock Current Order (preserving exact visible layout), Reset to Default, and outcome-aware tool success ranking wired from `toolUsed`.
-  6. **Genuine Expertise & Learning Engine**: Interactive 3-question Calibration Quiz modal (`openCalibrationQuizModal` / `evaluateCalibrationQuiz`) that computes actual accuracy, records passed and failed attempts, tracks weak areas, and only increases mastery when passed (`>= 66%`).
-  7. **Deliverable-First Versioned Artifacts**: Persistent `v7_artifacts` store with version history, rollback, project association, and one-click save from chat responses.
-  8. **Adaptive Home & Cross-Session Continuity 2.0**: Tracks `lastSessionAt` / `previousSessionAt`, respects strict `activeProjectId` scoping (never mixing unrelated project decisions when no project is active), and surfaces active project, pending workflow approvals, unfinished tasks, versioned artifacts, due reviews, and recent decisions.
-  9. **Adaptive Onboarding**: Dismissible 2-preference quick-start card for new users with full override control.
-  10. **Complete Personal Data Export**: Exports legacy profile, chats, projects, Sentinel reminders, and all v5/v6/v7 intelligence, graph, artifact, and workflow data as JSON.
-- **`.nexus/api/chat1.js`**: Respects the master Adaptive Intelligence switch by suppressing **both** legacy `userProfile` and v5/v6/v7 adaptive signals when disabled, and injects v7 Memory 2.0 layers when enabled.
-- **`.nexus/api/task.js`**: Parses natural-language reminders and provides persistent Upstash Redis server-side storage (`list`, `upsert`, `snooze`, `complete`, `delete`, duplicate prevention, and DST-safe recurrence) paired with honest best-effort browser notification delivery when ArixAI or its service worker is active.
-- **`.nexus/api/auth.js`, `.nexus/api/memory.js`, `.nexus/api/drive.js`, `.nexus/api/share.js`, `lib/arix-shield/gateway-guard.js`**: Atomic Redis Lua quotas, account-bound Drive OAuth tokens, cryptographic create-only (`NX`) revocable shares, strict CSP headers, and **zero-env Browser Extension Security** (no environment-variable allowlist required).
+### 2. Fail-Closed Key Rotation & Strict Production Durability (`lib/jarvis/state-store.js`, `lib/jarvis/auth-guard.js`, `lib/jarvis/durable-workflows.js`, `.nexus/api/jarvis-mesh.js`)
+- **`register_device`** key rotation no longer swallows store lookup errors: if `getDevicePublicKey(userId, deviceId)` fails due to a store outage, `.nexus/api/jarvis-mesh.js` fails closed with HTTP `503` `{ ok: false, error: 'POP_KEY_STORE_UNAVAILABLE' }`.
+- Exported **`isProductionRuntime()`** (`VERCEL === '1' || NODE_ENV === 'production'`) and enforced `durable === true` on critical writes across `registerDevicePublicKey`, `createWorkflow` / workflow state transitions, `create_pairing_code`, `saveUserMesh`, and `register_device` key persistence (returning `503 DURABLE_STORE_UNAVAILABLE` if durability cannot be guaranteed in production).
+- Added an explicit, opt-in offline test-only store double (`NODE_ENV === 'test' && ARIX_TEST_IN_MEMORY_STORE === '1' && VERCEL !== '1' && NODE_ENV !== 'production'`) with TTL support, structured `{ ok: true, durable: true, backend: 'test-memory' }` responses, and **`resetTestInMemoryStore()`** for deterministic offline `npm test` runs without weakening production durability.
+
+### 3. Device-Token Mesh Privacy (`.nexus/api/jarvis-mesh.js`)
+- Full account device inventory (`Object.values(mesh.devices)`) on `GET /api/jarvis-mesh` (default `GET`, `action=list_devices`, `action=poll`) is strictly restricted to account-level authentication (`arix_session`, `admin_secret`, `internal_worker`).
+- Device-token callers receive only their own bound `device` and its own `pendingCommands`, preventing cross-device inventory enumeration.
+
+### 4. Personal World Model Truth/Provenance Labels (`lib/jarvis/memory-graph.js`)
+- **`buildPersonalWorldModel(userId)`** attaches explicit truth/provenance labels (`[verified | source=<source> | conf=<0.xx>]` or `[unverified | source=<source> | conf=<0.xx>]`) to every fact, commitment, visual observation, and contradiction in `summaryText`, and exposes `verified`, `source`, and `confidence` on all structured items.
+
+### 5. Honest Research Retrieval vs. Factual Verification (`lib/jarvis/mcp-registry.js`)
+- **`run3TierWebResearch()`** and the `web_research` MCP tool never mark results `verified: true` merely because live search returned URLs.
+- Every response returns explicit honesty fields: `liveSearchUsed`, `sourcesFound`, `claimsChecked: false`, `crossChecked: false`, `verified: false`, and `verificationNote`.
+
+### 6. Version Sync
+- **`package.json`**: `46.2.0`
+- **`.nexus/api/updates.js`**: `serverVersion: "V46.2"`, Android OTA manifest `versionCode: 155`, `versionName: "15.5-V46.2"`.
+- **`.nexus/api/jarvis-brain.js`**: `arix-jarvis-brain-v46.2`.
 
 ## Verification & Testing
-Run the full automated verification suite (JS/MJS/CJS syntax, inline HTML classic & module `<script>` syntax, all 19 v7 bug regressions, all 3 UI rendering fixes, all 11 v7 flagship unit tests, all 22 v6 security fixes, and zero-env extension security):
 
 ```bash
-npm test
+npm run lint:syntax
+NODE_ENV=test ARIX_TEST_IN_MEMORY_STORE=1 npm test
 ```

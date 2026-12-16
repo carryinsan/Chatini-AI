@@ -15,7 +15,7 @@ import { buildSealedRtcAndRtmToken, getAgoraCredentials, RtcRole } from '../../l
 import { resolveAgoraAppId, resolveElevenLabsApiKey, getVaultPublicStatus } from '../../lib/jarvis/vault.js';
 import { formatForVoice } from '../../lib/jarvis/voice-persona.js';
 import { kvGetJson, kvSetJson } from '../../lib/jarvis/state-store.js';
-import { resolveAuthenticatedUserId, sanitizeUserId, getWorkerBridgeSecret } from '../../lib/jarvis/auth-guard.js';
+import { resolveAuthenticatedUserId, sanitizeUserId, getWorkerBridgeSecret, verifyAuthNotRevoked } from '../../lib/jarvis/auth-guard.js';
 import { authenticateArixSession } from './otp.js';
 
 function toAuthReq(req) {
@@ -289,6 +289,12 @@ export default async function handler(req, res) {
   }
   if (!auth.ok) {
     return res.status(401).json({ ok: false, error: auth.error });
+  }
+  if (auth.authenticated) {
+    const rev = await verifyAuthNotRevoked(auth);
+    if (!rev.ok) {
+      return res.status(401).json({ ok: false, error: rev.error || 'Device or session token has been revoked.' });
+    }
   }
   const authedUserId = auth.userId;
 

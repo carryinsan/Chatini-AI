@@ -1,5 +1,5 @@
 /**
- * Arix JARVIS V45 — Real Gmail, Google Calendar & Google Tasks OAuth Connector API
+ * Arix JARVIS V45.8 — Real Gmail, Google Calendar & Google Tasks OAuth Connector API
  * Route: /api/google-connect
  */
 import {
@@ -16,8 +16,9 @@ import {
   createGoogleTask,
   syncGoogleContextToMemory
 } from '../../lib/jarvis/google-connectors.js';
-import { resolveAuthenticatedUserId, sanitizeUserId } from '../../lib/jarvis/auth-guard.js';
+import { resolveAuthenticatedUserId, sanitizeUserId, verifyAuthNotRevoked } from '../../lib/jarvis/auth-guard.js';
 import { authenticateArixSession } from './otp.js';
+import { verifyAndConsumeConfirmationToken, issueConfirmationToken } from '../../lib/jarvis/security-guardrails.js';
 
 async function resolveRouteAuth(request, requestedUserId) {
   const auth = resolveAuthenticatedUserId(request, requestedUserId, 'owner');
@@ -37,7 +38,6 @@ async function resolveRouteAuth(request, requestedUserId) {
   } catch { /* ignore */ }
   return auth;
 }
-import { verifyAndConsumeConfirmationToken, issueConfirmationToken } from '../../lib/jarvis/security-guardrails.js';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -79,24 +79,36 @@ export default async function handler(request) {
       }
       const ex = await exchangeGoogleCode({ code, state, origin });
       if (!ex.ok) {
-        return htmlPage('Google Connection Failed', `<p>${escapeHtml(ex.error || 'Could not complete OAuth handshake.')}</p>`, 400);
+        return htmlPage('Google Connection Failed', `<p>${escapeHtml(ex.error || 'Could not complete OAuth handshake.')}</p>`, ex.status || 400);
       }
       const sync = await syncGoogleContextToMemory(ex.userId);
       return htmlPage(
         'Arix JARVIS Connected',
-        `<p>Connected <strong>${escapeHtml(ex.email || 'Google Account')}</strong> to Gmail, Calendar &amp; Tasks.</p><p>Synced ${sync.syncedEvents || 0} upcoming calendar events and ${sync.syncedEmails || 0} recent emails into your vector memory.</p><p>You can close this window and return to Arix Klyq.</p>`
+        `<p>Connected <strong>${escapeHtml(ex.email || 'Google Account')}</strong> to Gmail, Calendar &amp; Tasks.</p><p>Synced ${sync.syncedEvents || 0} upcoming calendar events, ${sync.syncedEmails || 0} recent emails, and ${sync.syncedTasks || 0} open tasks into your memory.</p><p>You can close this window and return to Arix Klyq.</p>`
       );
     }
 
     const auth = await resolveRouteAuth(request, qUser);
     if (!auth.ok) return json({ ok: false, error: auth.error }, 401);
+    const revCheck = await verifyAuthNotRevoked(auth);
+    if (!revCheck.ok) {
+      return json(
+        {
+          ok: false,
+          error: revCheck.error,
+          revoked: Boolean(revCheck.revoked),
+          storeUnavailable: Boolean(revCheck.storeUnavailable)
+        },
+        revCheck.status || 401
+      );
+    }
 
     if (qAction === 'auth_url' || qAction === 'connect') {
       const res = await buildGoogleAuthUrl({ userId: auth.userId, origin });
       if (res.ok && url.searchParams.get('redirect') === '1') {
         return Response.redirect(res.authUrl, 302);
       }
-      return json(res, res.ok ? 200 : 400);
+      return json(res, res.ok ? 200 : (res.status || 400));
     }
 
     if (qAction === 'sync') {
@@ -120,6 +132,18 @@ export default async function handler(request) {
   const action = String(body.action || qAction || 'status').toLowerCase();
   const auth = await resolveRouteAuth(request, body.userId || qUser);
   if (!auth.ok) return json({ ok: false, error: auth.error }, 401);
+  const revCheck = await verifyAuthNotRevoked(auth);
+  if (!revCheck.ok) {
+    return json(
+      {
+        ok: false,
+        error: revCheck.error,
+        revoked: Boolean(revCheck.revoked),
+        storeUnavailable: Boolean(revCheck.storeUnavailable)
+      },
+      revCheck.status || 401
+    );
+  }
   const userId = auth.userId;
 
   if (action === 'status') {
@@ -128,7 +152,7 @@ export default async function handler(request) {
   }
   if (action === 'auth_url' || action === 'connect') {
     const res = await buildGoogleAuthUrl({ userId, origin });
-    return json(res, res.ok ? 200 : 400);
+    return json(res, res.ok ? 200 : (res.status || 400));
   }
   if (action === 'sync') {
     const sync = await syncGoogleContextToMemory(userId);

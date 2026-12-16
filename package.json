@@ -1,13 +1,13 @@
 {
   "name": "arix-ai",
-  "version": "11.0.0",
+  "version": "46.2.0",
   "private": true,
   "type": "module",
-  "description": "Arix AI Studio Pro v7 \u2014 Adaptive Personal AI Workspace with Unified Personal Intelligence, Intelligent Memory 2.0, Multi-Step Workflow Automation, Persistent Reminders, and Hardened Multi-Layer Security.",
+  "description": "Arix JARVIS V46.2 (synced with Arix Klyq Android v15.5) \u2014 PoP v2 (Sorted Query + Canonical Body SHA-256), Fail-Closed Key Rotation & Production Durability, Opt-In Offline Test Store Double, Device-Token Mesh Privacy, PWM Truth/Provenance Labels, and Honest Research Retrieval vs Verification.",
   "scripts": {
     "lint:syntax": "node scripts/verify-all.mjs --syntax-only",
-    "test": "node scripts/verify-all.mjs",
-    "verify": "node scripts/verify-all.mjs"
+    "test": "node scripts/verify-all.mjs && node scripts/verify-jarvis.mjs",
+    "verify": "node scripts/verify-all.mjs && node scripts/verify-jarvis.mjs"
   },
   "engines": {
     "node": ">=18.0.0"

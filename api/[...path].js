@@ -403,7 +403,7 @@ export default async function handler(req, res) {
       res.statusCode = 204;
       applySecurityHeaders(res, secCtx);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Arix-Extension, X-Share-Revoke-Token, X-Device-Id, X-Chat-Password, X-Arix-Device-Token, X-Arix-User-Id, X-Arix-Device-Id, X-Arix-Worker-Secret');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Arix-Key, X-Arix-Extension, X-Share-Revoke-Token, X-Device-Id, X-Chat-Password, X-Arix-Device-Token, X-Arix-User-Id, X-Arix-Device-Id, X-Arix-Worker-Secret, X-Arix-Device-Sig, X-Arix-Device-Ts, X-Arix-Device-Nonce, X-Arix-Device-Body-Sha256, X-Device-Signature, X-Device-Timestamp, X-Device-Nonce, X-Device-Body-Sha256, X-Device-Pop-Version');
       res.setHeader('Access-Control-Max-Age', '600');
       return res.end();
     }

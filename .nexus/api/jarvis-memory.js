@@ -1,9 +1,10 @@
 /**
- * Arix JARVIS V45 — Pillar 5: 4-Layer Memory, Visual Recall, Reminders & Forget API
+ * Arix JARVIS V45.9 — Pillar 5: 4-Layer Memory, Provenance, Visual Recall, Multi-Account Idempotent Sleep Consolidation & Forget API
  * Route: /api/jarvis-memory
  */
 import {
   loadUserMemory,
+  listActiveMemoryUsers,
   updateWorkingMemory,
   addEpisodicEvent,
   searchEpisodicMemory,
@@ -16,9 +17,112 @@ import {
   matchProceduralSkill,
   runSleepConsolidation
 } from '../../lib/jarvis/memory-graph.js';
-import { kvGetJson, kvSetJson, getPersistenceMode } from '../../lib/jarvis/state-store.js';
-import { resolveAuthenticatedUserId, sanitizeUserId } from '../../lib/jarvis/auth-guard.js';
+import { kvGetJson, kvSetJson, kvSetIfNotExists, getPersistenceMode } from '../../lib/jarvis/state-store.js';
+import { resolveAuthenticatedUserId, sanitizeUserId, verifyAuthNotRevoked } from '../../lib/jarvis/auth-guard.js';
 import { authenticateArixSession } from './otp.js';
+import { verifyAndConsumeConfirmationToken, issueConfirmationToken } from '../../lib/jarvis/security-guardrails.js';
+
+const CONSOLIDATION_LEASE_TTL_SECONDS = 72000; // 20 hours
+
+function getUtcDateKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function verifyCronBearer(request) {
+  const cronSecret = String(process.env.CRON_SECRET || '').trim();
+  if (!cronSecret) return { ok: false, status: 503, error: 'CRON_SECRET not configured.' };
+  const authHdr = String(request?.headers?.get?.('authorization') || '');
+  const token = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+  if (!token || token.length !== cronSecret.length) {
+    return { ok: false, status: 401, error: 'Unauthorized sleep_consolidation request.' };
+  }
+  let diff = 0;
+  for (let i = 0; i < cronSecret.length; i++) diff |= token.charCodeAt(i) ^ cronSecret.charCodeAt(i);
+  return diff === 0 ? { ok: true } : { ok: false, status: 401, error: 'Unauthorized sleep_consolidation request.' };
+}
+
+async function runIdempotentConsolidationForUser(
+  userId,
+  { force = false, leasePreAcquired = false, authSource = '' } = {}
+) {
+  const uid = sanitizeUserId(userId, 'owner');
+  const dateKey = getUtcDateKey();
+  const leaseKey = `consolidation_lease:${uid}:${dateKey}`;
+  const trustedPreAcquired = Boolean(leasePreAcquired) && (authSource === 'internal_worker' || authSource === 'cron');
+  const skipLease = Boolean(force) || trustedPreAcquired;
+
+  if (!skipLease) {
+    const acquired = await kvSetIfNotExists(leaseKey, `${dateKey}:${Date.now()}`, CONSOLIDATION_LEASE_TTL_SECONDS);
+    if (!acquired) {
+      return {
+        ok: true,
+        skipped: true,
+        reason: 'already_consolidated_today',
+        userId: uid,
+        date: dateKey,
+        leaseKey,
+        morningBrief: null,
+        consolidationReport: null
+      };
+    }
+  }
+
+  const morningBrief = await runSleepConsolidation(uid);
+  return {
+    ok: true,
+    skipped: false,
+    userId: uid,
+    date: dateKey,
+    leaseKey,
+    morningBrief,
+    consolidationReport: morningBrief?.consolidationReport || null
+  };
+}
+
+async function runSleepConsolidationAll({ force = false } = {}) {
+  const activeUsers = await listActiveMemoryUsers();
+  const users = activeUsers.length ? activeUsers : ['owner'];
+  const dateKey = getUtcDateKey();
+  const results = [];
+  let consolidatedCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+
+  for (const uid of users) {
+    try {
+      const res = await runIdempotentConsolidationForUser(uid, { force, authSource: 'cron' });
+      if (res.skipped) skippedCount++;
+      else consolidatedCount++;
+      results.push({
+        userId: res.userId,
+        ok: true,
+        skipped: res.skipped,
+        reason: res.reason || null,
+        leaseKey: res.leaseKey,
+        counts: res.consolidationReport?.counts || null
+      });
+    } catch (err) {
+      failedCount++;
+      results.push({
+        userId: uid,
+        ok: false,
+        skipped: false,
+        error: err?.message || 'Consolidation failed.'
+      });
+    }
+  }
+
+  return {
+    ok: failedCount === 0,
+    date: dateKey,
+    totalUsers: users.length,
+    consolidatedCount,
+    skippedCount,
+    failedCount,
+    results,
+    persistence: getPersistenceMode()
+  };
+}
 
 async function resolveMemoryAuth(request, requestedUserId) {
   let auth = resolveAuthenticatedUserId(request, requestedUserId, 'owner');
@@ -38,7 +142,6 @@ async function resolveMemoryAuth(request, requestedUserId) {
   } catch { /* ignore */ }
   return auth;
 }
-import { verifyAndConsumeConfirmationToken, issueConfirmationToken } from '../../lib/jarvis/security-guardrails.js';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -52,26 +155,39 @@ export default async function handler(request) {
   const qAction = (url.searchParams.get('action') || '').toLowerCase();
   const qUser = url.searchParams.get('userId') || 'owner';
 
-  const verifyCronBearer = () => {
-    const cronSecret = String(process.env.CRON_SECRET || '').trim();
-    if (!cronSecret) return { ok: false, status: 503, error: 'CRON_SECRET not configured.' };
-    const authHdr = String(request.headers.get('authorization') || '');
-    const token = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    if (!token || token.length !== cronSecret.length) return { ok: false, status: 401, error: 'Unauthorized sleep_consolidation request.' };
-    let diff = 0;
-    for (let i = 0; i < cronSecret.length; i++) diff |= token.charCodeAt(i) ^ cronSecret.charCodeAt(i);
-    return diff === 0 ? { ok: true } : { ok: false, status: 401, error: 'Unauthorized sleep_consolidation request.' };
-  };
-
   if (request.method === 'GET') {
-    if (qAction === 'sleep_consolidation' || qAction === 'consolidate') {
-      const cronCheck = verifyCronBearer();
+    if (qAction === 'sleep_consolidation_all') {
+      const cronCheck = verifyCronBearer(request);
       if (!cronCheck.ok) return json({ ok: false, error: cronCheck.error }, cronCheck.status);
-      const uid = String(qUser || 'owner').replace(/[^a-zA-Z0-9._:@-]/g, '_').slice(0, 64) || 'owner';
-      return json({ ok: true, morningBrief: await runSleepConsolidation(uid), persistence: getPersistenceMode() });
+      const force = url.searchParams.get('force') === 'true';
+      return json(await runSleepConsolidationAll({ force }));
+    }
+    if (qAction === 'sleep_consolidation' || qAction === 'consolidate') {
+      const cronCheck = verifyCronBearer(request);
+      if (!cronCheck.ok) return json({ ok: false, error: cronCheck.error }, cronCheck.status);
+      const uid = sanitizeUserId(qUser, 'owner');
+      const res = await runIdempotentConsolidationForUser(uid, {
+        force: url.searchParams.get('force') === 'true',
+        leasePreAcquired: url.searchParams.get('leasePreAcquired') === 'true',
+        authSource: 'cron'
+      });
+      return json({ ...res, persistence: getPersistenceMode() });
     }
     const auth = await resolveMemoryAuth(request, qUser);
     if (!auth.ok) return json({ ok: false, error: auth.error }, 401);
+    const revCheck = await verifyAuthNotRevoked(auth);
+    if (!revCheck.ok) {
+      return json(
+        {
+          ok: false,
+          error: revCheck.error,
+          revoked: Boolean(revCheck.revoked),
+          ...(revCheck.storeUnavailable ? { storeUnavailable: true } : {})
+        },
+        revCheck.status || 401
+      );
+    }
+
     const uid = auth.userId;
     if (qAction === 'search') {
       const q = url.searchParams.get('q') || '';
@@ -98,6 +214,7 @@ export default async function handler(request) {
     return json({
       ok: true,
       userId: brain.userId,
+      eventSeq: Number(brain.eventSeq || 0),
       persistence: getPersistenceMode(),
       updatedAt: brain.updatedAt,
       working: brain.working,
@@ -105,7 +222,8 @@ export default async function handler(request) {
       entitiesCount: Object.keys(brain.graph?.entities || {}).length,
       relationsCount: brain.graph?.relations?.length || 0,
       proceduralSkills: brain.procedural || [],
-      morningBrief: brain.morningBrief || null
+      morningBrief: brain.morningBrief || null,
+      lastConsolidationReport: brain.lastConsolidationReport || null
     });
   }
 
@@ -120,22 +238,63 @@ export default async function handler(request) {
 
   const action = String(body.action || qAction || '').toLowerCase();
 
+  // Multi-account nightly sleep consolidation (protected by CRON_SECRET bearer)
+  if (action === 'sleep_consolidation_all') {
+    const cronCheck = verifyCronBearer(request);
+    if (!cronCheck.ok) return json({ ok: false, error: cronCheck.error }, cronCheck.status);
+    return json(await runSleepConsolidationAll({ force: body.force === true }));
+  }
+
   // Check CRON_SECRET bearer BEFORE resolveAuthenticatedUserId so valid cron jobs are not rejected as invalid arix1 tokens
   if (action === 'consolidate' || action === 'sleep_consolidation') {
-    const cronCheck = verifyCronBearer();
+    const cronCheck = verifyCronBearer(request);
     if (cronCheck.ok) {
       const uid = sanitizeUserId(body.userId || qUser, 'owner');
-      return json({ ok: true, morningBrief: await runSleepConsolidation(uid), persistence: getPersistenceMode() });
+      const res = await runIdempotentConsolidationForUser(uid, {
+        force: body.force === true,
+        leasePreAcquired: body.leasePreAcquired === true,
+        authSource: 'cron'
+      });
+      return json({ ...res, persistence: getPersistenceMode() });
     }
     const auth = await resolveMemoryAuth(request, body.userId || qUser);
     if (!auth.ok || !auth.authenticated) {
       return json({ ok: false, error: cronCheck.error || auth.error }, cronCheck.status || 401);
     }
-    return json({ ok: true, morningBrief: await runSleepConsolidation(auth.userId), persistence: getPersistenceMode() });
+    const revCheck = await verifyAuthNotRevoked(auth);
+    if (!revCheck.ok) {
+      return json(
+        {
+          ok: false,
+          error: revCheck.error,
+          revoked: Boolean(revCheck.revoked),
+          ...(revCheck.storeUnavailable ? { storeUnavailable: true } : {})
+        },
+        revCheck.status || 401
+      );
+    }
+    const res = await runIdempotentConsolidationForUser(auth.userId, {
+      force: body.force === true,
+      leasePreAcquired: body.leasePreAcquired === true,
+      authSource: auth.source || ''
+    });
+    return json({ ...res, persistence: getPersistenceMode() });
   }
 
   const auth = await resolveMemoryAuth(request, body.userId || qUser);
   if (!auth.ok) return json({ ok: false, error: auth.error }, 401);
+  const revCheck = await verifyAuthNotRevoked(auth);
+  if (!revCheck.ok) {
+    return json(
+      {
+        ok: false,
+        error: revCheck.error,
+        revoked: Boolean(revCheck.revoked),
+        ...(revCheck.storeUnavailable ? { storeUnavailable: true } : {})
+      },
+      revCheck.status || 401
+    );
+  }
   const userId = auth.userId;
 
   switch (action) {
@@ -197,14 +356,6 @@ export default async function handler(request) {
         return json({ ok: true, reminders: updated });
       }
       return json({ ok: true, reminders });
-    }
-    case 'consolidate':
-    case 'sleep_consolidation': {
-      if (!auth.authenticated) {
-        const cronCheck = verifyCronBearer();
-        if (!cronCheck.ok) return json({ ok: false, error: cronCheck.error }, cronCheck.status);
-      }
-      return json({ ok: true, morningBrief: await runSleepConsolidation(userId), persistence: getPersistenceMode() });
     }
     default:
       return json({ ok: false, error: `Unknown jarvis-memory action: ${action}` }, 400);

@@ -112,6 +112,39 @@ export function getTrustedClientIp(req) {
  * Atomic quota check-and-increment using Redis EVAL (Lua).
  * Falls back to atomic INCR + rollback DECR if EVAL is unavailable.
  */
+const DEGRADED_QUOTA_BUCKETS = new Map();
+const DEGRADED_MAX_PER_MINUTE = 3;
+const DEGRADED_WINDOW_MS = 60_000;
+const MAX_DEGRADED_KEYS = 2000;
+
+function consumeDegradedEmergencyQuota(redisKey, maxPerMinute = DEGRADED_MAX_PER_MINUTE) {
+    const now = Date.now();
+    const minuteBucket = Math.floor(now / DEGRADED_WINDOW_MS);
+    const bucketKey = `${redisKey}:${minuteBucket}`;
+    if (DEGRADED_QUOTA_BUCKETS.size > MAX_DEGRADED_KEYS) {
+        for (const [k, entry] of DEGRADED_QUOTA_BUCKETS.entries()) {
+            if (!entry || entry.exp <= now) DEGRADED_QUOTA_BUCKETS.delete(k);
+        }
+        if (DEGRADED_QUOTA_BUCKETS.size > MAX_DEGRADED_KEYS) {
+            const firstKey = DEGRADED_QUOTA_BUCKETS.keys().next().value;
+            if (firstKey !== undefined) DEGRADED_QUOTA_BUCKETS.delete(firstKey);
+        }
+    }
+    const existing = DEGRADED_QUOTA_BUCKETS.get(bucketKey);
+    const count = (existing && existing.exp > now ? existing.count : 0) + 1;
+    DEGRADED_QUOTA_BUCKETS.set(bucketKey, { count, exp: (minuteBucket + 1) * DEGRADED_WINDOW_MS });
+    if (count > maxPerMinute) {
+        return {
+            allowed: false,
+            count: maxPerMinute,
+            degraded: true,
+            status: 503,
+            error: 'QUOTA_STORE_UNAVAILABLE'
+        };
+    }
+    return { allowed: true, count, degraded: true };
+}
+
 async function atomicConsumeQuota(redisKey, limit, ttlSeconds = 86400) {
     if (limit <= 0) return { allowed: false, count: 0 };
     const evalRes = await executeUpstashCommand([
@@ -123,7 +156,12 @@ async function atomicConsumeQuota(redisKey, limit, ttlSeconds = 86400) {
     // Atomic INCR fallback with rollback if limit exceeded
     const nextVal = await executeUpstashCommand(['INCR', redisKey]);
     if (typeof nextVal !== 'number') {
-        // Fail open only if Redis is completely unreachable in local dev
+        const isProd = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
+        const redisConfigured = Boolean(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || process.env.KV_REST_API_URL || UPSTASH_URL);
+        if (isProd && redisConfigured) {
+            return consumeDegradedEmergencyQuota(redisKey, Math.min(DEGRADED_MAX_PER_MINUTE, limit));
+        }
+        // Local dev / unit tests where Redis is unconfigured
         return { allowed: true, count: 0, degraded: true };
     }
     if (nextVal === 1) {
@@ -181,12 +219,15 @@ export async function enforceAiEndpointAccess(req, {
         const key = `arix:aiquota:u:${(authResult.user.id || authResult.user.uid)}:${route}:${hourBucket}`;
         const quota = await atomicConsumeQuota(key, userPerHour, 3700);
         if (!quota.allowed) {
+            const isDegraded503 = quota.status === 503;
             return {
                 authorized: false,
-                status: 429,
+                status: isDegraded503 ? 503 : 429,
                 isGuest: false,
                 user: authResult.user,
-                error: `Hourly account quota exceeded for ${route} (${userPerHour}/hour). Please try again shortly.`
+                error: isDegraded503
+                    ? 'Quota store temporarily unavailable (degraded ceiling exceeded). Please try again shortly.'
+                    : `Hourly account quota exceeded for ${route} (${userPerHour}/hour). Please try again shortly.`
             };
         }
         return { authorized: true, isGuest: false, user: authResult.user };
@@ -218,12 +259,15 @@ export async function enforceAiEndpointAccess(req, {
     const guestKey = `arix:aiquota:g:${ip}:${route}:${hourBucket}`;
     const guestQuota = await atomicConsumeQuota(guestKey, guestPerHour, 3700);
     if (!guestQuota.allowed) {
+        const isDegraded503 = guestQuota.status === 503;
         return {
             authorized: false,
-            status: 429,
+            status: isDegraded503 ? 503 : 429,
             isGuest: true,
             user: null,
-            error: `Guest quota reached for ${route} (${guestPerHour}/hour). Sign in to your ArixAI account for higher limits.`
+            error: isDegraded503
+                ? 'Quota store temporarily unavailable (degraded ceiling exceeded). Please try again shortly.'
+                : `Guest quota reached for ${route} (${guestPerHour}/hour). Sign in to your ArixAI account for higher limits.`
         };
     }
     return { authorized: true, isGuest: true, user: null };
@@ -303,8 +347,16 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
             const redisKey = `arix:usage:${userId}:${today}:${targetFeature}`;
             const consumed = await atomicConsumeQuota(redisKey, maxLimit, 86400);
 
-            // 3. Trigger Modal if Limit Exceeded
+            // 3. Trigger Modal if Limit Exceeded (or fail closed 503 if degraded quota store ceiling exceeded)
             if (!consumed.allowed) {
+                if (consumed.status === 503) {
+                    return {
+                        authorized: false,
+                        status: 503,
+                        isCreator: false,
+                        error: 'QUOTA_STORE_UNAVAILABLE: Quota service temporarily unavailable. Please try again shortly.'
+                    };
+                }
                 const displayNames = {
                     'oracle': 'Oracle 2.0 Mode',
                     'flux': 'Flux 1.5 Mode',
@@ -379,6 +431,9 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
             const modelCheck = await atomicConsumeQuota(modelTrackerKey, modelLimit, 86400);
             if (!modelCheck.allowed) {
                 await logError('rate_limit_model');
+                if (modelCheck.status === 503) {
+                    return { authorized: false, status: 503, error: 'QUOTA_STORE_UNAVAILABLE: Quota service temporarily unavailable.' };
+                }
                 return { authorized: false, status: 429, error: `[RATE LIMIT] Daily limit exceeded for model '${requestedModel}'. Limit: ${modelLimit}/day.` };
             }
             consumedModelKey = modelTrackerKey;
@@ -397,6 +452,9 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
                     await executeUpstashCommand(["DECR", consumedModelKey]);
                 }
                 await logError('rate_limit_feature');
+                if (featCheck.status === 503) {
+                    return { authorized: false, status: 503, error: 'QUOTA_STORE_UNAVAILABLE: Quota service temporarily unavailable.' };
+                }
                 return { authorized: false, status: 429, error: `[RATE LIMIT] Daily limit exceeded for feature '${requestedFeature}'. Limit: ${featureLimit}/day.` };
             }
             telemetryOps.push(["SADD", "stats:features_used", requestedFeature]);
@@ -417,11 +475,13 @@ export async function verifyAndLimit(req, requestedModel, requestedFeature) {
 }
 
 async function executeUpstashCommand(commandArray) {
-    if (!UPSTASH_URL || !UPSTASH_TOKEN) return null;
+    const activeUrl = String(process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL || process.env.KV_REST_API_URL || UPSTASH_URL).replace(/\/$/, '');
+    const activeToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN || process.env.KV_REST_API_TOKEN || UPSTASH_TOKEN);
+    if (!activeUrl || !activeToken) return null;
     try {
-        const res = await fetch(UPSTASH_URL, {
+        const res = await fetch(activeUrl, {
             method: 'POST',
-            headers: { "Authorization": `Bearer ${UPSTASH_TOKEN}`, "Content-Type": "application/json" },
+            headers: { "Authorization": `Bearer ${activeToken}`, "Content-Type": "application/json" },
             body: JSON.stringify(commandArray),
             signal: AbortSignal.timeout(8000)
         });

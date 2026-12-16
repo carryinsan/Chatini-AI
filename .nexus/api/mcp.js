@@ -3,12 +3,18 @@
  * Route: /api/mcp (JSON-RPC 2.0)
  */
 import { handleMcpJsonRpc, MCP_TOOLS } from '../../lib/jarvis/mcp-registry.js';
-import { resolveAuthenticatedUserId, sanitizeUserId } from '../../lib/jarvis/auth-guard.js';
+import { resolveAuthenticatedUserId, sanitizeUserId, verifyAuthNotRevoked } from '../../lib/jarvis/auth-guard.js';
 import { authenticateArixSession } from './otp.js';
 
 async function resolveRouteAuth(request, requestedUserId) {
   const auth = resolveAuthenticatedUserId(request, requestedUserId, 'owner');
-  if (auth.ok && auth.authenticated) return auth;
+  if (auth.ok && auth.authenticated) {
+    const rev = await verifyAuthNotRevoked(auth);
+    if (!rev.ok) {
+      return { ok: false, authenticated: false, source: 'revoked', error: rev.error || 'Device or session token has been revoked.' };
+    }
+    return auth;
+  }
   if (auth.source === 'invalid_bearer' || auth.source === 'invalid_admin') return auth;
   try {
     const sess = await authenticateArixSession(request);

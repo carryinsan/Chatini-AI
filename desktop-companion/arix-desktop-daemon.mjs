@@ -11,6 +11,7 @@
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { exec, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -46,13 +47,45 @@ function pipeStdinToCommand(cmd, args, input, timeout = 5000) {
 
 const BASE_URL = String(process.env.ARIX_BASE_URL || 'https://lexis-ai-chatini.vercel.app').replace(/\/+$/, '');
 const WORKER_WS_URL = String(process.env.ARIX_WORKER_WS_URL || 'wss://arix-jarvis-realtime.fly.dev').replace(/\/+$/, '');
-const USER_ID = String(process.env.ARIX_USER_ID || 'owner');
+let activeUserId = String(process.env.ARIX_USER_ID || 'owner');
 const DEVICE_ID = String(process.env.ARIX_DEVICE_ID || `desktop_${os.hostname().replace(/[^a-zA-Z0-9_-]/g, '_')}`);
 const POLL_MS = Math.max(2500, Number(process.env.ARIX_POLL_MS || 4500));
 const ALLOW_SHELL = process.env.ARIX_ALLOW_SHELL === '1';
 const ALLOW_INPUT = process.env.ARIX_ALLOW_INPUT === '1';
+const ALLOW_SCREENSHOT = process.env.ARIX_ALLOW_SCREENSHOT === '1';
+const ALLOW_CLIPBOARD = process.env.ARIX_ALLOW_CLIPBOARD === '1';
+const PAIRING_CODE = String(process.env.ARIX_PAIRING_CODE || '').trim();
 const STATIC_DEVICE_TOKEN = String(process.env.ARIX_DEVICE_TOKEN || process.env.ARIX_WORKER_SECRET || '').trim();
-let activeDeviceToken = STATIC_DEVICE_TOKEN;
+const TOKEN_STORE_PATH = path.join(os.homedir(), '.arix-desktop-token.json');
+
+function loadPersistedToken() {
+  if (STATIC_DEVICE_TOKEN) return null;
+  try {
+    if (!fs.existsSync(TOKEN_STORE_PATH)) return null;
+    const raw = JSON.parse(fs.readFileSync(TOKEN_STORE_PATH, 'utf8'));
+    if (raw && typeof raw.deviceToken === 'string' && raw.deviceToken.startsWith('arix1.')) {
+      return raw;
+    }
+  } catch {}
+  return null;
+}
+
+function persistClaimedToken(deviceToken, userId) {
+  if (!deviceToken || !deviceToken.startsWith('arix1.')) return;
+  try {
+    fs.writeFileSync(
+      TOKEN_STORE_PATH,
+      JSON.stringify({ deviceToken, userId, deviceId: DEVICE_ID, savedAt: new Date().toISOString() }, null, 2),
+      { encoding: 'utf8', mode: 0o600 }
+    );
+  } catch {}
+}
+
+const persistedCreds = loadPersistedToken();
+if (!process.env.ARIX_USER_ID && persistedCreds?.userId) {
+  activeUserId = String(persistedCreds.userId);
+}
+let activeDeviceToken = STATIC_DEVICE_TOKEN || String(persistedCreds?.deviceToken || '').trim();
 let tokenIssuedAt = activeDeviceToken ? Date.now() : 0;
 let cachedCapabilities = [];
 let tokenRefreshInFlight = null;
@@ -104,8 +137,8 @@ let reconnectDelayMs = 1500;
 async function postMesh(payload) {
   const resp = await fetch(`${BASE_URL}/api/jarvis-mesh`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Arix-User-Id': USER_ID, 'X-Arix-Device-Id': DEVICE_ID, ...(activeDeviceToken ? { 'X-Arix-Device-Token': activeDeviceToken } : {}) },
-    body: JSON.stringify({ userId: USER_ID, deviceId: DEVICE_ID, ...payload }),
+    headers: { 'Content-Type': 'application/json', 'X-Arix-User-Id': activeUserId, 'X-Arix-Device-Id': DEVICE_ID, ...(activeDeviceToken ? { 'X-Arix-Device-Token': activeDeviceToken } : {}) },
+    body: JSON.stringify({ userId: activeUserId, deviceId: DEVICE_ID, ...payload }),
     signal: AbortSignal.timeout(10_000)
   });
   if (!resp.ok) {
@@ -148,6 +181,51 @@ async function registerDeviceWithRetry(capabilities = cachedCapabilities, { maxA
     return await tokenRefreshInFlight;
   } finally {
     tokenRefreshInFlight = null;
+  }
+}
+
+async function claimPairingCodeIfNeeded(capabilities = cachedCapabilities) {
+  if (!PAIRING_CODE) return null;
+  console.log(`[JARVIS Desktop] Claiming ARIX_PAIRING_CODE via ${BASE_URL}/api/jarvis-mesh ...`);
+  try {
+    const resp = await fetch(`${BASE_URL}/api/jarvis-mesh`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Arix-User-Id': activeUserId,
+        'X-Arix-Device-Id': DEVICE_ID
+      },
+      body: JSON.stringify({
+        action: 'claim_pairing_code',
+        pairingCode: PAIRING_CODE,
+        code: PAIRING_CODE,
+        userId: activeUserId,
+        deviceId: DEVICE_ID,
+        name: `${os.hostname()} (${os.platform()})`,
+        platform: 'desktop',
+        capabilities
+      }),
+      signal: AbortSignal.timeout(10_000)
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.ok) {
+      console.error(`[JARVIS Desktop] Pairing code claim failed (HTTP ${resp.status}): ${data?.error || 'Invalid or expired pairing code.'}`);
+      return null;
+    }
+    const claimedToken = String(data.deviceToken || data.token || '').trim();
+    if (!claimedToken.startsWith('arix1.')) {
+      console.error('[JARVIS Desktop] Pairing succeeded but server did not return a signed arix1. device token.');
+      return null;
+    }
+    activeDeviceToken = claimedToken;
+    tokenIssuedAt = Date.now();
+    if (data.userId) activeUserId = String(data.userId);
+    persistClaimedToken(activeDeviceToken, activeUserId);
+    console.log(`[JARVIS Desktop] Pairing code claimed! Signed arix1. device token bound to user=${activeUserId}, device=${DEVICE_ID}.`);
+    return data;
+  } catch (err) {
+    console.error(`[JARVIS Desktop] Pairing code claim error: ${err?.message || err}`);
+    return null;
   }
 }
 
@@ -317,15 +395,40 @@ function collectSystemStats() {
   };
 }
 
+function buildStructuredReceipt(operation, rawResult) {
+  const base = (rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult)) ? rawResult : {};
+  const ok = typeof base.ok === 'boolean' ? base.ok : false;
+  const op = String(operation || base.operation || 'unknown').trim() || 'unknown';
+  // V46.0: Set verified: true ONLY when real postcondition evidence exists (e.g. write_file SHA-256 read-back)
+  const hasRealPostcondition = Boolean(
+    base.verified === true &&
+    base.verification &&
+    typeof base.verification === 'object' &&
+    base.verification.readBackMatched === true &&
+    typeof base.verification.sha256 === 'string' &&
+    base.verification.sha256.length === 64
+  );
+  return {
+    ...base,
+    ok,
+    operation: op,
+    verified: Boolean(ok && hasRealPostcondition)
+  };
+}
+
 async function handleCommand(cmd) {
-  if (!cmd || !cmd.id || executedIds.has(cmd.id)) return { ok: true, skipped: true };
+  if (!cmd || !cmd.id || executedIds.has(cmd.id)) return { ok: true, skipped: true, verified: false, operation: String(cmd?.commandType || 'unknown') };
   executedIds.add(cmd.id);
   if (executedIds.size > 200) {
     const first = executedIds.values().next().value;
     executedIds.delete(first);
   }
   const type = String(cmd.commandType || '');
-  const p = cmd.payload || {};
+  const rawResult = await executeCommandBody(type, cmd.payload || {});
+  return buildStructuredReceipt(type, rawResult);
+}
+
+async function executeCommandBody(type, p) {
   try {
     if (type === 'open_url' && typeof p.url === 'string' && /^https?:\/\//i.test(p.url)) {
       await openExternalTarget(p.url);
@@ -342,12 +445,25 @@ async function handleCommand(cmd) {
       return { ok: true, opened };
     }
     if (type === 'get_active_window') return { ok: true, ...(await getActiveWindowInfo()) };
-    if (type === 'get_clipboard') return { ok: true, text: await readClipboard() };
+    if (type === 'get_clipboard') {
+      if (!ALLOW_CLIPBOARD) {
+        return { ok: false, error: 'Desktop clipboard access is disabled for privacy. Start daemon with ARIX_ALLOW_CLIPBOARD=1 to enable.' };
+      }
+      return { ok: true, text: await readClipboard() };
+    }
     if (type === 'set_clipboard' && typeof p.text === 'string') {
+      if (!ALLOW_CLIPBOARD) {
+        return { ok: false, error: 'Desktop clipboard access is disabled for privacy. Start daemon with ARIX_ALLOW_CLIPBOARD=1 to enable.' };
+      }
       await writeClipboard(p.text);
       return { ok: true, bytes: p.text.length };
     }
-    if (type === 'capture_screen') return await captureDesktopScreenshot();
+    if (type === 'capture_screen') {
+      if (!ALLOW_SCREENSHOT) {
+        return { ok: false, error: 'Desktop screenshot capture is disabled for privacy. Start daemon with ARIX_ALLOW_SCREENSHOT=1 to enable.' };
+      }
+      return await captureDesktopScreenshot();
+    }
     if (type === 'system_stats') return collectSystemStats();
     if (type === 'media_control') return await runMediaControl(p.action || p.command || 'play_pause');
     if (type === 'open_project' && typeof p.path === 'string') {
@@ -378,9 +494,39 @@ async function handleCommand(cmd) {
     if (type === 'write_file' && typeof p.path === 'string' && typeof p.content === 'string') {
       const target = assertInsideAllowedDirs(p.path, { allowCreate: true });
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, p.content, 'utf8');
-      const verifyBytes = fs.statSync(target).size;
-      return { ok: true, savedPath: target, bytes: verifyBytes, verified: verifyBytes === Buffer.byteLength(p.content, 'utf8') };
+      const expectedBuf = Buffer.from(p.content, 'utf8');
+      const expectedSha256 = crypto.createHash('sha256').update(expectedBuf).digest('hex');
+      fs.writeFileSync(target, expectedBuf);
+      // V45.9 Postcondition Verification: re-open and read back file, verify byte length and SHA-256 digest
+      const readBackBuf = fs.readFileSync(target);
+      const actualBytes = readBackBuf.length;
+      const actualSha256 = crypto.createHash('sha256').update(readBackBuf).digest('hex');
+      const readBackMatched = actualBytes === expectedBuf.length && actualSha256 === expectedSha256;
+      if (!readBackMatched) {
+        return {
+          ok: false,
+          operation: 'write_file',
+          path: p.path,
+          savedPath: target,
+          bytes: actualBytes,
+          expectedBytes: expectedBuf.length,
+          sha256: actualSha256,
+          expectedSha256,
+          verified: false,
+          verification: { readBackMatched: false, sha256: actualSha256, bytes: actualBytes },
+          error: 'write_file postcondition read-back SHA-256/byte mismatch'
+        };
+      }
+      return {
+        ok: true,
+        operation: 'write_file',
+        path: p.path,
+        savedPath: target,
+        bytes: actualBytes,
+        sha256: actualSha256,
+        verified: true,
+        verification: { readBackMatched: true, sha256: actualSha256, bytes: actualBytes }
+      };
     }
     if (type === 'shadow_result') {
       const outDir = path.join(os.homedir(), 'ArixReports');
@@ -433,20 +579,47 @@ async function handleCommand(cmd) {
   }
 }
 
+const MAX_RECONNECT_DELAY_MS = 60_000;
+
 function scheduleWsReconnect() {
   if (reconnectTimer) return;
+  const baseDelay = Math.min(reconnectDelayMs, MAX_RECONNECT_DELAY_MS);
+  // V46.0: Exponential backoff with +/-25% jitter capped at 60s to conserve battery & network
+  const jitteredDelay = Math.min(
+    MAX_RECONNECT_DELAY_MS,
+    Math.max(1000, Math.floor(baseDelay * (0.75 + Math.random() * 0.5)))
+  );
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connectRealtimeWebSocket();
-  }, reconnectDelayMs);
-  reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30_000);
+  }, jitteredDelay);
+  reconnectDelayMs = Math.min(reconnectDelayMs * 2, MAX_RECONNECT_DELAY_MS);
 }
 
-function connectRealtimeWebSocket() {
+async function requestWsTicket() {
+  if (!activeDeviceToken) return '';
+  try {
+    const res = await postMesh({ action: 'ws_ticket', platform: 'desktop' });
+    const ticket = String(res?.ticket || res?.wsTicket || '').trim();
+    return ticket.startsWith('wst_') ? ticket : '';
+  } catch (err) {
+    if (err?.status === 401) {
+      await registerDeviceWithRetry(cachedCapabilities, { maxAttempts: 2, initialDelayMs: 1000, forceRefresh: true }).catch(() => {});
+    }
+    return '';
+  }
+}
+
+async function connectRealtimeWebSocket() {
   if (typeof globalThis.WebSocket !== 'function' || !WORKER_WS_URL) return;
   if (activeWs && (activeWs.readyState === 0 || activeWs.readyState === 1)) return;
-  const tokParam = activeDeviceToken ? `&token=${encodeURIComponent(activeDeviceToken)}` : '';
-  const wsUrl = `${WORKER_WS_URL}/?userId=${encodeURIComponent(USER_ID)}&deviceId=${encodeURIComponent(DEVICE_ID)}&platform=desktop${tokParam}`;
+  const wsTicket = await requestWsTicket();
+  if (!wsTicket) {
+    wsConnected = false;
+    scheduleWsReconnect();
+    return;
+  }
+  const wsUrl = `${WORKER_WS_URL}/?userId=${encodeURIComponent(activeUserId)}&deviceId=${encodeURIComponent(DEVICE_ID)}&platform=desktop&ticket=${encodeURIComponent(wsTicket)}`;
   try {
     let opened = false;
     const ws = new globalThis.WebSocket(wsUrl);
@@ -456,7 +629,7 @@ function connectRealtimeWebSocket() {
       opened = true;
       wsConnected = true;
       reconnectDelayMs = 1500;
-      console.log(`[JARVIS Mesh WS] Connected (Second Body V45 active) -> ${WORKER_WS_URL}`);
+      console.log(`[JARVIS Mesh WS] Connected (Second Body V45.9 ticket auth active) -> ${WORKER_WS_URL}`);
     });
 
     ws.addEventListener('message', async (ev) => {
@@ -502,16 +675,22 @@ function connectRealtimeWebSocket() {
 }
 
 async function main() {
-  console.log(`[Arix JARVIS V45 Desktop Second Body] ${DEVICE_ID} (user=${USER_ID})`);
+  console.log(`[Arix JARVIS V45.9 Desktop Second Body] ${DEVICE_ID} (user=${activeUserId})`);
   console.log(`[Sandbox] Allowed workspace dirs: ${ALLOWED_WORKSPACE_DIRS.join(', ')}`);
+  console.log(`[Privacy] screenshot=${ALLOW_SCREENSHOT ? 'ENABLED' : 'disabled'} | clipboard=${ALLOW_CLIPBOARD ? 'ENABLED' : 'disabled'} | input=${ALLOW_INPUT ? 'ENABLED' : 'disabled'} | shell=${ALLOW_SHELL ? 'ENABLED' : 'disabled'}`);
   const capabilities = [
-    'open_url', 'browser_open_tabs', 'get_active_window', 'get_clipboard', 'set_clipboard',
-    'capture_screen', 'open_ide_file', 'open_project', 'write_file', 'read_file', 'list_dir',
+    'open_url', 'browser_open_tabs', 'get_active_window',
+    'open_ide_file', 'open_project', 'write_file', 'read_file', 'list_dir',
     'shadow_result', 'media_control', 'system_stats',
+    ...(ALLOW_CLIPBOARD ? ['get_clipboard', 'set_clipboard'] : []),
+    ...(ALLOW_SCREENSHOT ? ['capture_screen'] : []),
     ...(ALLOW_INPUT ? ['type_text', 'hotkey'] : []),
     ...(ALLOW_SHELL ? ['shell'] : [])
   ];
   cachedCapabilities = capabilities;
+  if (PAIRING_CODE) {
+    await claimPairingCodeIfNeeded(capabilities);
+  }
   await registerDeviceWithRetry(capabilities, { maxAttempts: 5, initialDelayMs: 1500 });
 
   connectRealtimeWebSocket();
@@ -528,13 +707,13 @@ async function main() {
     if (wsConnected && activeWs && activeWs.readyState === 1) {
       try { activeWs.send(JSON.stringify({ type: 'ping' })); } catch {}
     }
-  }, 20_000);
+  }, 45_000);
 
   setInterval(async () => {
     if (wsConnected) return;
     try {
-      const pollResp = await fetch(`${BASE_URL}/api/jarvis-mesh?action=poll&userId=${encodeURIComponent(USER_ID)}&deviceId=${encodeURIComponent(DEVICE_ID)}&platform=desktop`, {
-        headers: { 'X-Arix-User-Id': USER_ID, 'X-Arix-Device-Id': DEVICE_ID, ...(activeDeviceToken ? { 'X-Arix-Device-Token': activeDeviceToken } : {}) },
+      const pollResp = await fetch(`${BASE_URL}/api/jarvis-mesh?action=poll&userId=${encodeURIComponent(activeUserId)}&deviceId=${encodeURIComponent(DEVICE_ID)}&platform=desktop`, {
+        headers: { 'X-Arix-User-Id': activeUserId, 'X-Arix-Device-Id': DEVICE_ID, ...(activeDeviceToken ? { 'X-Arix-Device-Token': activeDeviceToken } : {}) },
         signal: AbortSignal.timeout(8000)
       });
       if (pollResp.status === 401) {

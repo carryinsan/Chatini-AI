@@ -1075,10 +1075,178 @@ main > header {
     animation-duration: 2.6s !important;
   }
 </style>
+<script id="arix-webview-bridge-shim">
+  (function() {
+    try {
+      if (window.ArixBridge && typeof window.ArixBridge.postMessage === 'function' && !window.ArixDevice) {
+        var ALLOWLISTED_METHODS = [
+          'executeAction', 'getDeviceCapabilitiesJson', 'getDeviceStatus', 'syncUserId',
+          'openVoice', 'openVisor', 'setMicMode', 'setEarbudCopilotMode',
+          'pauseEarbudCopilot', 'stopEarbudCopilot', 'runUniversalGuiGoal',
+          'setHudKeepScreenOn', 'setAcousticCueConfig', 'setServerUrl'
+        ];
+        var pending = {};
+        var reqSeq = 0;
+        var cachedCapabilitiesJson = JSON.stringify({ online: true, bridge: 'ArixBridge', perms: {} });
+        var cachedStatusJson = JSON.stringify({ online: true, bridge: 'ArixBridge' });
+
+        function toJsonString(val, fallbackStr) {
+          if (typeof val === 'string' && val.trim()) {
+            try { JSON.parse(val); return val; } catch (_) {}
+          }
+          if (val && typeof val === 'object') {
+            try { return JSON.stringify(val); } catch (_) {}
+          }
+          return fallbackStr;
+        }
+
+        function updateSnapshots(method, payload) {
+          if (method === 'getDeviceCapabilitiesJson') {
+            cachedCapabilitiesJson = toJsonString(payload, cachedCapabilitiesJson);
+            return;
+          }
+          if (method === 'getDeviceStatus') {
+            cachedStatusJson = toJsonString(payload, cachedStatusJson);
+            return;
+          }
+          if (payload && typeof payload === 'object') {
+            if (payload.type === 'device_capabilities' || payload.type === 'capabilities_snapshot' || payload.capabilities) {
+              cachedCapabilitiesJson = toJsonString(payload.capabilities || payload.data || payload.result || payload, cachedCapabilitiesJson);
+            }
+            if (payload.type === 'device_status' || payload.type === 'status_snapshot' || payload.status) {
+              cachedStatusJson = toJsonString(payload.status || payload.data || payload.result || payload, cachedStatusJson);
+            }
+          }
+        }
+
+        function handleIncoming(ev) {
+          try {
+            var raw = (ev && typeof ev === 'object' && 'data' in ev) ? ev.data : ev;
+            var msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (!msg || typeof msg !== 'object') return;
+            var reqId = msg.id ? String(msg.id) : '';
+            if (reqId && pending[reqId]) {
+              var entry = pending[reqId];
+              delete pending[reqId];
+              clearTimeout(entry.timer);
+              var val = ('result' in msg) ? msg.result : (('data' in msg) ? msg.data : msg);
+              updateSnapshots(entry.method, val);
+              entry.resolve(val);
+            } else {
+              updateSnapshots(msg.method || '', msg);
+            }
+            window.dispatchEvent(new CustomEvent('arix-bridge-message', { detail: msg }));
+          } catch (_) {}
+        }
+
+        var prevOnMessage = typeof window.ArixBridge.onmessage === 'function' ? window.ArixBridge.onmessage : null;
+        window.ArixBridge.onmessage = function(ev) {
+          handleIncoming(ev);
+          if (prevOnMessage) {
+            try { prevOnMessage.call(window.ArixBridge, ev); } catch (_) {}
+          }
+        };
+        try {
+          if (typeof window.ArixBridge.addEventListener === 'function') {
+            window.ArixBridge.addEventListener('message', handleIncoming);
+          }
+        } catch (_) {}
+
+        var invokeBridgeAsync = function(method, args, timeoutMs) {
+          var m = String(method);
+          var id = 'ab_' + Date.now().toString(36) + '_' + (++reqSeq);
+          return new Promise(function(resolve) {
+            var settled = false;
+            var done = function(val) {
+              if (settled) return;
+              settled = true;
+              resolve(val);
+            };
+            var timer = setTimeout(function() {
+              if (pending[id]) delete pending[id];
+              if (m === 'getDeviceCapabilitiesJson') done(cachedCapabilitiesJson);
+              else if (m === 'getDeviceStatus') done(cachedStatusJson);
+              else done({ ok: false, timeout: true, id: id, method: m });
+            }, Number(timeoutMs || 12000));
+            pending[id] = { method: m, resolve: done, timer: timer };
+            try {
+              window.ArixBridge.postMessage(JSON.stringify({
+                id: id,
+                method: m,
+                args: Array.prototype.slice.call(args || [])
+              }));
+            } catch (err) {
+              if (pending[id]) delete pending[id];
+              clearTimeout(timer);
+              done({ ok: false, error: String(err && err.message ? err.message : err), id: id, method: m });
+            }
+          });
+        };
+
+        var invokeBridge = function(method, args) {
+          var m = String(method);
+          if (m === 'getDeviceCapabilitiesJson') {
+            invokeBridgeAsync(m, args, 5000);
+            return cachedCapabilitiesJson;
+          }
+          if (m === 'getDeviceStatus') {
+            invokeBridgeAsync(m, args, 5000);
+            return cachedStatusJson;
+          }
+          return invokeBridgeAsync(m, args);
+        };
+
+        if (typeof Proxy === 'function') {
+          var base = {
+            __arixBridgeShim: true,
+            _invoke: invokeBridge,
+            _invokeAsync: invokeBridgeAsync,
+            _getCachedCapabilitiesJson: function() { return cachedCapabilitiesJson; },
+            _getCachedStatusJson: function() { return cachedStatusJson; }
+          };
+          window.ArixDevice = new Proxy(base, {
+            get: function(target, prop) {
+              if (prop in target) return target[prop];
+              if (typeof prop === 'symbol' || prop === 'then' || prop === 'toJSON') return undefined;
+              return function() { return invokeBridge(prop, arguments); };
+            }
+          });
+          var asyncBase = { __arixBridgeShim: true, _invokeAsync: invokeBridgeAsync };
+          window.ArixDeviceAsync = new Proxy(asyncBase, {
+            get: function(target, prop) {
+              if (prop in target) return target[prop];
+              if (typeof prop === 'symbol' || prop === 'then' || prop === 'toJSON') return undefined;
+              return function() { return invokeBridgeAsync(prop, arguments); };
+            }
+          });
+        } else {
+          var fallback = {
+            __arixBridgeShim: true,
+            _invoke: invokeBridge,
+            _invokeAsync: invokeBridgeAsync,
+            _getCachedCapabilitiesJson: function() { return cachedCapabilitiesJson; },
+            _getCachedStatusJson: function() { return cachedStatusJson; }
+          };
+          var asyncFallback = { __arixBridgeShim: true, _invokeAsync: invokeBridgeAsync };
+          ALLOWLISTED_METHODS.forEach(function(m) {
+            fallback[m] = function() { return invokeBridge(m, arguments); };
+            asyncFallback[m] = function() { return invokeBridgeAsync(m, arguments); };
+          });
+          window.ArixDevice = fallback;
+          window.ArixDeviceAsync = asyncFallback;
+        }
+
+        // Prefetch initial capabilities & status snapshots from Android
+        invokeBridgeAsync('getDeviceCapabilitiesJson', [], 4000);
+        invokeBridgeAsync('getDeviceStatus', [], 4000);
+      }
+    } catch (_) {}
+  })();
+</script>
 <script>
   (function(){
     try {
-      if (window.ArixDevice || /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent || '')) {
+      if (window.ArixDevice || window.ArixBridge || /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent || '')) {
         document.documentElement.classList.add('arix-mobile-perf');
       }
     } catch (_) {}
@@ -1701,6 +1869,13 @@ main > header {
                     <span class="flex-1 text-left">Arix Klyq</span>
                     <span class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">New</span>
                 </a>
+                <button id="jarvis-mc-sidebar-btn" type="button" onclick="if(window.innerWidth < 1024 && typeof toggleSidebar === 'function') toggleSidebar(); window.ArixJarvisMissionControl && window.ArixJarvisMissionControl.open();" class="w-full flex items-center gap-3 px-3 py-2 mt-1.5 rounded-xl transition-all text-sm font-semibold text-slate-900 bg-slate-50 hover:bg-emerald-50/80 border border-slate-200/70 hover:border-emerald-200 group">
+                    <div class="w-6 h-6 rounded-md flex items-center justify-center bg-emerald-600 text-white group-hover:bg-emerald-700 transition-colors">
+                        <i class="ph-bold ph-cpu text-[13px]"></i>
+                    </div>
+                    <span class="flex-1 text-left">JARVIS Control</span>
+                    <span id="jarvis-mc-sidebar-state" class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">IDLE</span>
+                </button>
             </div>
         </div>
 
@@ -1855,6 +2030,10 @@ main > header {
                 <i class="ph-fill ph-sparkle text-theme-500"></i>
                 ArixAI Pro
                 <i class="ph-bold ph-caret-right opacity-50"></i>
+            </button>
+            <button id="jarvis-mc-open-btn" type="button" onclick="window.ArixJarvisMissionControl && window.ArixJarvisMissionControl.open()" title="Open JARVIS Mission Control (V45.8)" class="flex items-center gap-1.5 text-slate-700 hover:text-indigo-700 bg-slate-50 hover:bg-indigo-50 border border-slate-200/90 hover:border-indigo-200 px-2.5 py-1.5 rounded-full text-xs font-semibold transition-all flex-shrink-0">
+                <span id="jarvis-mc-topbar-dot" class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                <span class="hidden sm:inline">JARVIS</span>
             </button>
             <button id="right-sidebar-toggle-btn" onclick="toggleRightSidebar()" class="flex items-center gap-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 border border-gray-200/80 px-2.5 py-2 rounded-xl text-xs font-semibold transition-colors flex-shrink-0" title="Toggle Capabilities Sidebar">
                 <i class="ph-bold ph-squares-four text-base text-indigo-600"></i>
@@ -9756,9 +9935,15 @@ if (
             window.ArixV5Bridge.hideWelcomeWidgets();
         }
 
+        const __arixChatHeaders = { 'Content-Type': 'application/json' };
+        try {
+            const __arixDevTok = String(localStorage.getItem('arix_device_token') || localStorage.getItem('jarvis_device_token') || '').trim();
+            if (__arixDevTok) __arixChatHeaders['X-Arix-Device-Token'] = __arixDevTok;
+        } catch (_) {}
         const response = await fetch('/api/chat', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            headers: __arixChatHeaders,
             signal: originAbortController.signal,
             body: JSON.stringify({ 
                 messages: contextMessages.slice(-1000), 
@@ -16024,9 +16209,15 @@ window.downloadWorkspaceZip = async function() {
     }
 
     async function executeWorkflowStepViaApi(stepPrompt) {
+        const wfChatHeaders = { 'Content-Type': 'application/json' };
+        try {
+            const wfDevTok = String(localStorage.getItem('arix_device_token') || localStorage.getItem('jarvis_device_token') || '').trim();
+            if (wfDevTok) wfChatHeaders['X-Arix-Device-Token'] = wfDevTok;
+        } catch (_) {}
         const res = await fetch('/api/chat', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            headers: wfChatHeaders,
             body: JSON.stringify({
                 messages: [{ role: 'user', content: String(stepPrompt || '').slice(0, 4000) }],
                 modelId: typeof activeModelId !== 'undefined' ? activeModelId : 'oracle',
@@ -16304,5 +16495,748 @@ window.toggleRightSidebar = function(forceOpen) {
   }
 };
 </script>
+
+<!-- ==================== JARVIS MISSION CONTROL (V45.8) ==================== -->
+<style id="jarvis-mc-styles">
+  #jarvis-mission-control-backdrop {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.38);
+    z-index: 9990; display: none; backdrop-filter: blur(3px);
+  }
+  #jarvis-mission-control-backdrop.is-open { display: block; }
+  #jarvis-mission-control-drawer {
+    position: fixed; top: 0; right: 0; bottom: 0;
+    width: min(520px, 100vw); max-width: 100vw;
+    background: #ffffff; color: #0f172a;
+    border-left: 1px solid #e2e8f0;
+    box-shadow: -12px 0 40px rgba(15, 23, 42, 0.16);
+    z-index: 9995; display: flex; flex-direction: column;
+    transform: translateX(100%); transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    font-family: inherit;
+  }
+  #jarvis-mission-control-drawer.is-open { transform: translateX(0); }
+  #jarvis-mission-control-drawer.is-collapsed {
+    transform: translateX(100%);
+  }
+  #jarvis-mc-collapsed-pill {
+    position: fixed; bottom: 20px; right: 20px; z-index: 9996;
+    display: none; align-items: center; gap: 8px;
+    background: #0f172a; color: #ffffff;
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 999px; padding: 8px 14px;
+    font-size: 12px; font-weight: 700; cursor: pointer;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+  }
+  #jarvis-mc-collapsed-pill.is-visible { display: inline-flex; }
+  .jmc-tab-btn {
+    padding: 6px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    color: #475569; background: #f1f5f9; border: 1px solid transparent;
+    cursor: pointer; white-space: nowrap; transition: all 0.15s ease;
+  }
+  .jmc-tab-btn:hover { background: #e2e8f0; color: #0f172a; }
+  .jmc-tab-btn.is-active {
+    background: #0f172a; color: #ffffff; border-color: #0f172a;
+  }
+  .jmc-card {
+    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 14px;
+  }
+  .jmc-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 800;
+    letter-spacing: 0.04em; text-transform: uppercase;
+  }
+  .jmc-state-chip {
+    padding: 4px 8px; border-radius: 8px; font-size: 10px; font-weight: 700;
+    border: 1px solid #e2e8f0; background: #ffffff; color: #64748b;
+  }
+  .jmc-state-chip.is-current {
+    background: #0f172a; color: #ffffff; border-color: #0f172a;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.22);
+  }
+  .jmc-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 7px 12px; border-radius: 10px; font-size: 12px; font-weight: 700;
+    border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .jmc-btn:hover { background: #f1f5f9; }
+  .jmc-btn-primary {
+    background: #0f172a; color: #ffffff; border-color: #0f172a;
+  }
+  .jmc-btn-primary:hover { background: #1e293b; }
+  .jmc-btn-danger {
+    background: #fef2f2; color: #b91c1c; border-color: #fecaca;
+  }
+  .jmc-btn-danger:hover { background: #fee2e2; }
+  .jmc-panel { display: none; }
+  .jmc-panel.is-active { display: block; }
+</style>
+
+<div id="jarvis-mission-control-backdrop" onclick="window.ArixJarvisMissionControl && window.ArixJarvisMissionControl.close()"></div>
+
+<button id="jarvis-mc-collapsed-pill" type="button" onclick="window.ArixJarvisMissionControl && window.ArixJarvisMissionControl.expand()" aria-label="Expand JARVIS Mission Control">
+  <span id="jarvis-mc-pill-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+  <span>JARVIS</span>
+  <span id="jarvis-mc-pill-state" class="text-[10px] px-1.5 py-0.5 rounded bg-white/15">IDLE</span>
+</button>
+
+<aside id="jarvis-mission-control-drawer" role="dialog" aria-modal="true" aria-label="JARVIS Mission Control">
+  <!-- Header -->
+  <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-white">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <div class="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center flex-shrink-0">
+        <i class="ph-bold ph-cpu text-base"></i>
+      </div>
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <h2 class="text-sm font-extrabold text-slate-900 truncate">JARVIS Mission Control</h2>
+          <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">V45.8</span>
+        </div>
+        <div class="flex items-center gap-1.5 mt-0.5">
+          <span id="jmc-header-dot" class="w-2 h-2 rounded-full bg-emerald-500"></span>
+          <span id="jmc-header-state" class="text-[11px] font-bold text-slate-600 uppercase tracking-wide">IDLE</span>
+        </div>
+      </div>
+    </div>
+    <div class="flex items-center gap-1.5 flex-shrink-0">
+      <button type="button" onclick="window.ArixJarvisMissionControl && window.ArixJarvisMissionControl.refreshAll()" title="Refresh all panels" class="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors">
+        <i class="ph-bold ph-arrows-clockwise text-base"></i>
+      </button>
+      <button type="button" onclick="window.ArixJarvisMissionControl && window.ArixJarvisMissionControl.collapse()" title="Minimize drawer" class="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors">
+        <i class="ph-bold ph-minus text-base"></i>
+      </button>
+      <button type="button" onclick="window.ArixJarvisMissionControl && window.ArixJarvisMissionControl.close()" title="Close Mission Control" class="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors">
+        <i class="ph-bold ph-x text-base"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- 6-Panel Tab Bar -->
+  <div class="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar" role="tablist">
+    <button type="button" class="jmc-tab-btn is-active" data-jmc-tab="core" onclick="window.ArixJarvisMissionControl.selectTab('core')">Core</button>
+    <button type="button" class="jmc-tab-btn" data-jmc-tab="tasks" onclick="window.ArixJarvisMissionControl.selectTab('tasks')">Tasks</button>
+    <button type="button" class="jmc-tab-btn" data-jmc-tab="memory" onclick="window.ArixJarvisMissionControl.selectTab('memory')">Memory</button>
+    <button type="button" class="jmc-tab-btn" data-jmc-tab="devices" onclick="window.ArixJarvisMissionControl.selectTab('devices')">Devices</button>
+    <button type="button" class="jmc-tab-btn" data-jmc-tab="perception" onclick="window.ArixJarvisMissionControl.selectTab('perception')">Perception</button>
+    <button type="button" class="jmc-tab-btn" data-jmc-tab="operations" onclick="window.ArixJarvisMissionControl.selectTab('operations')">Operations</button>
+  </div>
+
+  <!-- Body -->
+  <div class="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar">
+    <!-- Panel 1: Core (14-state machine) -->
+    <section id="jmc-panel-core" class="jmc-panel is-active space-y-3">
+      <div class="jmc-card space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Live Activity State</span>
+          <span id="jmc-core-state-badge" class="jmc-badge bg-emerald-100 text-emerald-800">IDLE</span>
+        </div>
+        <p id="jmc-core-detail" class="text-xs text-slate-600">Polling /api/jarvis-brain?action=activity_state...</p>
+        <div id="jmc-core-meta" class="text-[11px] text-slate-400"></div>
+      </div>
+      <div class="jmc-card space-y-2">
+        <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">14-State Machine</div>
+        <div id="jmc-core-states-grid" class="flex flex-wrap gap-1.5"></div>
+      </div>
+    </section>
+
+    <!-- Panel 2: Tasks (Workflows & Step Verification) -->
+    <section id="jmc-panel-tasks" class="jmc-panel space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Active Workflows &amp; Step Verification</span>
+        <span id="jmc-tasks-count" class="text-[11px] font-bold text-slate-500">0 workflows</span>
+      </div>
+      <div id="jmc-tasks-list" class="space-y-2.5 text-xs text-slate-600">Loading workflows...</div>
+    </section>
+
+    <!-- Panel 3: Memory (Provenance-backed items) -->
+    <section id="jmc-panel-memory" class="jmc-panel space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Provenance-Backed Memory</span>
+        <span id="jmc-memory-count" class="text-[11px] font-bold text-slate-500">0 items</span>
+      </div>
+      <div id="jmc-memory-list" class="space-y-2 text-xs text-slate-600">Loading memory snapshot...</div>
+    </section>
+
+    <!-- Panel 4: Devices (Mesh + Pairing Code + Revoke) -->
+    <section id="jmc-panel-devices" class="jmc-panel space-y-3">
+      <div class="jmc-card space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-extrabold text-slate-900">Device Pairing</div>
+            <div class="text-[11px] text-slate-500">Pair Android v15.1 or Desktop Companion securely</div>
+          </div>
+          <button id="jmc-gen-pairing-btn" type="button" class="jmc-btn jmc-btn-primary" onclick="window.ArixJarvisMissionControl.generatePairingCode()">Generate Pairing Code</button>
+        </div>
+        <div id="jmc-pairing-result" class="hidden p-2.5 rounded-xl bg-white border border-indigo-200 text-xs"></div>
+      </div>
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Connected Devices</span>
+        <span id="jmc-devices-count" class="text-[11px] font-bold text-slate-500">0 devices</span>
+      </div>
+      <div id="jmc-devices-list" class="space-y-2 text-xs text-slate-600">Loading mesh devices...</div>
+    </section>
+
+    <!-- Panel 5: Perception (Visual observations & privacy) -->
+    <section id="jmc-panel-perception" class="jmc-panel space-y-3">
+      <div class="jmc-card space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Privacy &amp; Capture Guard</span>
+          <span id="jmc-privacy-badge" class="jmc-badge bg-emerald-100 text-emerald-800">PROTECTED</span>
+        </div>
+        <p id="jmc-privacy-summary" class="text-xs text-slate-600">Auto-pauses vision on UPI/banking apps. Desktop screenshot &amp; clipboard access require explicit opt-in.</p>
+      </div>
+      <div class="space-y-2">
+        <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Recent Observations</div>
+        <div id="jmc-perception-list" class="space-y-2 text-xs text-slate-600">Loading observations...</div>
+      </div>
+    </section>
+
+    <!-- Panel 6: Operations (Google Workspace Connect + Activity Timeline) -->
+    <section id="jmc-panel-operations" class="jmc-panel space-y-3">
+      <div class="jmc-card space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-extrabold text-slate-900">Google Workspace Connection</div>
+            <div class="text-[11px] text-slate-500">Gmail &middot; Calendar &middot; Tasks</div>
+          </div>
+          <span id="jmc-google-status-badge" class="jmc-badge bg-slate-200 text-slate-700">CHECKING</span>
+        </div>
+        <div id="jmc-google-status-detail" class="text-xs text-slate-600">Checking /api/google-connect...</div>
+        <div class="flex flex-wrap gap-2">
+          <button id="jmc-google-connect-btn" type="button" class="jmc-btn jmc-btn-primary" onclick="window.ArixJarvisMissionControl.connectGoogle()">Connect Google Account</button>
+          <button id="jmc-google-sync-btn" type="button" class="jmc-btn" onclick="window.ArixJarvisMissionControl.syncGoogle()">Sync Now</button>
+          <button id="jmc-google-disconnect-btn" type="button" class="jmc-btn jmc-btn-danger" onclick="window.ArixJarvisMissionControl.disconnectGoogle()">Disconnect</button>
+        </div>
+      </div>
+      <div class="space-y-2">
+        <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Recent Activity Timeline</div>
+        <div id="jmc-ops-timeline" class="space-y-2 text-xs text-slate-600">No recent activity yet.</div>
+      </div>
+    </section>
+  </div>
+</aside>
+
+<script id="jarvis-mission-control-script">
+window.ArixJarvisMissionControl = (function() {
+  var CANONICAL_STATES = [
+    'IDLE', 'LISTENING', 'UNDERSTANDING', 'THINKING', 'RESEARCHING',
+    'PLANNING', 'WAITING_APPROVAL', 'EXECUTING', 'VERIFYING',
+    'SPEAKING', 'INTERRUPTED', 'RECOVERING', 'COMPLETED', 'FAILED'
+  ];
+
+  var isOpen = false;
+  var isCollapsed = false;
+  var activeTab = 'core';
+  var pollTimer = null;
+  var activityTimeline = [];
+  var latestState = 'IDLE';
+
+  function escHtml(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, function(c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function getAuthHeaders(isPost, sessionOnly) {
+    var headers = {};
+    if (isPost) headers['Content-Type'] = 'application/json';
+    if (sessionOnly) return headers;
+    try {
+      var tok = window.__ARIX_DEVICE_TOKEN__ || localStorage.getItem('arix_device_token') || localStorage.getItem('jarvis_device_token') || '';
+      if (tok) {
+        headers['Authorization'] = 'Bearer ' + tok;
+        headers['X-Arix-Device-Token'] = tok;
+      }
+      var did = (typeof getDeviceId === 'function' ? getDeviceId() : '') || localStorage.getItem('arix_device_id') || '';
+      if (did) headers['X-Arix-Device-Id'] = did;
+    } catch (_) {}
+    return headers;
+  }
+
+  async function apiFetch(url, opts) {
+    var options = opts || {};
+    var method = options.method || 'GET';
+    var headers = Object.assign(getAuthHeaders(method !== 'GET', Boolean(options.sessionOnly)), options.headers || {});
+    var fetchOpts = { method: method, headers: headers, credentials: 'same-origin' };
+    if (options.body !== undefined) {
+      fetchOpts.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+    }
+    var res = await fetch(url, fetchOpts);
+    var data = await res.json().catch(function() { return {}; });
+    return { ok: res.ok, status: res.status, data: data };
+  }
+
+  function pushTimeline(label, detail) {
+    activityTimeline.unshift({
+      ts: new Date().toLocaleTimeString(),
+      label: String(label || ''),
+      detail: String(detail || '')
+    });
+    if (activityTimeline.length > 20) activityTimeline.length = 20;
+    renderTimeline();
+  }
+
+  function renderTimeline() {
+    var el = document.getElementById('jmc-ops-timeline');
+    if (!el) return;
+    if (!activityTimeline.length) {
+      el.textContent = 'No recent activity yet.';
+      return;
+    }
+    el.innerHTML = activityTimeline.map(function(item) {
+      return '<div class="jmc-card flex items-start justify-between gap-2">' +
+        '<div><div class="font-bold text-slate-800">' + escHtml(item.label) + '</div>' +
+        '<div class="text-[11px] text-slate-500">' + escHtml(item.detail) + '</div></div>' +
+        '<span class="text-[10px] text-slate-400 whitespace-nowrap">' + escHtml(item.ts) + '</span>' +
+      '</div>';
+    }).join('');
+  }
+
+  function stateBadgeClasses(state) {
+    var s = String(state || 'IDLE').toUpperCase();
+    if (s === 'FAILED' || s === 'ERROR') return 'bg-red-100 text-red-800';
+    if (s === 'WAITING_APPROVAL' || s === 'INTERRUPTED' || s === 'RECOVERING') return 'bg-amber-100 text-amber-800';
+    if (s === 'EXECUTING' || s === 'THINKING' || s === 'RESEARCHING' || s === 'PLANNING' || s === 'VERIFYING' || s === 'UNDERSTANDING') return 'bg-indigo-100 text-indigo-800';
+    if (s === 'SPEAKING' || s === 'LISTENING') return 'bg-sky-100 text-sky-800';
+    return 'bg-emerald-100 text-emerald-800';
+  }
+
+  function updateStateIndicators(state, detail, updatedAt) {
+    var norm = String(state || 'IDLE').toUpperCase();
+    latestState = norm;
+    var badgeCls = stateBadgeClasses(norm);
+
+    var headerState = document.getElementById('jmc-header-state');
+    if (headerState) headerState.textContent = norm;
+    var sidebarState = document.getElementById('jarvis-mc-sidebar-state');
+    if (sidebarState) sidebarState.textContent = norm;
+    var pillState = document.getElementById('jarvis-mc-pill-state');
+    if (pillState) pillState.textContent = norm;
+
+    var coreBadge = document.getElementById('jmc-core-state-badge');
+    if (coreBadge) {
+      coreBadge.className = 'jmc-badge ' + badgeCls;
+      coreBadge.textContent = norm;
+    }
+    var coreDetail = document.getElementById('jmc-core-detail');
+    if (coreDetail) coreDetail.textContent = detail || ('Current JARVIS state: ' + norm);
+    var coreMeta = document.getElementById('jmc-core-meta');
+    if (coreMeta) coreMeta.textContent = updatedAt ? ('Last updated: ' + updatedAt) : '';
+
+    var grid = document.getElementById('jmc-core-states-grid');
+    if (grid) {
+      grid.innerHTML = CANONICAL_STATES.map(function(st) {
+        return '<span class="jmc-state-chip' + (st === norm ? ' is-current' : '') + '">' + escHtml(st) + '</span>';
+      }).join('');
+    }
+  }
+
+  async function refreshCore() {
+    try {
+      var res = await apiFetch('/api/jarvis-brain?action=activity_state');
+      if (!res.ok) {
+        updateStateIndicators('IDLE', res.status === 401 ? 'Authenticate or pair a device to stream live JARVIS state.' : (res.data.error || 'Activity state unavailable.'));
+        return;
+      }
+      var act = res.data.activity || res.data.activityState || res.data;
+      var st = (act && (act.state || act.currentState)) || 'IDLE';
+      var detail = (act && (act.detail || act.reason || act.message)) || 'Ready';
+      var updatedAt = (act && (act.updatedAt || act.ts)) || new Date().toLocaleTimeString();
+      updateStateIndicators(st, detail, updatedAt);
+      if (act && act.privacyPaused) {
+        var pb = document.getElementById('jmc-privacy-badge');
+        if (pb) { pb.className = 'jmc-badge bg-amber-100 text-amber-800'; pb.textContent = 'PAUSED_PRIVACY'; }
+      }
+    } catch (_) {
+      updateStateIndicators('IDLE', 'Unable to reach /api/jarvis-brain.');
+    }
+  }
+
+  function stepBadgeClass(status) {
+    var s = String(status || '').toUpperCase();
+    if (s === 'VERIFIED' || s === 'COMPLETED') return 'bg-emerald-100 text-emerald-800';
+    if (s === 'AWAITING_DEVICE_ACK' || s === 'AWAITING_CONFIRMATION' || s === 'RUNNING') return 'bg-amber-100 text-amber-800';
+    if (s === 'FAILED' || s === 'DENIED_UNREGISTERED_ACTION' || s === 'ABORTED') return 'bg-red-100 text-red-800';
+    return 'bg-slate-200 text-slate-700';
+  }
+
+  async function refreshTasks() {
+    var listEl = document.getElementById('jmc-tasks-list');
+    var countEl = document.getElementById('jmc-tasks-count');
+    if (!listEl) return;
+    try {
+      var res = await apiFetch('/api/jarvis-brain?action=workflow_list');
+      if (!res.ok) {
+        listEl.textContent = res.status === 401 ? 'Sign in or pair a device to view workflows.' : (res.data.error || 'Failed to load workflows.');
+        return;
+      }
+      var wfs = Array.isArray(res.data.workflows) ? res.data.workflows : [];
+      if (countEl) countEl.textContent = wfs.length + (wfs.length === 1 ? ' workflow' : ' workflows');
+      if (!wfs.length) {
+        listEl.textContent = 'No active workflows.';
+        return;
+      }
+      listEl.innerHTML = wfs.slice(0, 12).map(function(wf) {
+        var steps = Array.isArray(wf.steps) ? wf.steps : [];
+        var stepsHtml = steps.map(function(st) {
+          var badge = st.verificationStatus || st.status || 'PENDING';
+          return '<div class="flex items-center justify-between gap-2 py-1 border-t border-slate-200/70">' +
+            '<span class="truncate text-slate-700">' + escHtml(st.name || st.action || 'Step') + '</span>' +
+            '<span class="jmc-badge ' + stepBadgeClass(badge) + '">' + escHtml(badge) + '</span>' +
+          '</div>';
+        }).join('');
+        return '<div class="jmc-card space-y-1.5">' +
+          '<div class="flex items-center justify-between gap-2">' +
+            '<span class="font-extrabold text-slate-900 truncate">' + escHtml(wf.title || wf.goal || wf.id || 'Workflow') + '</span>' +
+            '<span class="jmc-badge ' + stepBadgeClass(wf.status) + '">' + escHtml(wf.status || 'PENDING') + '</span>' +
+          '</div>' +
+          (wf.goal ? '<div class="text-[11px] text-slate-500">' + escHtml(wf.goal) + '</div>' : '') +
+          (stepsHtml ? '<div class="pt-1">' + stepsHtml + '</div>' : '') +
+        '</div>';
+      }).join('');
+    } catch (_) {
+      listEl.textContent = 'Unable to reach /api/jarvis-brain.';
+    }
+  }
+
+  async function refreshMemoryAndPerception() {
+    var memEl = document.getElementById('jmc-memory-list');
+    var memCount = document.getElementById('jmc-memory-count');
+    var percEl = document.getElementById('jmc-perception-list');
+    try {
+      var res = await apiFetch('/api/jarvis-memory?action=export');
+      if (!res.ok) {
+        var msg = res.status === 401 ? 'Sign in or pair a device to view memory.' : (res.data.error || 'Memory unavailable.');
+        if (memEl) memEl.textContent = msg;
+        if (percEl) percEl.textContent = msg;
+        return;
+      }
+      var brain = res.data.memory || {};
+      var items = [];
+      if (Array.isArray(brain.episodic)) {
+        brain.episodic.slice(-10).reverse().forEach(function(e) {
+          items.push({
+            text: e.summary || e.text || e.content || JSON.stringify(e).slice(0, 120),
+            source: e.source || (e.provenance && e.provenance.source) || 'episodic',
+            confidence: e.confidence != null ? e.confidence : (e.provenance && e.provenance.confidence != null ? e.provenance.confidence : 0.8),
+            verified: Boolean(e.verified || (e.provenance && e.provenance.verified))
+          });
+        });
+      }
+      var graphEntities = Object.values((brain.graph && brain.graph.entities) || {});
+      if (graphEntities.length) {
+        graphEntities.slice(-10).reverse().forEach(function(ent) {
+          if (!ent || typeof ent !== 'object') return;
+          var label = (ent.name || ent.id || 'Entity') + (ent.type ? ' (' + ent.type + ')' : '');
+          var note = ent.summary || ent.notes || ent.description || (Array.isArray(ent.attributes) ? ent.attributes.join(', ') : '');
+          items.push({
+            text: note ? (label + ' — ' + note) : label,
+            source: (ent.provenance && ent.provenance.source) || ent.source || 'semantic_graph',
+            confidence: ent.confidence != null ? ent.confidence : (ent.provenance && ent.provenance.confidence != null ? ent.provenance.confidence : 0.85),
+            verified: Boolean(ent.verified || (ent.provenance && ent.provenance.verified))
+          });
+        });
+      }
+      if (Array.isArray(brain.facts)) {
+        brain.facts.slice(-8).reverse().forEach(function(f) {
+          items.push({
+            text: f.text || f.fact || f.value || '',
+            source: f.source || (f.provenance && f.provenance.source) || 'fact',
+            confidence: f.confidence != null ? f.confidence : (f.provenance && f.provenance.confidence != null ? f.provenance.confidence : 0.85),
+            verified: Boolean(f.verified || (f.provenance && f.provenance.verified))
+          });
+        });
+      }
+      if (memCount) memCount.textContent = items.length + (items.length === 1 ? ' item' : ' items');
+      if (memEl) {
+        if (!items.length) {
+          memEl.textContent = 'No memory items recorded yet.';
+        } else {
+          memEl.innerHTML = items.slice(0, 15).map(function(it) {
+            var confPct = Math.round(Math.max(0, Math.min(1, Number(it.confidence || 0))) * 100);
+            return '<div class="jmc-card space-y-1.5">' +
+              '<div class="text-slate-800">' + escHtml(it.text) + '</div>' +
+              '<div class="flex flex-wrap items-center gap-1.5">' +
+                '<span class="jmc-badge bg-slate-200 text-slate-700">source: ' + escHtml(it.source) + '</span>' +
+                '<span class="jmc-badge bg-indigo-50 text-indigo-700">confidence: ' + escHtml(confPct + '%') + '</span>' +
+                '<span class="jmc-badge ' + (it.verified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800') + '">' + (it.verified ? 'VERIFIED' : 'UNVERIFIED') + '</span>' +
+              '</div>' +
+            '</div>';
+          }).join('');
+        }
+      }
+
+      if (percEl) {
+        var epVisuals = (brain.episodic || []).filter(function(e) { return e && e.kind === 'visual_memory'; });
+        var legacyVisuals = Array.isArray(brain.visualMemory) ? brain.visualMemory : (Array.isArray(brain.visual) ? brain.visual : []);
+        var visuals = epVisuals.length ? epVisuals : legacyVisuals;
+        if (!visuals.length) {
+          percEl.textContent = 'No recent visual or contextual observations.';
+        } else {
+          percEl.innerHTML = visuals.slice(-8).reverse().map(function(v) {
+            return '<div class="jmc-card space-y-1">' +
+              '<div class="font-bold text-slate-800">' + escHtml(v.title || v.summary || v.content || v.caption || v.description || 'Observation') + '</div>' +
+              '<div class="text-[11px] text-slate-500">' + escHtml((v.title && v.content) ? v.content : (v.activePackage || v.context || v.ts || v.timestamp || '')) + '</div>' +
+            '</div>';
+          }).join('');
+        }
+      }
+    } catch (_) {
+      if (memEl) memEl.textContent = 'Unable to reach /api/jarvis-memory.';
+      if (percEl) percEl.textContent = 'Unable to reach /api/jarvis-memory.';
+    }
+  }
+
+  async function refreshDevices() {
+    var listEl = document.getElementById('jmc-devices-list');
+    var countEl = document.getElementById('jmc-devices-count');
+    if (!listEl) return;
+    try {
+      var res = await apiFetch('/api/jarvis-mesh?action=list_devices');
+      if (!res.ok) {
+        listEl.textContent = res.status === 401 ? 'Sign in or pair a device to view mesh devices.' : (res.data.error || 'Failed to load devices.');
+        return;
+      }
+      var devs = Array.isArray(res.data.devices) ? res.data.devices : [];
+      if (countEl) countEl.textContent = devs.length + (devs.length === 1 ? ' device' : ' devices');
+      if (!devs.length) {
+        listEl.textContent = 'No paired devices online.';
+        return;
+      }
+      listEl.innerHTML = devs.map(function(d) {
+        var devId = String(d.deviceId || d.id || 'unknown');
+        var label = d.name || d.label || devId;
+        var platform = d.platform || d.type || 'device';
+        return '<div class="jmc-card flex items-center justify-between gap-2">' +
+          '<div class="min-w-0">' +
+            '<div class="font-extrabold text-slate-900 truncate">' + escHtml(label) + '</div>' +
+            '<div class="text-[11px] text-slate-500 truncate">' + escHtml(platform) + ' &middot; ' + escHtml(devId) + '</div>' +
+          '</div>' +
+          '<button type="button" class="jmc-btn jmc-btn-danger flex-shrink-0" data-revoke-device="' + escHtml(devId) + '" onclick="window.ArixJarvisMissionControl.revokeDeviceFromEl(this)">Revoke</button>' +
+        '</div>';
+      }).join('');
+    } catch (_) {
+      listEl.textContent = 'Unable to reach /api/jarvis-mesh.';
+    }
+  }
+
+  async function generatePairingCode() {
+    var box = document.getElementById('jmc-pairing-result');
+    if (box) {
+      box.classList.remove('hidden');
+      box.textContent = 'Generating pairing code...';
+    }
+    try {
+      var res = await apiFetch('/api/jarvis-mesh', {
+        method: 'POST',
+        sessionOnly: true,
+        body: { action: 'create_pairing_code' }
+      });
+      if (!res.ok || !res.data.ok) {
+        if (box) box.textContent = res.data.error || 'Could not generate pairing code (authentication required).';
+        return;
+      }
+      var code = res.data.code || res.data.pairingCode || '';
+      var exp = res.data.expiresInSeconds || res.data.ttlSeconds || 300;
+      if (box) {
+        box.innerHTML = '<div class="flex items-center justify-between gap-2">' +
+          '<div><div class="text-[10px] font-bold uppercase text-indigo-600">Pairing Code (expires in ' + escHtml(exp) + 's)</div>' +
+          '<div class="text-base font-extrabold tracking-widest text-slate-900 mt-0.5">' + escHtml(code) + '</div></div>' +
+          '<button type="button" class="jmc-btn" data-copy-code="' + escHtml(code) + '" onclick="window.ArixJarvisMissionControl.copyCodeFromEl(this)">Copy</button>' +
+        '</div>';
+      }
+      pushTimeline('Pairing Code Created', 'Code generated for new device');
+    } catch (_) {
+      if (box) box.textContent = 'Network error generating pairing code.';
+    }
+  }
+
+  async function revokeDevice(deviceId) {
+    if (!deviceId) return;
+    try {
+      var res = await apiFetch('/api/jarvis-mesh', {
+        method: 'POST',
+        sessionOnly: true,
+        body: { action: 'revoke_device', deviceId: deviceId }
+      });
+      if (res.ok && res.data.ok) {
+        pushTimeline('Device Revoked', deviceId);
+        if (typeof showToast === 'function') showToast('Device revoked.');
+        refreshDevices();
+      } else {
+        if (typeof showToast === 'function') showToast(res.data.error || 'Could not revoke device.');
+      }
+    } catch (_) {
+      if (typeof showToast === 'function') showToast('Network error revoking device.');
+    }
+  }
+
+  async function refreshGoogle() {
+    var badge = document.getElementById('jmc-google-status-badge');
+    var detail = document.getElementById('jmc-google-status-detail');
+    if (!badge || !detail) return;
+    try {
+      var res = await apiFetch('/api/google-connect');
+      if (!res.ok) {
+        badge.className = 'jmc-badge bg-slate-200 text-slate-700';
+        badge.textContent = res.status === 401 ? 'AUTH REQUIRED' : 'OFFLINE';
+        detail.textContent = res.data.error || 'Sign in or pair a device to manage Google Workspace.';
+        return;
+      }
+      var connected = Boolean(res.data.connected);
+      badge.className = 'jmc-badge ' + (connected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800');
+      badge.textContent = connected ? 'CONNECTED' : 'NOT CONNECTED';
+      var acct = res.data.email || res.data.accountEmail || '';
+      detail.textContent = connected
+        ? ('Connected' + (acct ? ' as ' + acct : '') + ' · Gmail, Calendar & Tasks live sync ready.')
+        : 'Connect your Google account to enable live Gmail, Calendar, and Tasks context.';
+    } catch (_) {
+      badge.className = 'jmc-badge bg-red-100 text-red-800';
+      badge.textContent = 'ERROR';
+      detail.textContent = 'Unable to reach /api/google-connect.';
+    }
+  }
+
+  function connectGoogle() {
+    pushTimeline('Google Connect', 'Opening Google OAuth authorization...');
+    window.open('/api/google-connect?action=auth_url&redirect=1', '_blank', 'noopener,noreferrer');
+  }
+
+  async function syncGoogle() {
+    var detail = document.getElementById('jmc-google-status-detail');
+    if (detail) detail.textContent = 'Syncing Gmail, Calendar, and Tasks...';
+    try {
+      var res = await apiFetch('/api/google-connect?action=sync');
+      if (res.ok && res.data.ok) {
+        pushTimeline('Google Workspace Synced', 'Gmail, Calendar, and Tasks refreshed');
+        if (typeof showToast === 'function') showToast('Google Workspace synced.');
+      } else {
+        if (typeof showToast === 'function') showToast(res.data.error || 'Sync failed.');
+      }
+      refreshGoogle();
+    } catch (_) {
+      if (typeof showToast === 'function') showToast('Network error syncing Google Workspace.');
+    }
+  }
+
+  async function disconnectGoogle() {
+    try {
+      var res = await apiFetch('/api/google-connect', {
+        method: 'POST',
+        body: { action: 'disconnect' }
+      });
+      if (res.ok && res.data.ok) {
+        pushTimeline('Google Disconnected', 'Workspace tokens cleared');
+        if (typeof showToast === 'function') showToast('Google Workspace disconnected.');
+      } else {
+        if (typeof showToast === 'function') showToast(res.data.error || 'Could not disconnect.');
+      }
+      refreshGoogle();
+    } catch (_) {
+      if (typeof showToast === 'function') showToast('Network error disconnecting Google.');
+    }
+  }
+
+  function selectTab(tab) {
+    activeTab = tab || 'core';
+    document.querySelectorAll('.jmc-tab-btn').forEach(function(btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-jmc-tab') === activeTab);
+    });
+    document.querySelectorAll('.jmc-panel').forEach(function(panel) {
+      panel.classList.toggle('is-active', panel.id === 'jmc-panel-' + activeTab);
+    });
+  }
+
+  function refreshAll() {
+    refreshCore();
+    refreshTasks();
+    refreshMemoryAndPerception();
+    refreshDevices();
+    refreshGoogle();
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollTimer = setInterval(function() {
+      if (isOpen && !isCollapsed) refreshCore();
+    }, 4000);
+  }
+
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  function open(tab) {
+    isOpen = true;
+    isCollapsed = false;
+    var drawer = document.getElementById('jarvis-mission-control-drawer');
+    var backdrop = document.getElementById('jarvis-mission-control-backdrop');
+    var pill = document.getElementById('jarvis-mc-collapsed-pill');
+    if (drawer) { drawer.classList.add('is-open'); drawer.classList.remove('is-collapsed'); }
+    if (backdrop) backdrop.classList.add('is-open');
+    if (pill) pill.classList.remove('is-visible');
+    if (tab) selectTab(tab);
+    refreshAll();
+    startPolling();
+  }
+
+  function collapse() {
+    isCollapsed = true;
+    var drawer = document.getElementById('jarvis-mission-control-drawer');
+    var backdrop = document.getElementById('jarvis-mission-control-backdrop');
+    var pill = document.getElementById('jarvis-mc-collapsed-pill');
+    if (drawer) drawer.classList.add('is-collapsed');
+    if (backdrop) backdrop.classList.remove('is-open');
+    if (pill) pill.classList.add('is-visible');
+  }
+
+  function expand() {
+    open(activeTab);
+  }
+
+  function close() {
+    isOpen = false;
+    isCollapsed = false;
+    stopPolling();
+    var drawer = document.getElementById('jarvis-mission-control-drawer');
+    var backdrop = document.getElementById('jarvis-mission-control-backdrop');
+    var pill = document.getElementById('jarvis-mc-collapsed-pill');
+    if (drawer) { drawer.classList.remove('is-open'); drawer.classList.remove('is-collapsed'); }
+    if (backdrop) backdrop.classList.remove('is-open');
+    if (pill) pill.classList.remove('is-visible');
+  }
+
+  function revokeDeviceFromEl(el) {
+    var did = el && el.getAttribute ? el.getAttribute('data-revoke-device') : '';
+    if (did) revokeDevice(did);
+  }
+
+  function copyCodeFromEl(el) {
+    var c = el && el.getAttribute ? el.getAttribute('data-copy-code') : '';
+    if (!c) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(c);
+      if (typeof showToast === 'function') showToast('Pairing code copied!');
+    } catch (_) {}
+  }
+
+  return {
+    open: open,
+    revokeDeviceFromEl: revokeDeviceFromEl,
+    copyCodeFromEl: copyCodeFromEl,
+    close: close,
+    collapse: collapse,
+    expand: expand,
+    selectTab: selectTab,
+    refreshAll: refreshAll,
+    generatePairingCode: generatePairingCode,
+    revokeDevice: revokeDevice,
+    connectGoogle: connectGoogle,
+    syncGoogle: syncGoogle,
+    disconnectGoogle: disconnectGoogle,
+    escHtml: escHtml
+  };
+})();
+</script>
+
 </body>
 </html>

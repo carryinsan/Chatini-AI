@@ -17,12 +17,18 @@ import { fetchUpcomingCalendarEvents, fetchRecentGmailMessages } from '../../lib
 import { callTier1Reflex } from '../../lib/jarvis/cognitive-router.js';
 import { formatForVoice } from '../../lib/jarvis/voice-persona.js';
 import { inspectAndIsolateUntrustedText } from '../../lib/jarvis/security-guardrails.js';
-import { resolveAuthenticatedUserId, sanitizeUserId, getWorkerPushHeaders } from '../../lib/jarvis/auth-guard.js';
+import { resolveAuthenticatedUserId, sanitizeUserId, getWorkerPushHeaders, verifyAuthNotRevoked } from '../../lib/jarvis/auth-guard.js';
 import { authenticateArixSession } from './otp.js';
 
 async function resolveRouteAuth(request, requestedUserId) {
   const auth = resolveAuthenticatedUserId(request, requestedUserId, 'owner');
-  if (auth.ok && auth.authenticated) return auth;
+  if (auth.ok && auth.authenticated) {
+    const rev = await verifyAuthNotRevoked(auth);
+    if (!rev.ok) {
+      return { ok: false, authenticated: false, source: 'revoked', error: rev.error || 'Device or session token has been revoked.' };
+    }
+    return auth;
+  }
   if (auth.source === 'invalid_bearer' || auth.source === 'invalid_admin') return auth;
   try {
     const sess = await authenticateArixSession(request);
