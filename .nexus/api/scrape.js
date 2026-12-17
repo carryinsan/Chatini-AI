@@ -1,4 +1,5 @@
 import { verifyAndLimit } from './auth.js';
+import { arixExtractUrls } from '../../lib/arix-crawler-client.js';
 
 export const config = { runtime: 'edge' };
 
@@ -160,17 +161,10 @@ export default async function handler(req) {
             });
         }
 
-        const response = await safeFetchWithRedirects(safeUrl);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const extracted = await arixExtractUrls([safeUrl.toString()], { timeoutMs: 15000 });
+        if (!extracted.length) throw new Error('Arix crawler returned no content');
 
-        const html = await readBoundedText(response, MAX_RESPONSE_BYTES);
-
-        // Strip HTML tags and scripts to extract raw knowledge text for the LLM
-        const cleanText = html
-            .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ')
-            .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, ' ')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/\s+/g, ' ')
+        const cleanText = String(extracted[0].content || '')
             .trim()
             .substring(0, 15000); // Cap at 15k chars per link to prevent token overflow
 

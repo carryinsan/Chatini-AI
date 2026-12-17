@@ -143,8 +143,7 @@ import {
   buildLocalZipBase64
 } from '../../lib/arix-coder-bridges.js';
 
-const ARIX_CRAWLER_HOST = (process.env.ARIX_CRAWLER_URL || 'https://arix-web-crawler-chi.vercel.app').replace(/\/+$/, '');
-const ARIX_DISCOVERY_URL = process.env.ARIX_SEARCH_FALLBACK_URL || 'https://web-crawler-pink.vercel.app/api/crawler';
+import { arixSearchAndExtract, arixExtractUrls, ARIX_QUERY_GENERATOR_GUIDE } from '../../lib/arix-crawler-client.js';
 
 const MIN_QUERIES_PER_SEARCH_TURN = 45;
 const MAX_SEARCH_TURNS = 30;
@@ -696,11 +695,22 @@ async function generateDistinctQueries(goal, seedQueries = [], waveIndex = 1, ex
   const signals = extractPromptSignals(goal);
   const dedup = new Map();
   const addQ = (q, requireAnchor = false) => {
-    const clean = String(q || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const isObj = q && typeof q === 'object';
+    const rawStr = isObj ? (q.query || q.q || '') : (q || '');
+    const clean = String(rawStr).replace(/\s+/g, ' ').trim().slice(0, 140);
     if (clean.length < 4) return;
     if (requireAnchor && !queryAnchoredToTopic(clean, signals)) return;
     const key = clean.toLowerCase();
-    if (!dedup.has(key)) dedup.set(key, clean);
+    if (!dedup.has(key)) {
+      if (isObj && (Number(q.count) > 0 || q.deep)) {
+        const entry = { query: clean };
+        if (Number(q.count) > 0) entry.count = Math.round(Number(q.count));
+        if (q.deep) entry.deep = true;
+        dedup.set(key, entry);
+      } else {
+        dedup.set(key, clean);
+      }
+    }
   };
 
   for (const q of (Array.isArray(seedQueries) ? seedQueries : [])) addQ(q, false);
@@ -717,10 +727,11 @@ CRITICAL PRECISION RULES:
 3. Use exact entity names, technical terms, and quoted disambiguating phrases (e.g., "exact name") whenever a term could be ambiguous.
 4. Make every query target a distinct high-signal angle directly needed to answer the prompt: primary/official documentation, verified ${todayYear}/${todayYear - 1} data & statistics, authoritative studies/papers, exact specifications, direct comparisons, credible reviews/benchmarks, regulatory/official filings, pricing/economics, market/adoption figures, and known limitations.
 5. Keep queries crisp (4-12 words each) and optimized for real search engines—no conversational sentences.
-6. Return ONLY valid JSON: {"coreSubject": "...", "queries": ["query 1", "query 2", ...]} with at least ${MIN_QUERIES_PER_SEARCH_TURN} distinct non-redundant queries.`,
+6. ${ARIX_QUERY_GENERATOR_GUIDE}
+7. Return ONLY valid JSON: {"coreSubject": "...", "queries": ["query 1", "query 2", ...]} (each entry may also be {"query":"...", "count": N, "deep": false} so you control URL count per query) with at least ${MIN_QUERIES_PER_SEARCH_TURN} distinct non-redundant queries.`,
       userPrompt: `Original prompt: ${goal}
 Search turn #: ${waveIndex}
-Seed queries: ${Array.from(dedup.values()).join(' | ') || 'none'}
+Seed queries: ${Array.from(dedup.values()).map((x) => (typeof x === 'string' ? x : x.query)).join(' | ') || 'none'}
 ${existingTitles.length ? `Already covered sources (target NEW sub-questions/missing facts ONLY): ${existingTitles.slice(-12).join('; ')}` : ''}`,
       jsonMode: true,
       temperature: 0.25,
@@ -796,27 +807,25 @@ ${existingTitles.length ? `Already covered sources (target NEW sub-questions/mis
   return Array.from(dedup.values()).slice(0, 50);
 }
 
-async function discoverUrlsViaArixCrawler(query, count = 8) {
-  const cleanQ = String(query || '').trim();
+async function discoverUrlsViaArixCrawler(query, count = 12, opts = {}) {
+  const isObj = query && typeof query === 'object';
+  const cleanQ = String(isObj ? (query.query || '') : (query || '')).trim();
   if (!cleanQ) return [];
+  const aiCount = isObj && Number(query.count) > 0 ? Number(query.count) : Number(opts.count || count || 12);
+  const wantDeep = Boolean((isObj && query.deep) || opts.deep || aiCount > 40);
   try {
-    const url = `${ARIX_DISCOVERY_URL}?q=${encodeURIComponent(cleanQ)}&count=${Math.min(Math.max(count, 4), 12)}`;
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { 'Accept': 'application/json' },
-      signal: AbortSignal.timeout(5500)
+    const sites = await arixSearchAndExtract(cleanQ, {
+      count: aiCount,
+      defaultCount: 12,
+      deep: wantDeep,
+      timeoutMs: 14000,
     });
-    if (!res.ok) return [];
-    const data = await res.json().catch(() => null);
-    const items = Array.isArray(data?.results) ? data.results
-      : (Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []));
-    return items
-      .map((item) => ({
-        url: String(item?.url || item?.link || '').trim(),
-        title: String(item?.title || item?.name || '').trim(),
-        snippet: String(item?.snippet || item?.description || item?.content || '').trim()
-      }))
-      .filter((x) => /^https?:\/\//i.test(x.url));
+    return sites.map((item) => ({
+      url: item.url,
+      title: item.title || item.url,
+      snippet: String(item.content || '').slice(0, 1200),
+      fullContent: String(item.content || ''),
+    }));
   } catch {
     return [];
   }
@@ -926,37 +935,21 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 10) {
   const targetUrls = (Array.isArray(urls) ? urls : []).filter((u) => /^https?:\/\//i.test(u)).slice(0, maxPages);
   if (!targetUrls.length) return [];
 
-  // Split into parallel chunks of 6 so larger extraction batches stay fast & reliable
   const chunks = [];
-  for (let i = 0; i < targetUrls.length; i += 6) {
-    chunks.push(targetUrls.slice(i, i + 6));
+  for (let i = 0; i < targetUrls.length; i += 10) {
+    chunks.push(targetUrls.slice(i, i + 10));
   }
 
   const chunkResults = await Promise.allSettled(
     chunks.map(async (chunk) => {
-      try {
-        const res = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ urls: chunk }),
-          signal: AbortSignal.timeout(12000)
-        });
-        if (res.ok) {
-          const data = await res.json().catch(() => null);
-          const pages = Array.isArray(data?.results) ? data.results
-            : (Array.isArray(data?.pages) ? data.pages : (Array.isArray(data) ? data : []));
-          if (pages.length) {
-            return pages
-              .map((p) => ({
-                url: String(p?.url || '').trim(),
-                title: String(p?.title || '').trim(),
-                text: clampText(p?.markdown || p?.text || p?.content || p?.body || '', 6500)
-              }))
-              .filter((p) => p.url && p.text.length > 80);
-          }
-        }
-      } catch {}
-      return [];
+      const pages = await arixExtractUrls(chunk, { timeoutMs: 16000 });
+      return pages
+        .map((p) => ({
+          url: p.url,
+          title: p.title || p.url,
+          text: clampText(p.content || '', 6500),
+        }))
+        .filter((p) => p.url && p.text.length > 80);
     })
   );
 
@@ -966,30 +959,7 @@ async function extractPagesViaArixCrawler(urls = [], maxPages = 10) {
       collected.push(...r.value);
     }
   }
-  if (collected.length) return collected;
-
-  // Fallback GET extraction if batch POST returned nothing
-  const settled = await Promise.allSettled(
-    targetUrls.slice(0, 6).map(async (u) => {
-      const res = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler?url=${encodeURIComponent(u)}`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(7000)
-      });
-      if (!res.ok) return null;
-      const ct = String(res.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('application/json')) {
-        const j = await res.json().catch(() => null);
-        const text = j?.markdown || j?.text || j?.content || '';
-        return text ? { url: u, title: j?.title || u, text: clampText(text, 5500) } : null;
-      }
-      const txt = await res.text().catch(() => '');
-      return txt.length > 80 ? { url: u, title: u, text: clampText(txt, 5500) } : null;
-    })
-  );
-
-  return settled
-    .filter((s) => s.status === 'fulfilled' && s.value)
-    .map((s) => s.value);
+  return collected;
 }
 
 function buildSmartSearchQueries(goal, todayIso) {
@@ -1041,11 +1011,13 @@ async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls
         prev.hitCount += 1;
         if (item.snippet.length > prev.snippet.length) prev.snippet = item.snippet;
         if (item.title.length > prev.title.length) prev.title = item.title;
+        if ((item.fullContent || '').length > (prev.fullContent || '').length) prev.fullContent = item.fullContent;
       } else {
         candidateMap.set(key, {
           url: item.url,
           title: item.title,
           snippet: item.snippet,
+          fullContent: item.fullContent || '',
           hitCount: 1,
           domain: getHostname(item.url)
         });
@@ -1079,9 +1051,17 @@ async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls
     if (acceptedCandidates.length >= 25) break;
   }
 
-  const urlsToExtract = acceptedCandidates.slice(0, maxPagesPerWave).map((d) => d.url);
-  const crawled = await extractPagesViaArixCrawler(urlsToExtract, maxPagesPerWave);
-  const crawledMap = new Map(crawled.map((c) => [normalizeUrlKey(c.url), c]));
+  const crawledMap = new Map();
+  const urlsNeedingExtract = [];
+  for (const d of acceptedCandidates.slice(0, maxPagesPerWave)) {
+    if (d.fullContent && d.fullContent.length >= 240) {
+      crawledMap.set(normalizeUrlKey(d.url), { url: d.url, title: d.title, text: clampText(d.fullContent, 6500) });
+    } else {
+      urlsNeedingExtract.push(d.url);
+    }
+  }
+  const crawled = urlsNeedingExtract.length ? await extractPagesViaArixCrawler(urlsNeedingExtract, maxPagesPerWave) : [];
+  for (const c of crawled) crawledMap.set(normalizeUrlKey(c.url), c);
 
   const verifiedSources = [];
   for (const d of acceptedCandidates) {
@@ -1114,11 +1094,11 @@ async function runHighPrecisionSearchWave({ goal, seedQueries = [], existingUrls
 
   return {
     queriesRun: queries.length,
-    queriesSample: queries.slice(0, 6),
+    queriesSample: queries.slice(0, 6).map((x) => (typeof x === 'string' ? x : x.query)),
     rawCandidates,
     uniqueScreened: scored.length,
     rejectedCount,
-    extractedCount: crawled.length,
+    extractedCount: crawledMap.size,
     sources: verifiedSources
   };
 }

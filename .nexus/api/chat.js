@@ -14,8 +14,7 @@ const SUPABASE_URL = "https://vvcpfdofihdmzshdglxr.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2Y3BmZG9maWhkbXpzaGRnbHhyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA2NzQ5MCwiZXhwIjoyMTAwNjQzNDkwfQ.ACRUkwnNiVg-6ZNqSlKYYev0csd_cT6tgiL0T0fPKLQ";
 const SEC_REDIS_URL = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').replace(/\/$/, '');
 const SEC_REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
-const ARIX_CRAWLER_HOST = (process.env.ARIX_CRAWLER_URL || 'https://arix-web-crawler-chi.vercel.app').replace(/\/+$/, '');
-const ARIX_SEARCH_FALLBACK = process.env.ARIX_SEARCH_FALLBACK_URL || 'https://web-crawler-pink.vercel.app/api/crawler';
+import { arixSearchAndExtract, ARIX_QUERY_GENERATOR_GUIDE } from '../../lib/arix-crawler-client.js';
 const MISTRAL_KEY = process.env.MISTRAL_API_KEY ? process.env.MISTRAL_API_KEY.replace(/[\r\n\s]/g, '') : null;
 const LLM7_API_KEY = process.env.LLM7_API_KEY ? process.env.LLM7_API_KEY.replace(/[\r\n\s]/g, '') : null;
 const GEMINI_DEFAULT_MODEL = process.env.ARIX_GEMINI_MODEL || 'gemini-2.5-flash';
@@ -316,97 +315,45 @@ const scoreCandidateMatch = (item, query) => {
   return Math.max(0, Math.min(100, base + trust + (item?.verified ? 8 : 0)));
 };
 
-async function queryArixIntelligence(searchQuery, maxPages = 12, onStatus = null) {
-  if (!searchQuery || typeof searchQuery !== 'string') return [];
-  const cleanQuery = searchQuery.replace(/["']/g, ' ').replace(/[^\w\s-]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!cleanQuery) return [];
-  let rawResults = [];
-  const searchCount = Math.max(8, Math.min(40, Number(maxPages) * 2 || 20));
-  const searchUrls = [
-    `${ARIX_SEARCH_FALLBACK}?query=${encodeURIComponent(cleanQuery)}&count=${searchCount}&mode=auto&type=mixed&verify=true`,
-    `${ARIX_SEARCH_FALLBACK}?query=${encodeURIComponent(cleanQuery.split(/\s+/).slice(0, 4).join(' '))}&count=${searchCount}&mode=auto&type=mixed&verify=true`
-  ];
-  for (const url of searchUrls) {
-    try {
-      onStatus?.(`Searching current web sources for: ${cleanQuery}`);
-      const res = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(9000) });
-      if (!res.ok) continue;
-      const data = await res.json();
-      if (Array.isArray(data?.results) && data.results.length) { rawResults = data.results; break; }
-    } catch {}
-  }
-  const hasBraveTerm = /\bbrave\b/i.test(cleanQuery);
-  const candidates = [];
+async function queryArixIntelligence(searchQuery, maxPages = null, onStatus = null, opts = {}) {
+  const isObj = searchQuery && typeof searchQuery === 'object';
+  const rawQuery = isObj ? String(searchQuery.query || '').trim() : String(searchQuery || '').trim();
+  if (!rawQuery) return [];
+  const aiCount = isObj && Number(searchQuery.count) > 0 ? Number(searchQuery.count) : Number(opts.count || maxPages || 0);
+  const wantDeep = Boolean((isObj && searchQuery.deep) || opts.deep || aiCount > 40);
+  const requestedCount = aiCount > 0 ? Math.max(1, Math.min(wantDeep ? 180 : 40, Math.round(aiCount))) : 12;
+
+  onStatus?.(`Searching and extracting web sources for: ${rawQuery}`);
+  const sites = await arixSearchAndExtract(rawQuery, {
+    count: requestedCount,
+    deep: wantDeep,
+    defaultCount: 12,
+    timeoutMs: 22000,
+  });
+
+  const hasBraveTerm = /\bbrave\b/i.test(rawQuery);
+  const finalPages = [];
   const seenDomains = new Map();
-  for (const item of rawResults) {
-    if (!item?.url || isYouTubeUrl(item.url) || item.type === 'video') continue;
+  for (const item of sites) {
+    if (!item?.url || isYouTubeUrl(item.url)) continue;
     if (!hasBraveTerm && isBraveUrl(item.url)) continue;
     if (isAdultOrNoiseUrl(item.url, item.title)) continue;
-    const score = scoreCandidateMatch(item, cleanQuery);
-    if (score < 20) continue;
-    candidates.push({ ...item, _score: score });
-  }
-  candidates.sort((a, b) => b._score - a._score);
-  // Cap per-domain repetition before crawling to maximize source diversity and cut crawler latency.
-  const diversified = [];
-  for (const c of candidates) {
+    const content = String(item.content || '').trim();
+    if (!content || content.length < 35) continue;
+    if (/checking your browser|enable javascript and cookies/i.test(content)) continue;
     let host = '';
-    try { host = new URL(c.url).hostname.replace(/^www\./, ''); } catch {}
-    const count = seenDomains.get(host) || 0;
-    if (host && count >= 2) continue;
-    if (host) seenDomains.set(host, count + 1);
-    diversified.push(c);
-    if (diversified.length >= Math.max(1, Math.min(40, Number(maxPages) || 10))) break;
-  }
-  if (!diversified.length) return [];
-  const targetUrls = diversified.map(c => c.url);
-  const finalPages = [];
-  try {
-    onStatus?.(`Extracting ${targetUrls.length} relevant source pages.`);
-    const response = await fetch(`${ARIX_CRAWLER_HOST}/api/crawler`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ urls: targetUrls, include_ai_context: true }),
-      signal: AbortSignal.timeout(20000)
+    try { host = new URL(item.url).hostname.replace(/^www\./, ''); } catch {}
+    const dCount = seenDomains.get(host) || 0;
+    if (host && dCount >= 3) continue;
+    if (host) seenDomains.set(host, dCount + 1);
+    finalPages.push({
+      url: item.url,
+      title: item.title || 'Source page',
+      quality: 80,
+      wordCount: content.split(/\s+/).filter(Boolean).length,
+      content,
     });
-    if (response.ok) {
-      const data = await response.json();
-      const list = Array.isArray(data?.results) ? data.results : [];
-      const byUrl = new Map();
-      for (const item of list) {
-        if (item?.url) byUrl.set(item.url, item);
-        if (item?.final_url) byUrl.set(item.final_url, item);
-      }
-      for (const candidate of diversified) {
-        const extracted = byUrl.get(candidate.url);
-        const content = (extracted?.ok && extracted?.text && extracted.text.length >= 60)
-          ? extracted.text
-          : (candidate.extractedText || candidate.pageContent || candidate.snippet || '');
-        if (isAdultOrNoiseUrl(candidate.url, extracted?.title || candidate.title)) continue;
-        if (/checking your browser|enable javascript and cookies/i.test(content)) continue;
-        if (content && content.length >= 35) {
-          finalPages.push({
-            url: extracted?.final_url || candidate.url,
-            title: extracted?.title || candidate.title || 'Source page',
-            quality: extracted?.quality || candidate._score || 50,
-            wordCount: extracted?.word_count || content.trim().split(/\s+/).filter(Boolean).length,
-            content
-          });
-        }
-      }
-    }
-  } catch {
-    for (const candidate of diversified) {
-      const content = candidate.extractedText || candidate.pageContent || candidate.snippet || '';
-      if (content && content.length >= 35 && !isAdultOrNoiseUrl(candidate.url, candidate.title)) {
-        finalPages.push({
-          url: candidate.url,
-          title: candidate.title || 'Source page',
-          quality: candidate._score || 50,
-          wordCount: content.trim().split(/\s+/).filter(Boolean).length,
-          content
-        });
-      }
-    }
+    if (finalPages.length >= requestedCount) break;
   }
   return finalPages;
 }
@@ -593,16 +540,17 @@ async function prismRouteQuery({ query, modelId, complexity, contract, hasAttach
   }
   if (canSearch && (liveSignal || highRiskDomain || complexity >= 4 || /\b(who is|when did|where is|latest|price|release|specs?|review|vs\.?|compare|news|weather|stock|version|update|officially)\b/i.test(q))) {
     const maxQueries = modelId === 'oracle' ? 3 : 2;
-    const triagePrompt = `You are PRISM's fast router. Classify the user request and decide if live web search is genuinely needed.
+    const triagePrompt = `You are PRISM's fast router and search query generator. Classify the user request and decide if live web search is genuinely needed.
+${ARIX_QUERY_GENERATOR_GUIDE}
 Rules:
 1. Set needs_web=false for timeless general knowledge, math, coding help, creative writing, or pure reasoning.
 2. Set needs_web=true ONLY when fresh, real-world, time-sensitive, pricing, official, or verifiable external facts materially improve the answer.
-3. If needs_web=true, output 1 to ${maxQueries} clean keyword queries (no quotes, no punctuation, primary nouns only).
+3. If needs_web=true, output 1 to ${maxQueries} search query objects: [{"query":"...", "count": N, "deep": false}]. Decide "count" dynamically (e.g., 5-10 for quick facts, 12-25 for comparisons/reviews, 25-40 for broad synthesis; set "deep": true only if exhaustive coverage >40 URLs is truly needed). Use Arix operators (site:, filetype:, intitle:, "exact phrase", -exclude, after:, before:, lang:) whenever helpful.
 4. Set tier: 0 (simple/direct), 1 (grounded/standard), 2 (high-stakes/deep reasoning/strict constraints).
 5. Set claim_risk: "low", "medium", or "high".
 6. Set modules: array subset of ["ui","3d"] ONLY if an interactive widget or 3D model genuinely helps (empty array if not).
 Return JSON only: {"tier":0,"needs_web":false,"search_queries":[],"modules":[],"claim_risk":"low"}`;
-    const triageData = await callGroqAPI(triagePrompt, q.slice(0, 3500), { maxTokens: 240, timeoutMs: 4200 });
+    const triageData = await callGroqAPI(triagePrompt, q.slice(0, 3500), { maxTokens: 320, timeoutMs: 4500 });
     if (triageData && typeof triageData === 'object') {
       usedTriageLLM = true;
       if ([0, 1, 2].includes(Number(triageData.tier))) tier = Math.max(tier, Number(triageData.tier));
@@ -612,10 +560,23 @@ Return JSON only: {"tier":0,"needs_web":false,"search_queries":[],"modules":[],"
       }
       needsWeb = Boolean(triageData.needs_web) || liveSignal;
       if (Array.isArray(triageData.search_queries)) {
+        const seenQ = new Set();
         searchQueries = triageData.search_queries
-          .map(x => String(x || '').replace(/["']/g, ' ').replace(/[^\w\s-]/g, ' ').replace(/\s+/g, ' ').trim())
-          .filter(Boolean)
-          .filter((x, i, all) => all.indexOf(x) === i)
+          .map((x) => {
+            if (x && typeof x === 'object') {
+              const qStr = String(x.query || x.q || '').replace(/\s+/g, ' ').trim();
+              if (!qStr) return null;
+              const cnt = Number(x.count);
+              return { query: qStr, ...(Number.isFinite(cnt) && cnt > 0 ? { count: cnt } : {}), ...(x.deep ? { deep: true } : {}) };
+            }
+            const qStr = String(x || '').replace(/\s+/g, ' ').trim();
+            return qStr ? { query: qStr } : null;
+          })
+          .filter((item) => {
+            if (!item || seenQ.has(item.query.toLowerCase())) return false;
+            seenQ.add(item.query.toLowerCase());
+            return true;
+          })
           .slice(0, maxQueries);
       }
       if (!strictFormatLock && Array.isArray(triageData.modules)) {

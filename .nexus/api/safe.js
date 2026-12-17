@@ -93,6 +93,7 @@ const PROVIDER_HOSTS = new Set([
   'api.groq.com',
   'generativelanguage.googleapis.com',
   'api.tavily.com',
+  'arix-live-crawler.vercel.app',
   'api.openai.com',
   'api.stripe.com',
   'api.razorpay.com',

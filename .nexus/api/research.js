@@ -1,7 +1,6 @@
 // ============================================================================
 // ARIXAI ORACLE 11.0 — ADVANCED AUTONOMOUS RESEARCH ORCHESTRATOR & DURABLE API
-// STRICT SEARCH POLICY: Arix Search ONLY (web-crawler-pink.vercel.app/api/crawler)
-// & Arix Rust Crawler ONLY (arix-web-crawler-chi.vercel.app/api/crawler).
+// STRICT SEARCH POLICY: Unified Arix v4 Search & Extract Crawler ONLY (arix-live-crawler.vercel.app).
 // ZERO third-party search providers (no Tavily, Brave, Google, Bing, OpenAlex,
 // or Semantic Scholar). ZERO new external search API keys required.
 //
@@ -56,9 +55,16 @@ import {
   runCompletenessAudit
 } from '../../lib/oracle-engine.js';
 
-const ARIX_DISCOVERY_ENDPOINT = 'https://web-crawler-pink.vercel.app/api/crawler';
-const ARIX_CRAWLER_HOST = (process.env.ARIX_CRAWLER_URL || 'https://arix-web-crawler-chi.vercel.app').replace(/\/+$/, '');
-const ARIX_CRAWLER_ENDPOINT = `${ARIX_CRAWLER_HOST}/api/crawler`;
+import {
+  arixSearchAndExtract,
+  arixExtractUrls,
+  ARIX_SEARCH_EXTRACT_URL,
+  ARIX_EXTRACT_URL,
+  ARIX_QUERY_GENERATOR_GUIDE,
+} from '../../lib/arix-crawler-client.js';
+const ARIX_DISCOVERY_ENDPOINT = ARIX_SEARCH_EXTRACT_URL;
+const ARIX_CRAWLER_ENDPOINT = ARIX_EXTRACT_URL;
+const RESEARCH_DEFAULT_COUNT = 40;
 
 const GEMINI_RESEARCH_MODEL = process.env.GEMINI_RESEARCH_MODEL || 'gemini-2.5-flash';
 const GEMINI_FALLBACK_MODEL = 'gemini-2.0-flash';
@@ -559,91 +565,63 @@ async function fetchArixDiscoveryPage(url, deadline, signal, maxRetries = 2) {
   return { ok: false, results: [], rawCount: 0, nextToken: null, error: lastError };
 }
 
-async function searchArixDiscovery(queryString, maxResults = 15, deadline, signal, opts = {}) {
+async function searchArixDiscovery(queryString, maxResults = RESEARCH_DEFAULT_COUNT, deadline, signal, opts = {}) {
   const cleanQ = preserveQuerySyntax(queryString);
-  const maxPages = Math.max(1, Math.min(4, Number(opts.maxPages || 1)));
+  const wantDeep = Boolean(opts.deep) || Number(maxResults) > 40;
+  const targetCount = Math.max(1, Math.min(wantDeep ? 180 : 40, Number(maxResults) > 0 ? Math.round(Number(maxResults)) : RESEARCH_DEFAULT_COUNT));
   const coreSearchTopic = opts.coreSearchTopic || '';
-  const cacheKey = `${cleanQ.toLowerCase()}::${maxResults}::p${maxPages}`;
+  const cacheKey = `${cleanQ.toLowerCase()}::${targetCount}::${wantDeep ? 'd' : 's'}`;
   const cached = SEARCH_QUERY_CACHE.get(cacheKey);
   if (cached && (Date.now() - cached.ts) < SEARCH_CACHE_TTL_MS) {
     return { ...cached.payload, fromCache: true };
   }
 
   const startedAt = Date.now();
+  const rem = remainingMs(deadline);
+  if (rem < 1200 || signal?.aborted) {
+    return { ok: false, status: 'failed', results: [], rawCount: 0, filteredJunkCount: 0, pagesFetched: 0, durationMs: 0, error: 'deadline_exceeded' };
+  }
+
+  const sites = await arixSearchAndExtract(cleanQ, {
+    count: targetCount,
+    defaultCount: RESEARCH_DEFAULT_COUNT,
+    deep: wantDeep,
+    signal,
+    timeoutMs: Math.max(4000, Math.min(24000, rem - 500)),
+  });
+
   const seenUrls = new Set();
   const combinedResults = [];
-  let totalRawCount = 0;
   let totalFilteredJunk = 0;
-  let pagesFetched = 0;
-  let lastError = null;
-  let anyPageOk = false;
 
-  let nextUrl = `${ARIX_DISCOVERY_ENDPOINT}?q=${encodeURIComponent(cleanQ)}&limit=${encodeURIComponent(String(maxResults))}`;
-
-  for (let page = 1; page <= maxPages; page++) {
-    if (!nextUrl || remainingMs(deadline) < (page === 1 ? 1200 : 3500) || signal?.aborted) break;
-    const pageRes = await fetchArixDiscoveryPage(nextUrl, deadline, signal, page === 1 ? 2 : 1);
-    pagesFetched++;
-    if (!pageRes.ok) {
-      lastError = pageRes.error;
-      if (page === 1) break;
-      else break;
+  for (const s of sites) {
+    if (!s?.url || seenUrls.has(s.url)) continue;
+    const item = {
+      url: s.url,
+      title: s.title || s.url,
+      snippet: String(s.content || '').slice(0, 800),
+      extractedText: String(s.content || ''),
+      content: String(s.content || ''),
+    };
+    if (coreSearchTopic && !isRelevantCleanResult(item, coreSearchTopic, cleanQ)) {
+      totalFilteredJunk++;
+      continue;
     }
-    anyPageOk = true;
-    totalRawCount += pageRes.rawCount || pageRes.results.length;
-
-    let addedOnPage = 0;
-    for (const item of pageRes.results) {
-      if (seenUrls.has(item.url)) continue;
-      // Oracle 11.0 Relevance & Cleanliness Gate (blocks NSFW, footer links, zero-relevance junk)
-      if (coreSearchTopic && !isRelevantCleanResult(item, coreSearchTopic, cleanQ)) {
-        totalFilteredJunk++;
-        continue;
-      }
-      seenUrls.add(item.url);
-      combinedResults.push(item);
-      addedOnPage++;
-      if (combinedResults.length >= maxResults * maxPages) break;
-    }
-
-    // Stop pagination if no next token or diminishing returns (< 2 new clean hits)
-    if (!pageRes.nextToken || addedOnPage < 2 || combinedResults.length >= maxResults * maxPages) {
-      break;
-    }
-    if (pageRes.nextToken.type === 'url') {
-      nextUrl = pageRes.nextToken.value;
-    } else if (pageRes.nextToken.type === 'cursor') {
-      nextUrl = `${ARIX_DISCOVERY_ENDPOINT}?q=${encodeURIComponent(cleanQ)}&limit=${encodeURIComponent(String(maxResults))}&cursor=${encodeURIComponent(pageRes.nextToken.value)}`;
-    } else if (pageRes.nextToken.type === 'page') {
-      nextUrl = `${ARIX_DISCOVERY_ENDPOINT}?q=${encodeURIComponent(cleanQ)}&limit=${encodeURIComponent(String(maxResults))}&page=${encodeURIComponent(String(pageRes.nextToken.value))}`;
-    } else {
-      break;
-    }
+    seenUrls.add(item.url);
+    combinedResults.push(item);
+    if (combinedResults.length >= targetCount) break;
   }
 
   const durationMs = Date.now() - startedAt;
-  if (!anyPageOk) {
-    return {
-      ok: false,
-      status: 'failed',
-      results: [],
-      rawCount: 0,
-      filteredJunkCount: 0,
-      pagesFetched,
-      durationMs,
-      error: lastError || 'search_failed'
-    };
-  }
-
   const payload = {
     ok: true,
     status: combinedResults.length > 0 ? 'completed' : 'empty',
     results: combinedResults,
-    rawCount: totalRawCount,
+    rawCount: sites.length,
     filteredJunkCount: totalFilteredJunk,
-    pagesFetched,
+    pagesFetched: 1,
     durationMs,
-    error: null
+    error: null,
   };
   SEARCH_QUERY_CACHE.set(cacheKey, { ts: Date.now(), payload });
   return payload;
@@ -689,26 +667,15 @@ async function crawlDocumentWithArix(source, deadline, signal) {
   let extractedText = '';
   let publishedDate = source.publishedDate || null;
 
-  // Primary: Arix Rust Crawler
+  // Primary: Unified Arix v4 Crawler (/v1/extract)
   if (remainingMs(deadline) > 1500 && !signal?.aborted) {
     try {
-      const crawlerUrl = `${ARIX_CRAWLER_ENDPOINT}?url=${encodeURIComponent(source.originalUrl)}`;
-      const res = await fetchCoordinated(crawlerUrl, {
-        method: 'GET',
-        headers: { Accept: 'application/json, text/plain, text/html' }
-      }, 5200, deadline, signal);
-      if (res.ok) {
-        const ct = res.headers.get('content-type') || '';
-        if (ct.includes('application/json')) {
-          const data = await res.json();
-          extractedText = String(data?.markdown || data?.content || data?.text || data?.body || data?.article || '').trim();
-          if (!publishedDate && (data?.publishedDate || data?.date || data?.published)) {
-            publishedDate = data.publishedDate || data.date || data.published;
-          }
-        } else {
-          const raw = await res.text();
-          extractedText = raw.includes('<html') || raw.includes('<body') ? stripHtmlToCleanText(raw) : raw.trim();
-        }
+      const pages = await arixExtractUrls([source.originalUrl], {
+        signal,
+        timeoutMs: Math.max(3000, Math.min(8000, remainingMs(deadline) - 500)),
+      });
+      if (pages.length && pages[0].content) {
+        extractedText = String(pages[0].content).trim();
       }
     } catch {}
   }
@@ -886,6 +853,8 @@ STRICT ANTI-RIGIDITY & ZERO-DUPLICATE POLICY (PROMPT-NATIVE SUBQUESTIONS & ADAPT
 - NEVER invent generic boilerplate queries like "definition scope conceptual boundaries", "theoretical foundations", "regulatory governance", or "real-world case studies" unless the user's prompt actually asks for them.
 - MINIMUM QUANTITY & UNIQUENESS REQUIREMENT: Generate AT LEAST ${minRequiredQueries} genuinely DISTINCT queries across 7 to 10 organic, prompt-specific research angles (6-8 distinct queries per angle). Every single query MUST target a DIFFERENT specific sub-question, entity, metric, year, primary source, scenario, edge case, or counter-evidence angle — ZERO paraphrases, ZERO near-duplicates, ZERO repeated word templates!
 - Keep every exact_query crisp and search-engine ready (4 to 11 words; preserve exact names, years, model numbers, quoted phrases, or site: operators when useful).
+- ${ARIX_QUERY_GENERATOR_GUIDE}
+- In research mode, default "count" is 40 per query; you may set a custom "count" (1-40, or up to 180 with "deep": true) on any query object when a query needs fewer targeted sources or deeper coverage.
 - NEVER copy raw personal data rows (like user scorecards, private numbers, or meta-instructions) verbatim into search queries — instead search for the external facts, benchmarks, official data, or rules needed to evaluate the user's data.
 - Include targeted counter-evidence / dispute / limitation queries directly stress-testing the user's actual prompt.
 - Propose an organic report_structure of EXACTLY 4 distinct, non-overlapping section titles designed to DIRECTLY ANSWER every part of the user's prompt.
@@ -916,7 +885,9 @@ Return strict JSON:
       "is_counter_check": false,
       "queries": [
         {
-          "exact_query": "concise high-value search query (4-11 words)",
+          "exact_query": "concise high-value search query (4-11 words, may include Arix operators)",
+          "count": 40,
+          "deep": false,
           "subquestion_id": "SQ01",
           "wave": 1,
           "priority": "high|medium"
@@ -973,6 +944,8 @@ Return strict JSON:
         pQueries.push(qText);
         combinedCandidates.push({
           exact_query: qText,
+          count: (typeof q === 'object' && Number(q?.count) > 0) ? Math.round(Number(q.count)) : RESEARCH_DEFAULT_COUNT,
+          deep: Boolean(typeof q === 'object' && q?.deep),
           query_class: (typeof q === 'object' && q?.query_class) ? q.query_class : (qIsCounter ? 'critical' : pClass),
           category: (typeof q === 'object' && q?.category) ? q.category : (qIsCounter ? 'counter_evidence' : pCat),
           subquestion_id: (typeof q === 'object' && q?.subquestion_id) ? q.subquestion_id : (activeSubquestions[0]?.id || 'SQ01'),
@@ -2261,16 +2234,19 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       qObj.execution_status = 'running';
       // Grace finish deadline: once launched, give each in-flight search at least 6s to complete cleanly
       const queryDeadline = Math.max(effectiveSearchCutoff, Math.min(stepDeadline - 6_500, Date.now() + 6_000));
-      let res = await searchArixDiscovery(qObj.exact_query, budget.resultsPerQuery, queryDeadline, signal, {
+      const qCount = Number(qObj.count) > 0 ? Number(qObj.count) : Math.max(RESEARCH_DEFAULT_COUNT, Number(budget.resultsPerQuery) || RESEARCH_DEFAULT_COUNT);
+      let res = await searchArixDiscovery(qObj.exact_query, qCount, queryDeadline, signal, {
         maxPages: waveMaxPages,
-        coreSearchTopic
+        coreSearchTopic,
+        deep: Boolean(qObj.deep)
       });
       // Single fast retry if a transient deadline/timeout occurred and healthy budget remains
       if (!res.ok && (res.error === 'deadline_exceeded' || res.error === 'timeout') && remainingMs(stepDeadline) > 12_000 && !signal?.aborted) {
         const retryDeadline = Math.min(stepDeadline - 6_500, Date.now() + 5_000);
-        res = await searchArixDiscovery(qObj.exact_query, Math.min(15, budget.resultsPerQuery), retryDeadline, signal, {
+        res = await searchArixDiscovery(qObj.exact_query, Math.min(20, qCount), retryDeadline, signal, {
           maxPages: 1,
-          coreSearchTopic
+          coreSearchTopic,
+          deep: false
         });
       }
       qObj.execution_time_ms = res.durationMs || 0;
@@ -2358,7 +2334,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
           if (remainingMs(rescueCutoff) < 1500 || signal?.aborted) return;
           qObj.status = 'running';
           qObj.execution_status = 'running';
-          const res = await searchArixDiscovery(qObj.exact_query, 20, rescueCutoff, signal, {
+          const res = await searchArixDiscovery(qObj.exact_query, Number(qObj.count) > 0 ? Number(qObj.count) : RESEARCH_DEFAULT_COUNT, rescueCutoff, signal, {
             maxPages: 1,
             coreSearchTopic
           });
@@ -2640,7 +2616,7 @@ async function executeOraclePipeline({ job, previousDossier, continuationAction,
       qObj.status = 'running';
       qObj.execution_status = 'running';
       const followDeadline = Math.max(workCutoff, Math.min(stepDeadline - 12_000, Date.now() + 5_500));
-      const res = await searchArixDiscovery(qObj.exact_query, Math.min(18, budget.resultsPerQuery), followDeadline, signal, {
+      const res = await searchArixDiscovery(qObj.exact_query, Number(qObj.count) > 0 ? Number(qObj.count) : RESEARCH_DEFAULT_COUNT, followDeadline, signal, {
         maxPages: 1,
         coreSearchTopic
       });

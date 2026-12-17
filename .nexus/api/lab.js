@@ -1,4 +1,5 @@
 import { verifyAndLimit } from './auth.js';
+import { arixSearchAndExtract, ARIX_QUERY_GENERATOR_GUIDE } from '../../lib/arix-crawler-client.js';
 
 export const config = {
     runtime: 'edge',
@@ -86,7 +87,7 @@ export default async function handler(req) {
                                     messages: [
                                         {
                                             role: 'system',
-                                            content: 'You are the Arix Innovation Router. Decompose the user concept into 3 highly specific web search queries to locate consumer pain points, white ocean sub-niches, and market arbitrage. Output JSON: {"queries": ["q1", "q2", "q3"]}'
+                                            content: `You are the Arix Innovation Router. Decompose the user concept into 3 highly specific web search queries to locate consumer pain points, white ocean sub-niches, and market arbitrage.\n\n${ARIX_QUERY_GENERATOR_GUIDE}\n\nOutput JSON: {"queries": [{"query": "q1", "count": 10, "deep": false}, {"query": "q2", "count": 12, "deep": false}, {"query": "q3", "count": 10, "deep": false}]}`
                                         },
                                         { role: 'user', content: `Concept/Idea: ${idea}` }
                                     ]
@@ -105,28 +106,31 @@ export default async function handler(req) {
                     }
                 }
 
-                // 5. PARALLEL TAVILY SEARCH GROUNDING
+                // 5. PARALLEL ARIX CRAWLER SEARCH GROUNDING
                 let searchGroundingContext = "";
-                if (TAVILY_KEYS.length > 0) {
-                    let successfulHits = 0;
-                    for (let i = 0; i < searchVectors.length; i++) {
-                        const tKey = TAVILY_KEYS[i % TAVILY_KEYS.length];
+                const vectorResults = await Promise.all(
+                    searchVectors.map(async (vec) => {
+                        const isObj = vec && typeof vec === 'object';
+                        const qStr = String(isObj ? (vec.query || '') : (vec || '')).trim();
+                        if (!qStr) return "";
+                        const aiCount = isObj && Number(vec.count) > 0 ? Math.round(Number(vec.count)) : 10;
+                        const wantDeep = Boolean((isObj && vec.deep) || aiCount > 40);
                         try {
-                            const tavRes = await fetch('https://api.tavily.com/search', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ api_key: tKey, query: searchVectors[i], search_depth: "advanced", max_results: 5, include_answer: true })
+                            const sites = await arixSearchAndExtract(qStr, {
+                                count: aiCount,
+                                defaultCount: 10,
+                                deep: wantDeep,
+                                timeoutMs: 22000
                             });
-
-                            if (tavRes.ok) {
-                                const tavData = await tavRes.json();
-                                const snippet = tavData.results.map(r => `[Source: ${r.title}] (${r.url}): ${r.content}`).join('\n');
-                                searchGroundingContext += `\n--- SEARCH VECTOR: ${searchVectors[i]} ---\n${snippet}\n`;
-                                successfulHits++;
-                            }
-                        } catch (e) {}
-                    }
-                }
+                            if (!sites.length) return "";
+                            const snippet = sites.map(r => `[Source: ${r.title}] (${r.url}): ${r.content}`).join('\n');
+                            return `\n--- SEARCH VECTOR: ${qStr} ---\n${snippet}\n`;
+                        } catch (e) {
+                            return "";
+                        }
+                    })
+                );
+                searchGroundingContext = vectorResults.filter(Boolean).join('');
 
                 // 6. FINAL GEMINI 2.5 FLASH SYNTHESIS SYSTEM PROMPT
                 const systemPrompt = `# ROLE & IDENTITY
@@ -156,7 +160,7 @@ Also append a <chart> tag with JSON stats for ROI or Market Growth projection:
 <chart>[{"label":"Year 1", "value":15},{"label":"Year 2", "value":45},{"label":"Year 3", "value":120},{"label":"Year 4", "value":280},{"label":"Year 5", "value":600}]</chart>
 
 And an explicit sources tag at the end:
-<sources>[{"title":"Market Grounding Report","url":"https://tavily.com"}]</sources>`;
+<sources>[{"title":"Market Grounding Report","url":"https://arix-live-crawler.vercel.app"}]</sources>`;
 
                 const finalPayload = {
                     systemInstruction: { parts: [{ text: systemPrompt }] },

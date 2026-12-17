@@ -1,5 +1,6 @@
 import { verifyAndLimit } from './auth.js';
 import { PrivacyEngine } from '../../lib/privacyEngine.js';
+import { arixSearchAndExtract, ARIX_QUERY_GENERATOR_GUIDE } from '../../lib/arix-crawler-client.js';
 export const config = {
     runtime: 'edge', 
     // Increase timeout tolerances for massive file conversions
@@ -431,24 +432,29 @@ export default async function handler(req) {
                 const toolSystemPrompt = TOOL_PROTOCOLS[selectedTool];
                 let massiveKnowledgeBase = "";
 
-                // --- DYNAMIC TAVILY VERIFICATION ENGINE (ID 8: HSNTaxFinder) ---
+                // --- DYNAMIC ARIX VERIFICATION ENGINE (ID 8: HSNTaxFinder) ---
                 if (selectedTool === "HSNTaxFinder") {
                     sendUIChunk("> [TAX FINDER] Formulating targeted classification query...\n");
 
                     // 1. Generate an optimal, high-signal search query using a fast Gemini call
                     let searchTargetQuery = `${query} HSN SAC GST rate CBIC notification official`;
+                    let searchTargetCount = 15;
+                    let searchTargetDeep = false;
                     try {
                         const queryCraftPrompt = `
 You are an Indian GST & Customs HSN/SAC classifier.
 Analyze the user item: "${query}"
-Formulate ONE comprehensive search query optimized for search engines to find:
+Formulate ONE comprehensive search query optimized for the Arix Search-and-Extract Crawler to find:
 - The exact 6 or 8-digit HSN/SAC code
 - The official CBIC schedule tariff entry
 - The applicable GST rate and central tax rate notification
 
+${ARIX_QUERY_GENERATOR_GUIDE}
+
 Rules:
 - Synthesize the item with likely chapter keywords, "HSN", "SAC", "GST rate", "CBIC", and "notification".
-- Return ONLY the search query string. No quotes, formatting, or commentary.`;
+- Decide an appropriate "count" (e.g. 8-20) based on item ambiguity.
+- Return ONLY JSON: {"query": "...", "count": 12, "deep": false}`;
 
                         const queryGenRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_KEYS[0]}`, {
                             method: 'POST',
@@ -461,52 +467,44 @@ Rules:
 
                         if (queryGenRes.ok) {
                             const qData = await queryGenRes.json();
-                            const generatedQuery = qData.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-                            if (generatedQuery) {
-                                searchTargetQuery = generatedQuery.replace(/^"|"$/g, '');
+                            const rawText = qData.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+                            if (rawText) {
+                                const parsedQ = FailSafeEngine.safeParseJSON(rawText, null);
+                                if (parsedQ && typeof parsedQ.query === 'string' && parsedQ.query.trim()) {
+                                    searchTargetQuery = parsedQ.query.trim();
+                                    if (Number(parsedQ.count) > 0) searchTargetCount = Math.round(Number(parsedQ.count));
+                                    if (parsedQ.deep) searchTargetDeep = true;
+                                } else {
+                                    searchTargetQuery = rawText.replace(/^"|"$/g, '');
+                                }
                             }
                         }
                     } catch (craftErr) {
                         // Fallback to synthesized query string on network hiccup
                     }
 
-                    sendUIChunk(`> [TAX FINDER] Query: "${searchTargetQuery}"\n> [TAX FINDER] Querying CBIC & GST records via Real Time Web Search...\n\n`);
+                    sendUIChunk(`> [TAX FINDER] Query: "${searchTargetQuery}"\n> [TAX FINDER] Querying CBIC & GST records via Arix Real-Time Crawler...\n\n`);
 
-                    // 2. Execute 1 single Tavily API call with 20 results and basic search depth
-                    const TAVILY_KEY = process.env.TAVILY_API_KEY;
-                    if (TAVILY_KEY) {
-                        try {
-                            const tavilyResponse = await fetch("https://api.tavily.com/search", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({
-                                    api_key: TAVILY_KEY,
-                                    query: searchTargetQuery,
-                                    search_depth: "basic",
-                                    max_results: 20,
-                                    include_answer: false
-                                })
-                            });
+                    // 2. Execute unified Arix Search-and-Extract call with AI-chosen count
+                    try {
+                        const arixSites = await arixSearchAndExtract(searchTargetQuery, {
+                            count: searchTargetCount,
+                            defaultCount: 15,
+                            deep: searchTargetDeep,
+                            timeoutMs: 22000
+                        });
 
-                            if (tavilyResponse.ok) {
-                                const tavilyData = await tavilyResponse.json();
-                                if (tavilyData.results && tavilyData.results.length > 0) {
-                                    const formattedEvidence = tavilyData.results.map((r, idx) => 
-                                        `[Source ${idx + 1}]\nTitle: ${r.title}\nURL: ${r.url}\nContent: ${r.content}`
-                                    ).join("\n\n");
+                        if (arixSites.length > 0) {
+                            const formattedEvidence = arixSites.map((r, idx) =>
+                                `[Source ${idx + 1}]\nTitle: ${r.title}\nURL: ${r.url}\nContent: ${r.content}`
+                            ).join("\n\n");
 
-                                    massiveKnowledgeBase += `\n--- VERIFIED LIVE WEB RESULTS (TAVILY) ---\n${formattedEvidence}\n`;
-                                } else {
-                                    sendUIChunk("> [TAX FINDER] No external web matches returned. Checking baseline tariff schedules...\n\n");
-                                }
-                            } else {
-                                sendUIChunk("> [TAX FINDER] Search service busy. Proceeding with internal knowledge base...\n\n");
-                            }
-                        } catch (tavilyErr) {
-                            sendUIChunk("> [TAX FINDER] Live web search temporarily unavailable. Proceeding with baseline knowledge...\n\n");
+                            massiveKnowledgeBase += `\n--- VERIFIED LIVE WEB RESULTS (ARIX CRAWLER) ---\n${formattedEvidence}\n`;
+                        } else {
+                            sendUIChunk("> [TAX FINDER] No external web matches returned. Checking baseline tariff schedules...\n\n");
                         }
-                    } else {
-                        sendUIChunk("> [TAX FINDER] Notice: TAVILY_API_KEY missing. Proceeding with baseline offline knowledge...\n\n");
+                    } catch (arixErr) {
+                        sendUIChunk("> [TAX FINDER] Live web search temporarily unavailable. Proceeding with baseline knowledge...\n\n");
                     }
                 }
 

@@ -197,27 +197,24 @@ export function runBenchmarkSuite() {
 
 /**
  * Live Arix Search Benchmark Mode (--live [--sample=N])
- * Runs real HTTP queries against Arix Search ONLY (web-crawler-pink.vercel.app/api/crawler)
+ * Runs real HTTP queries against Arix Search ONLY (arix-live-crawler.vercel.app/v1/search-and-extract)
  * to measure live clean-result yield, junk filtering, and unique-source discovery.
  */
 export async function runLiveArixBenchmark(sampleCount = 5) {
-  const endpoint = 'https://web-crawler-pink.vercel.app/api/crawler';
+  const { arixSearchAndExtract } = await import('../lib/arix-crawler-client.js');
   const picked = BENCHMARK_QUESTIONS_100.slice(0, Math.max(1, Math.min(100, sampleCount)));
   const rows = [];
   for (const item of picked) {
     const core = extractCoreSearchTopic(item.query);
-    const url = `${endpoint}?q=${encodeURIComponent(core)}&limit=10`;
     const t0 = Date.now();
     try {
-      const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
-      const data = res.ok ? await res.json() : [];
-      const list = Array.isArray(data) ? data : (data?.results || data?.items || data?.data || []);
+      const list = await arixSearchAndExtract(core, { count: 10, timeoutMs: 15000 });
       const clean = list.filter(r => isRelevantCleanResult(r, core));
       rows.push({
         id: item.id,
         category: item.category,
         coreTopic: core,
-        httpOk: res.ok,
+        httpOk: list.length > 0,
         rawHits: list.length,
         cleanHits: clean.length,
         filteredJunk: Math.max(0, list.length - clean.length),

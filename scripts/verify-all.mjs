@@ -679,8 +679,9 @@ assert(appHtml.includes('getWorkspaceExport:') && appHtml.includes('markSessionS
 
   // 11. Strict Arix Search ONLY in .nexus/api/research.js + Oracle 11.0 Architecture Checks
   const resSrc = fs.readFileSync('.nexus/api/research.js', 'utf8');
-  assert(resSrc.includes('web-crawler-pink.vercel.app/api/crawler') && resSrc.includes('arix-web-crawler-chi.vercel.app'), 'Oracle 11.0: Uses existing Arix Search & Arix Rust Crawler endpoints ONLY');
-  assert(!/api\.tavily\.com|api\.search\.brave\.com|serpapi\.com|api\.openalex\.org|semanticscholar\.org/i.test(resSrc), 'Oracle 11.0: Strictly zero third-party search providers in research.js');
+  const arixClientSrc = fs.readFileSync('lib/arix-crawler-client.js', 'utf8');
+  assert(resSrc.includes('arix-crawler-client.js') && arixClientSrc.includes('arix-live-crawler.vercel.app') && arixClientSrc.includes('/v1/search-and-extract') && arixClientSrc.includes('/v1/extract'), 'Oracle 11.0: Uses unified Arix v4 Crawler endpoint ONLY');
+  assert(!/web-crawler-pink\.vercel\.app|arix-web-crawler-chi\.vercel\.app|api\.tavily\.com|api\.search\.brave\.com|serpapi\.com|api\.openalex\.org|semanticscholar\.org/i.test(resSrc), 'Oracle 11.0: Strictly zero legacy or third-party search providers in research.js');
   assert(resSrc.includes('DOCUMENT_STORE') && resSrc.includes('reviewQueryBankWithLLM') && resSrc.includes('synthesisDeadline') && resSrc.includes('extractPaginationToken'), 'Oracle 11.0: research.js wires DocumentStore, Semantic Query Reviewer, protected synthesis window, and bounded pagination');
 
   // 12. Light Editorial UI, Rich Markdown/Table/KaTeX Renderer, PDF Export & 100% XSS Safety

@@ -1838,13 +1838,10 @@ assert(
 
         // 7b. Mocked live search hit still marks claimsChecked:false, crossChecked:false, verified:false
         globalThis.fetch = async (url) => {
-          if (String(url).includes('duckduckgo.com')) {
-            return new Response(JSON.stringify({
-              Heading: 'Arix JARVIS',
-              AbstractText: 'Arix JARVIS V46.2 overview',
-              AbstractURL: 'https://example.com/arix-v462',
-              RelatedTopics: []
-            }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          if (String(url).includes('arix-live-crawler.vercel.app')) {
+            return new Response(JSON.stringify([
+              { url: 'https://example.com/arix-v462', content: 'Arix JARVIS V46.2 overview' }
+            ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
           }
           return new Response('{}', { status: 503 });
         };
@@ -2405,14 +2402,11 @@ assert(
         });
 
         globalThis.fetch = async (url) => {
-          if (String(url).includes('duckduckgo.com')) {
+          if (String(url).includes('arix-live-crawler.vercel.app')) {
             await workflowsMod.abortWorkflow(wfRace.id);
-            return new Response(JSON.stringify({
-              Heading: 'Arix',
-              AbstractText: 'Overview',
-              AbstractURL: 'https://example.com/arix',
-              RelatedTopics: []
-            }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            return new Response(JSON.stringify([
+              { url: 'https://example.com/arix', content: 'Arix overview' }
+            ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
           }
           return new Response('{}', { status: 503 });
         };

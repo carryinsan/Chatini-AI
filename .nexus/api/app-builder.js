@@ -24,6 +24,7 @@ import {
   resolveNativeMediaAnd3DAssets
 } from '../../lib/arix-coder-engine.js';
 import { registerSecret } from '../../lib/arix-shield/secret-vault.js';
+import { arixSearchAndExtract } from '../../lib/arix-crawler-client.js';
 
 /*
  * Arix Coder — autonomous application builder/orchestrator.
@@ -555,32 +556,26 @@ async function callAgent({ role, tier = 'medium', preferred, system, user, tempe
   throw lastError || new Error('AI_CALL_FAILED');
 }
 
-async function tavilySearch(query, domains = [], maxResults = 5) {
-  if (!TAVILY_KEYS.length) throw new Error('TAVILY_NOT_CONFIGURED');
-  let lastError = null;
-  for (let attempt = 0; attempt < TAVILY_KEYS.length; attempt++) {
-    const pick = nextKey(TAVILY_KEYS, tavilyCursor);
-    tavilyCursor = pick.next;
-    try {
-      return await fetchJson('https://api.tavily.com/search', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          api_key: pick.key,
-          query: cleanText(query, 2_000),
-          search_depth: 'advanced',
-          include_answer: false,
-          include_raw_content: false,
-          max_results: clampInt(maxResults, 1, 10, 5),
-          include_domains: asStringArray(domains, 20)
-        })
-      }, 35_000);
-    } catch (error) {
-      lastError = error;
-      if (![401, 403, 408, 429, 500, 502, 503, 504].includes(error?.status)) break;
-    }
-  }
-  throw lastError || new Error('TAVILY_SEARCH_FAILED');
+async function tavilySearch(query, domains = [], maxResults = 8) {
+  const baseQuery = cleanText(query, 2_000);
+  const domainList = asStringArray(domains, 20);
+  const domainFilter = domainList.length
+    ? ` (${domainList.map((d) => `site:${d}`).join(' OR ')})`
+    : '';
+  const effectiveQuery = `${baseQuery}${domainFilter}`.trim();
+  const sites = await arixSearchAndExtract(effectiveQuery, {
+    count: clampInt(maxResults, 1, 40, 8),
+    defaultCount: 8,
+    timeoutMs: 25_000
+  });
+  return {
+    results: sites.map((s) => ({
+      title: s.title || s.url,
+      url: s.url,
+      content: s.content,
+      score: null
+    }))
+  };
 }
 
 // ============================================================================
