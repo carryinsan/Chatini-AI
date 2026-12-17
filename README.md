@@ -1,40 +1,64 @@
-# Arix JARVIS V46.2 — Personal AI Exoskeleton & Klyq Android v15.5 Platform
+# Arix Engine (Zero-AI Unified Web Search, Crawl, Extraction & Lossless Compression)
 
-Production-grade web platform, voice runtime, and serverless API gateway for **Arix JARVIS V46.2** (paired with **Arix Klyq Android v15.5**, `versionCode: 155`, `versionName: "15.5-V46.2"`), enforcing Android Keystore-backed ECDSA P-256 Proof-of-Possession v2 (bound to sorted query parameters and canonical SHA-256 body hash), fail-closed key rotation, strict production durability with an opt-in offline test store double, device-token mesh privacy, Personal World Model truth/provenance labels, and explicit separation of live web research retrieval from factual claim verification.
+Arix Engine is a self-hosted, zero-API-key, zero-AI web search, recursive site crawl, multi-format document extraction, and lossless token compression engine written in Rust, paired with a clean web interface and a Vercel-ready serverless API handler.
 
-## What's New in Arix JARVIS V46.2 + Klyq Android v15.5
+## Key Capabilities
 
-### 1. PoP v2 Bound to Sorted Query + Canonical SHA-256 Body Hash (`lib/jarvis/auth-guard.js`, `.nexus/api/jarvis-mesh.js`)
-- Exported **`canonicalizeJson(value)`**, **`computeCanonicalBodySha256(body, method)`**, **`canonicalizePathAndQuery(rawUrl)`**, and **`buildPopCanonicalPayload({ method, url, timestamp, nonce, deviceId, body })`**.
-- Canonical PoP v2 signing payload:
-  `${METHOD}|${canonicalPathAndSortedQuery}|${timestamp}|${nonce}|${deviceId}|${canonicalBodySha256}`
-- **`verifyDeviceProofOfPossession(request, auth, bodyOverride)`** verifies ECDSA P-256 SHA-256 signatures (ASN.1 DER or IEEE-P1363 64-byte) against the v2 payload, validates `X-Device-Body-Sha256` when provided (`401 POP_BODY_HASH_MISMATCH`), checks the ±5 minute timestamp window, and enforces one-time nonce replay protection (`pop_nonce:<deviceId>:<nonce>`).
-- **`.nexus/api/jarvis-mesh.js`** enforces PoP v2 on both **`GET /api/jarvis-mesh`** and **`POST /api/jarvis-mesh`** (`ws_ticket`, `register_device` key rotation, `handoff`/`dispatch`/`dispatch_and_wait`, `ack`, `iot_bridge`) for key-bound device tokens.
+1. **Keyless Search Discovery & Resilience**
+   - 20+ keyless surfaces: Bing, Bing RSS, Brave, DuckDuckGo, Google News RSS, arXiv, Crossref, OpenAlex, GitHub, MDN, Wikipedia/MediaWiki, Hacker News Algolia, Semantic Scholar, PubMed E-utilities, StackExchange, Crates.io, npm, PyPI, IETF/RFC, W3C, and dynamic Common Crawl CDX (`collinfo.json`).
+   - Optional self-hosted SearXNG sidecar via `SEARXNG_URL`.
+   - Persistent SQLite FTS5 local search index (`ARIX_DB_PATH`, default `arix_index.db`) with sub-50ms repeat lookups, historical snapshots, and content-hash page diffs.
+   - Smart anti-block transport: rotating browser headers, persistent per-domain cookie jars, `robots.txt` `Disallow` & `Crawl-delay`, `Retry-After` backoff, and CAPTCHA/429 circuit-breaker auto-tripping.
+   - Zero-key deterministic query expansion (acronyms, RFC/CVE patterns, version tags, synonyms) when primary discovery yields `< 20` qualified URLs.
+   - Direct `sitemap.xml` & RSS/Atom freshness poller with `ETag` (`If-None-Match`) and `Last-Modified` (`If-Modified-Since`) caching.
 
-### 2. Fail-Closed Key Rotation & Strict Production Durability (`lib/jarvis/state-store.js`, `lib/jarvis/auth-guard.js`, `lib/jarvis/durable-workflows.js`, `.nexus/api/jarvis-mesh.js`)
-- **`register_device`** key rotation no longer swallows store lookup errors: if `getDevicePublicKey(userId, deviceId)` fails due to a store outage, `.nexus/api/jarvis-mesh.js` fails closed with HTTP `503` `{ ok: false, error: 'POP_KEY_STORE_UNAVAILABLE' }`.
-- Exported **`isProductionRuntime()`** (`VERCEL === '1' || NODE_ENV === 'production'`) and enforced `durable === true` on critical writes across `registerDevicePublicKey`, `createWorkflow` / workflow state transitions, `create_pairing_code`, `saveUserMesh`, and `register_device` key persistence (returning `503 DURABLE_STORE_UNAVAILABLE` if durability cannot be guaranteed in production).
-- Added an explicit, opt-in offline test-only store double (`NODE_ENV === 'test' && ARIX_TEST_IN_MEMORY_STORE === '1' && VERCEL !== '1' && NODE_ENV !== 'production'`) with TTL support, structured `{ ok: true, durable: true, backend: 'test-memory' }` responses, and **`resetTestInMemoryStore()`** for deterministic offline `npm test` runs without weakening production durability.
+2. **Full-Page & Multi-Format Extraction**
+   - Fast pure-Rust HTTP/2 streaming extractor with optional headless browser fallback (`ARIX_BROWSER_URL`) for JS-only SPAs.
+   - Native Rust extractors for HTML, PDF (`lopdf` default + optional `--features pdfium,ocr` with `pdfium-render` and local Tesseract OCR), DOCX, PPTX, CSV/TSV, XML/RSS/Atom, Jupyter `.ipynb`, JSON, and raw source code/Markdown.
+   - Recursive same-origin BFS site crawl (`POST /v1/crawl`, up to 180 pages/job, single-fetch link discovery, `robots.txt` + `sitemap.xml`, live NDJSON streaming).
+   - Deterministic `[s:byte_start..byte_end]` citation anchors and SQLite page diffing.
 
-### 3. Device-Token Mesh Privacy (`.nexus/api/jarvis-mesh.js`)
-- Full account device inventory (`Object.values(mesh.devices)`) on `GET /api/jarvis-mesh` (default `GET`, `action=list_devices`, `action=poll`) is strictly restricted to account-level authentication (`arix_session`, `admin_secret`, `internal_worker`).
-- Device-token callers receive only their own bound `device` and its own `pendingCommands`, preventing cross-device inventory enumeration.
+3. **Lossless Token Compression (DB-TLGC v2)**
+   - Exact offline `tiktoken-rs` BPE tables (`cl100k_base` & `o200k_base`, zero network calls).
+   - Flat-arena linear-time `SuffixAutomaton` (contiguous `Vec<Edge>`, no per-state `HashMap`).
+   - Universal `@TUPLE` / `@PTUPLE` folding for compact JSON arrays, pretty-printed JSON arrays, and Markdown tables.
+   - Streaming incremental batch compressor (`StreamingBatchCompressor`) bounded to 64 MB.
+   - Standalone `arix-decode` CLI binary and `fuzz/` cargo-fuzz round-trip suite proving `Decode(Encode(D)) === D` bit-for-bit with BLAKE3-256 verification.
 
-### 4. Personal World Model Truth/Provenance Labels (`lib/jarvis/memory-graph.js`)
-- **`buildPersonalWorldModel(userId)`** attaches explicit truth/provenance labels (`[verified | source=<source> | conf=<0.xx>]` or `[unverified | source=<source> | conf=<0.xx>]`) to every fact, commitment, visual observation, and contradiction in `summaryText`, and exposes `verified`, `source`, and `confidence` on all structured items.
+4. **Ranking & Transparency**
+   - Persistent Global IDF from SQLite blended with batch IDF, exact bigram/trigram phrase-order scoring, deterministic authority (`rel="canonical"`, HTTPS, `.gov`/`.edu`/docs, cross-engine consensus), freshness (`datePublished`/`dateModified`), 64-bit SimHash near-duplicate collapse, and Greedy MMR domain diversity.
+   - Explainable per-URL ranking/rejection trace via `debug: true`.
 
-### 5. Honest Research Retrieval vs. Factual Verification (`lib/jarvis/mcp-registry.js`)
-- **`run3TierWebResearch()`** and the `web_research` MCP tool never mark results `verified: true` merely because live search returned URLs.
-- Every response returns explicit honesty fields: `liveSearchUsed`, `sourcesFound`, `claimsChecked: false`, `crossChecked: false`, `verified: false`, and `verificationNote`.
+5. **Agent Integration, Security & Ops**
+   - Native MCP Server over stdio (`arix-v4 mcp`) and HTTP SSE (`/mcp/sse`, `/mcp/messages`) exposing `arix_search_and_extract`, `arix_extract`, `arix_crawl`, `arix_compress`, and `arix_decompress`.
+   - Prometheus `/metrics` endpoint (per-stage p50/p95/p99 latencies, circuit-breaker trips, SSRF/robots/CAPTCHA blocks, compression tier ratios).
+   - Reproducible 180-URL load & compression benchmark harness (`arix-v4 bench --urls 180`).
+   - Strict IPv4 + 128-bit IPv6 SSRF protection with DNS-pinned connections and manual redirect validation.
 
-### 6. Version Sync
-- **`package.json`**: `46.2.0`
-- **`.nexus/api/updates.js`**: `serverVersion: "V46.2"`, Android OTA manifest `versionCode: 155`, `versionName: "15.5-V46.2"`.
-- **`.nexus/api/jarvis-brain.js`**: `arix-jarvis-brain-v46.2`.
+## Quick Start
 
-## Verification & Testing
-
+### Local Rust Server
 ```bash
-npm run lint:syntax
-NODE_ENV=test ARIX_TEST_IN_MEMORY_STORE=1 npm test
+cargo build --release --locked
+./target/release/arix-v4 serve       # Starts HTTP server + Web UI on http://127.0.0.1:8787
+./target/release/arix-v4 mcp         # Runs native MCP JSON-RPC 2.0 server over stdio
+./target/release/arix-v4 bench       # Runs 180-URL extraction + 90 KB SAM benchmark
+./target/release/arix-decode --help  # Standalone lossless decoder CLI
+```
+
+### Optional PDFium + OCR Build
+```bash
+cargo build --release --features pdfium,ocr
+```
+
+### Vercel Deployment
+Deploy this repository directly to Vercel:
+- `web/index.html` serves the web interface at `/`.
+- `api/index.js` handles `/v1/*`, `/mcp/*`, `/health`, and `/metrics` natively on Vercel Serverless (zero HTTP 405 errors).
+- Optionally set `ARIX_BACKEND_URL` in Vercel environment variables to proxy all API requests to your self-hosted Rust `arix-v4` instance.
+
+### Docker / Fly.io
+```bash
+docker build -t arix-v4 .
+docker run -p 8787:8787 -e ARIX_DB_PATH=/data/arix_index.db arix-v4
 ```

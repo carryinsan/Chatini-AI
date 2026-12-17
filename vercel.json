@@ -1,178 +1,40 @@
 {
   "version": 2,
-  "headers": [
+  "builds": [
     {
-      "source": "/(.*)",
-      "headers": [
-        {
-          "key": "X-Content-Type-Options",
-          "value": "nosniff"
-        },
-        {
-          "key": "X-Frame-Options",
-          "value": "SAMEORIGIN"
-        },
-        {
-          "key": "Referrer-Policy",
-          "value": "strict-origin-when-cross-origin"
-        },
-        {
-          "key": "Strict-Transport-Security",
-          "value": "max-age=63072000; includeSubDomains; preload"
-        },
-        {
-          "key": "X-DNS-Prefetch-Control",
-          "value": "off"
-        },
-        {
-          "key": "X-Permitted-Cross-Domain-Policies",
-          "value": "none"
-        },
-        {
-          "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://cdn.tailwindcss.com https://unpkg.com https://download.agora.io https://arix-shield.vercel.app https://esm.run; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss:; font-src 'self' https: data:; frame-src 'self' https: blob: data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
-        }
-      ]
+      "src": "api/index.js",
+      "use": "@vercel/node"
     },
     {
-      "source": "/api/(.*)",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0, s-maxage=0"
-        },
-        {
-          "key": "Pragma",
-          "value": "no-cache"
-        },
-        {
-          "key": "Expires",
-          "value": "0"
-        },
-        {
-          "key": "X-Frame-Options",
-          "value": "DENY"
-        }
-      ]
+      "src": "web/index.html",
+      "use": "@vercel/static"
     },
     {
-      "source": "/(.*)\\.(js|html|json)",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate, max-age=0"
-        },
-        {
-          "key": "Pragma",
-          "value": "no-cache"
-        }
-      ]
+      "src": "web/developers.html",
+      "use": "@vercel/static"
     }
   ],
-  "functions": {
-    "api/[...path].js": {
-      "maxDuration": 60,
-      "includeFiles": "{.nexus/api/**,lib/**}"
-    }
-  },
-  "rewrites": [
+  "routes": [
     {
-      "source": "/scripts/(.*)",
-      "destination": "/api/_blocked"
+      "src": "/(v1|api|mcp)(/.*)?",
+      "dest": "/api/index.js"
     },
     {
-      "source": "/jarvis-realtime-worker/(.*)",
-      "destination": "/api/_blocked"
+      "src": "/(health|metrics)",
+      "dest": "/api/index.js"
     },
     {
-      "source": "/lib/jarvis/(.*)",
-      "destination": "/api/_blocked"
+      "src": "/(developers|dev|dashboard)(\\.html)?/?",
+      "dest": "/web/developers.html",
+      "headers": {
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer"
+      }
     },
     {
-      "source": "/desktop-companion/(.*)",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/arix-privacy-guard.js",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/.nexus/(.*)",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/pilot/(.*)",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/arix-sites-engine/(.*)",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/arix-sites-bridge.js",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/arix-coder-engine.js",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/arix-shield/(.*)",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/arix-coder-bridges.js",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/privacyEngine.js",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/lib/3d-assets.js",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/package.json",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/vercel.json",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/README.md",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/.env(.*)",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/.git(.*)",
-      "destination": "/api/_blocked"
-    },
-    {
-      "source": "/reality",
-      "destination": "/reality.html"
-    },
-    {
-      "source": "/pilot",
-      "destination": "/pilot.html"
-    },
-    {
-      "source": "/userprivacy",
-      "destination": "/userprivacy.html"
-    }
-  ],
-  "crons": [
-    {
-      "path": "/api/pilot?action=cron_tick",
-      "schedule": "0 0 * * *"
-    },
-    {
-      "path": "/api/jarvis-memory?action=sleep_consolidation_all",
-      "schedule": "0 2 * * *"
+      "src": "/(.*)",
+      "dest": "/web/index.html"
     }
   ]
 }
