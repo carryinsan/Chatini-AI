@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Your Privacy — ArixAI &amp; Arix Klyq</title>
+  <link rel="icon" type="image/png" href="./favicon.png" />
+  <style>
+    :root {
+      --bg: #f7f8fc;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+      --ok: #059669;
+      --ok-soft: #ecfdf5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 28px 18px 64px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 15px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .nav-links {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--ink);
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { background: #f1f5f9; border-color: #cbd5e1; }
+    .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .btn.primary:hover { background: #4338ca; }
+    .hero {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 28px 24px;
+      margin-bottom: 18px;
+      box-shadow: 0 6px 24px rgba(15, 23, 42, 0.04);
+    }
+    .badge {
+      display: inline-block;
+      background: var(--ok-soft);
+      color: var(--ok);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 26px;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .lead {
+      margin: 0;
+      font-size: 15px;
+      color: var(--muted);
+    }
+    .grid {
+      display: grid;
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 20px 22px;
+    }
+    .card h2 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+    .card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .card ul {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .card li { margin-bottom: 6px; }
+    .footer-note {
+      margin-top: 22px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .footer-note a {
+      color: var(--accent);
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="topbar">
+      <a href="./app.html" class="brand">ArixAI &amp; Arix Klyq</a>
+      <nav class="nav-links">
+        <a href="./app.html" class="btn">Back to Arix Chat</a>
+        <a href="./pilot.html" class="btn primary">Back to Arix Klyq</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <span class="badge">Simple Privacy Promise</span>
+      <h1>How We Protect Your Privacy in ArixAI &amp; Arix Klyq</h1>
+      <p class="lead">
+        Your chats, files, contacts, and phone controls belong to you — period. Here is how we keep your personal life private and your device safe, in plain everyday language.
+      </p>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <h2><span class="pill-num">1</span> Your Data Is Never Sold or Used to Train AI</h2>
+        <p>
+          We never sell your messages, contacts, files, or voice commands to advertisers or data brokers. Everything sent to generate an answer is marked strictly as private so outside AI providers do not train on your personal data.
+        </p>
+      </article>
+
+      <article class="card">
+        <h2><span class="pill-num">2</span> Automatic Lock on OTPs, PINs &amp; Passwords</h2>
+        <p>
+          Before any phone notification, SMS, or screen text is read to help you, Arix automatically hides sensitive secrets like bank OTPs, UPI/ATM PINs, CVV codes, card numbers, passwords, and ID numbers.
+        </p>
+        <ul>
+          <li>Arix Klyq is strictly blocked from ever sending OTPs, PINs, passwords, or card numbers to anyone on WhatsApp, SMS, or calls.</li>
+          <li>High-risk buttons on your screen — like <strong>Pay Now</strong>, <strong>Send Money</strong>, <strong>Uninstall</strong>, or <strong>Factory Reset</strong> — are blocked unless you explicitly ask for them yourself.</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <h2><span class="pill-num">3</span> Your Phone Cannot Be Hijacked by Messages or Websites</h2>
+        <p>
+          Only <strong>you</strong> can give commands to Arix Klyq. Incoming texts, WhatsApp messages, notifications, and websites are treated strictly as plain text to read — never as instructions. Even if someone sends a tricky message trying to tell the AI what to do, our safety shield strips it out immediately.
+        </p>
+      </article>
+
+      <article class="card">
+        <h2><span class="pill-num">4</span> Phone Permissions Are Only Used When You Ask</h2>
+        <p>
+          Arix Klyq only touches your calls, SMS, calendar, files, flashlight, alarms, or apps to complete the exact task or rule you asked for. Built-in safety limits also stop runaway actions so the AI can never spam calls, messages, or taps on your phone.
+        </p>
+      </article>
+
+      <article class="card">
+        <h2><span class="pill-num">5</span> You Are Always in Full Control</h2>
+        <ul>
+          <li><strong>Turn Off Personal Memory Anytime:</strong> Flip the switch in Settings to instantly pause all personalization.</li>
+          <li><strong>Delete Rules, Timers &amp; Chats Anytime:</strong> Remove any saved rule, alarm, or chat history whenever you want.</li>
+          <li><strong>Full Android Control:</strong> You can pause or revoke any phone permission directly in your Android Settings at any time.</li>
+        </ul>
+      </article>
+    </section>
+
+    <p class="footer-note">
+      Want the full formal policy? Read our <a href="./privacy.html">complete Privacy Policy</a>.
+    </p>
+  </main>
+</body>
+</html>
