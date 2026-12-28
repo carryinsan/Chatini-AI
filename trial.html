@@ -47,7 +47,7 @@ main{width:min(1080px,calc(100% - 32px));margin:40px auto 72px}
 .stat{background:#0a1426;border:1px solid #263751;border-radius:12px;padding:11px 12px}
 .stat b{display:block;font-size:21px;letter-spacing:-.04em;line-height:1.2}
 .stat span{font-size:11px;color:var(--muted)}
-.quota-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.quota-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
 .qbox{background:#081224;border:1px solid #21324d;border-radius:10px;padding:8px 10px}
 .qbox b{display:block;font-size:14px;color:var(--cyan);font-variant-numeric:tabular-nums}
 .qbox span{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
@@ -124,15 +124,16 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
         <div class="field">
           <label for="paceMode">Rate-limit pacing</label>
           <select class="input" id="paceMode">
-            <option value="auto">Auto-paced (recommended)</option>
-            <option value="conservative">Conservative (~46 req/min)</option>
-            <option value="fast">Fast (2× parallel, auto-throttle)</option>
+            <option value="slow">Slow &amp; reliable (1× stream, 2s gap)</option>
+            <option value="auto">Auto-paced (1× stream, ~70 req/min)</option>
+            <option value="conservative">Conservative (1× stream, 1.3s gap)</option>
+            <option value="fast">Fast (2× parallel — fast uplinks only)</option>
           </select>
         </div>
       </div>
       <div class="hint" id="modeHelp" style="margin:-6px 0 10px">The uploaded ZIP/folder becomes the complete repository contents. Existing tracked paths missing from the upload will be deleted.</div>
       <div class="warning" id="modeWarning">Destructive replacement: paths currently tracked on the target branch but missing from your upload will be deleted in the new commit. Choose “Update existing repository” to preserve them.</div>
-      <div class="info"><b>About GitHub rate limits:</b> No browser app can disable GitHub’s server-side limits (primary ~5,000 req/hr and secondary ~80 content writes/min, plus a hard 100 MB per-file cap). To stay clear of them on large repos, this tool skips unchanged SHA-1s, packs UTF-8 text files into chunked <code>POST /git/trees</code> batches (up to 2.5 MB / 400 files per API call), and paces binary blob uploads from live <code>x-ratelimit-*</code> and <code>retry-after</code> headers with automatic backoff and pause/resume.</div>
+      <div class="info"><b>Large-upload &amp; rate-limit safeguards:</b> Uploads smallest blobs first in a single stream (so slow uplinks don’t split bandwidth), verifies any HTTP <code>401</code> against <code>GET /repos</code> to detect GitHub’s <b>~60s upload-duration false-401 timeout</b> on large <code>POST /git/blobs</code> calls, skips unchanged SHA-1s, packs UTF-8 text files into chunked <code>POST /git/trees</code> batches, and paces requests using live <code>x-ratelimit-*</code> headers with pause/resume.</div>
 
       <h2 style="margin-top:22px">3 · Select the files (up to 900 MB)</h2>
       <div class="filezone">
@@ -150,14 +151,16 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
       <div class="actions">
         <button class="btn" id="previewBtn" type="button">Validate files &amp; preview</button>
         <button class="btn amber hidden" id="pauseBtn" type="button">Pause upload</button>
+        <button class="btn secondary hidden" id="copyGitBtn" type="button">Copy git push fallback</button>
         <button class="btn secondary" id="resetBtn" type="button">Reset page</button>
       </div>
       <p class="status" id="status" role="status" aria-live="polite">Select your files and enter a repository/token to begin.</p>
       <div class="progress"><div id="progressBar"></div></div>
       <div class="quota-grid" aria-label="Live rate limit status">
         <div class="qbox"><b id="qRemaining">—</b><span>Quota left / hr</span></div>
-        <div class="qbox"><b id="qPace">850 ms</b><span>Blob pacing</span></div>
-        <div class="qbox"><b id="qRequests">0</b><span>API calls sent</span></div>
+        <div class="qbox"><b id="qPace">2000 ms</b><span>Blob pacing</span></div>
+        <div class="qbox"><b id="qSpeed">—</b><span>Est. uplink</span></div>
+        <div class="qbox"><b id="qRequests">0</b><span>API calls</span></div>
       </div>
       <div class="log" id="log" aria-live="polite"></div>
     </section>
@@ -215,7 +218,7 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
     zip:$('zip'), folder:$('folder'), fileLabel:$('fileLabel'),
     previewBtn:$('previewBtn'), pauseBtn:$('pauseBtn'), resetBtn:$('resetBtn'),
     status:$('status'), progress:$('progressBar'), log:$('log'), statePill:$('statePill'),
-    qRemaining:$('qRemaining'), qPace:$('qPace'), qRequests:$('qRequests'),
+    qRemaining:$('qRemaining'), qPace:$('qPace'), qSpeed:$('qSpeed'), qRequests:$('qRequests'), copyGitBtn:$('copyGitBtn'),
     previewIntro:$('previewIntro'), newCount:$('newCount'), oldCount:$('oldCount'),
     replaceCount:$('replaceCount'), deleteCount:$('deleteCount'), keptLabel:$('keptLabel'),
     totalSizeVal:$('totalSizeVal'), largestFileVal:$('largestFileVal'),
@@ -239,8 +242,9 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
   const MAX_API_RETRIES = 8;
 
   const PACE_PROFILES = {
-    auto:         { baseMs: 850,  minMs: 550,  maxMs: 4000, concurrency: 1 },
-    conservative: { baseMs: 1300, minMs: 1100, maxMs: 5000, concurrency: 1 },
+    slow:         { baseMs: 2000, minMs: 1600, maxMs: 6000, concurrency: 1 },
+    auto:         { baseMs: 850,  minMs: 600,  maxMs: 4500, concurrency: 1 },
+    conservative: { baseMs: 1300, minMs: 1100, maxMs: 5500, concurrency: 1 },
     fast:         { baseMs: 450,  minMs: 400,  maxMs: 3500, concurrency: 2 }
   };
 
@@ -254,6 +258,7 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
   let lastQuotaRemaining = null;
   let lastQuotaLimit = null;
   let lastQuotaResetMs = null;
+  let lastUploadKBps = null;
 
   function setStatus(message, kind = '') { el.status.textContent = message; el.status.className = 'status ' + kind; }
   function setProgress(value) { el.progress.style.width = Math.max(0, Math.min(100, value)) + '%'; }
@@ -286,9 +291,12 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
       el.qRemaining.textContent = lastQuotaLimit ? (lastQuotaRemaining.toLocaleString() + '/' + lastQuotaLimit.toLocaleString()) : lastQuotaRemaining.toLocaleString();
     }
     if (paceMs !== null) el.qPace.textContent = Math.round(paceMs) + ' ms';
+    if (lastUploadKBps !== null) {
+      el.qSpeed.textContent = lastUploadKBps >= 1024 ? ((lastUploadKBps / 1024).toFixed(2) + ' MB/s') : (Math.round(lastUploadKBps) + ' KB/s');
+    }
   }
   function getPaceProfile() {
-    return PACE_PROFILES[el.paceMode.value] || PACE_PROFILES.auto;
+    return PACE_PROFILES[el.paceMode.value] || PACE_PROFILES.slow;
   }
 
   // CRC-32 lookup table
@@ -701,21 +709,26 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
     const timeoutMs = options.timeoutMs || (method === 'POST' ? 180000 : 60000);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const reqStartMs = Date.now();
     let response;
     totalApiRequests++;
     updateQuotaHUD();
     try {
       response = await fetch(API + url, { ...options, method, headers, mode: 'cors', credentials: 'omit', cache: 'no-store', signal: controller.signal });
     } catch (e) {
+      const elapsedMs = Date.now() - reqStartMs;
       if (e && e.name === 'AbortError') {
         const err = new Error('GitHub API request timed out after ' + Math.round(timeoutMs / 1000) + 's (' + method + ' ' + url + ').');
         err.isTransient = true;
+        err.elapsedMs = elapsedMs;
         throw err;
       }
       const err = new Error('Browser could not reach https://api.github.com (' + method + ' ' + url + '). Check internet/VPN/firewall settings.');
       err.isTransient = true;
+      err.elapsedMs = elapsedMs;
       throw err;
     } finally { clearTimeout(timer); }
+    const elapsedMs = Date.now() - reqStartMs;
 
     // Capture live rate-limit headers from every response
     const remH = response.headers.get('x-ratelimit-remaining');
@@ -758,9 +771,45 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
       err.isTransient = isTransient;
       err.retryAfterSec = retryAfterSec;
       err.resetAtMs = lastQuotaResetMs;
+      err.elapsedMs = elapsedMs;
       throw err;
     }
+    if (options.trackPayloadBytes && elapsedMs >= 200) {
+      const kbps = (options.trackPayloadBytes / 1024) / (elapsedMs / 1000);
+      lastUploadKBps = lastUploadKBps === null ? kbps : (lastUploadKBps * 0.6 + kbps * 0.4);
+      updateQuotaHUD();
+    }
     return payload;
+  }
+
+  // Detect GitHub's ~60s POST /git/blobs upload-duration false-401 timeout:
+  // If a write returns 401 after taking a long time, probe GET /repos to see if the token is actually valid.
+  async function isTokenStillValid(token, repoUrlPath) {
+    try {
+      const res = await fetch(API + repoUrlPath, {
+        method: 'GET',
+        headers: { 'Accept': 'application/vnd.github+json', 'Authorization': 'Bearer ' + token },
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store'
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function buildGitPushFallback(owner, repo, branch, message) {
+    const safeMsg = (message || 'Update repository files').replace(/"/g, '\"');
+    return [
+      '# Run this inside your extracted project folder (no 60s REST upload timeout):',
+      'git init',
+      'git checkout -B ' + branch,
+      'git add .',
+      'git commit -m "' + safeMsg + '"',
+      'git remote add origin https://github.com/' + owner + '/' + repo + '.git 2>/dev/null || git remote set-url origin https://github.com/' + owner + '/' + repo + '.git',
+      'git push -u origin ' + branch
+    ].join('\n');
   }
 
   async function waitWithCountdown(waitSec, reasonText) {
@@ -1105,7 +1154,9 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
 
       const shaMap = p.indexedShaMap;
       const pendingText = p.textCandidates.filter((i) => !p.inlinedPaths.has(p.files[i].path) && !p.uploadedBlobs.has(shaMap[i]));
-      const pendingBinary = p.binaryQueue.filter((j) => !p.uploadedBlobs.has(j.localSha));
+      const pendingBinary = p.binaryQueue
+        .filter((j) => !p.uploadedBlobs.has(j.localSha))
+        .sort((a, b) => a.size - b.size);
 
       // Phase B: Chunked inline UTF-8 text tree uploads (massively reduces API calls!)
       let currentBaseTreeSha = p.chunkedBaseTreeSha || (isMerge ? p.baseTree : null);
@@ -1227,14 +1278,53 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
               setStatus('Uploading blob ' + (doneJobs + 1).toLocaleString() + ' / ' + pendingBinary.length.toLocaleString() + ' (' + job.path + ', ' + formatBytes(job.size) + ') · est. ' + formatEta(etaSec) + '…');
               let bytes = await readItemBytes(p.files[job.fileIndex]);
               const b64 = await toBase64Yielding(bytes);
+              const payloadStr = JSON.stringify({ content: b64, encoding: 'base64' });
+              const payloadBytes = payloadStr.length;
               bytes = null; // Free raw bytes before fetch payload sits in flight
-              const blob = await apiWithRetry(
-                encodedRepo + '/git/blobs',
-                p.token,
-                { method: 'POST', body: JSON.stringify({ content: b64, encoding: 'base64' }), timeoutMs: 240000 },
-                job.path,
-                onRateLimitBackoff
-              );
+
+              let blob = null;
+              let slow401Retries = 0;
+              const maxSlow401Retries = 2;
+              const tStart = Date.now();
+              while (!blob) {
+                if (pauseRequested) {
+                  const err = new Error('Upload paused with ' + doneJobs.toLocaleString() + ' / ' + pendingBinary.length.toLocaleString() + ' blobs uploaded. Click Publish to resume.');
+                  err.isPaused = true;
+                  throw err;
+                }
+                try {
+                  blob = await apiWithRetry(
+                    encodedRepo + '/git/blobs',
+                    p.token,
+                    { method: 'POST', body: payloadStr, timeoutMs: 240000, trackPayloadBytes: payloadBytes },
+                    job.path,
+                    onRateLimitBackoff
+                  );
+                } catch (blobErr) {
+                  if (blobErr && blobErr.status === 401) {
+                    const sec = ((blobErr.elapsedMs || (Date.now() - tStart)) / 1000).toFixed(1);
+                    const tokenOk = await isTokenStillValid(p.token, encodedRepo);
+                    if (tokenOk) {
+                      slow401Retries++;
+                      const estKBps = ((payloadBytes / 1024) / Math.max(1, parseFloat(sec))).toFixed(0);
+                      log('DETECTED GITHUB ~60s UPLOAD TIMEOUT (false 401) on ' + job.path + ' (' + formatBytes(job.size) + ' raw / ' + formatBytes(payloadBytes) + ' JSON after ' + sec + 's ≈ ' + estKBps + ' KB/s). Your token IS VALID.');
+                      if (slow401Retries <= maxSlow401Retries) {
+                        concurrency = 1;
+                        await waitWithCountdown(8 * slow401Retries, 'Retrying ' + job.path + ' (single-stream attempt ' + (slow401Retries + 1) + '/' + (maxSlow401Retries + 1) + ')…');
+                        continue;
+                      }
+                      el.copyGitBtn.classList.remove('hidden');
+                      const timeoutErr = new Error(
+                        'Your token is valid, but "' + job.path + '" (' + formatBytes(job.size) + ' raw / ' + formatBytes(payloadBytes) + ' base64 JSON) took ' + sec + 's (~' + estKBps + ' KB/s), exceeding GitHub’s ~60s REST POST /git/blobs upload-duration limit (GitHub returns a false HTTP 401). GitHub’s REST API has no chunked blob endpoint, so click "Copy git push fallback" to push via git packfile instead (no 60s REST wall).'
+                      );
+                      timeoutErr.isSlowUploadTimeout = true;
+                      throw timeoutErr;
+                    }
+                  }
+                  throw blobErr;
+                }
+              }
+              const elapsedSec = ((Date.now() - tStart) / 1000).toFixed(1);
               if (!blob.sha) throw new Error('GitHub did not return a blob SHA for ' + job.path + '.');
               p.uploadedBlobs.set(job.localSha, blob.sha);
               doneJobs++;
@@ -1244,9 +1334,7 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
                 updateQuotaHUD(paceMs);
               }
               setProgress(46 + (doneJobs / pendingBinary.length) * 38);
-              if (doneJobs === 1 || doneJobs === pendingBinary.length || doneJobs % 10 === 0) {
-                log('Uploaded ' + doneJobs.toLocaleString() + ' / ' + pendingBinary.length.toLocaleString() + ' binary/large blobs.');
-              }
+              log('Uploaded ' + doneJobs.toLocaleString() + ' / ' + pendingBinary.length.toLocaleString() + ': ' + job.path + ' (' + formatBytes(job.size) + ' in ' + elapsedSec + 's).');
             } catch (err) {
               fatalError = err;
               return;
@@ -1374,9 +1462,12 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
     lastQuotaRemaining = null;
     lastQuotaLimit = null;
     lastQuotaResetMs = null;
+    lastUploadKBps = null;
     el.qRemaining.textContent = '—';
     el.qPace.textContent = getPaceProfile().baseMs + ' ms';
+    el.qSpeed.textContent = '—';
     el.qRequests.textContent = '0';
+    el.copyGitBtn.classList.add('hidden');
     el.token.value = '';
     el.zip.value = '';
     el.folder.value = '';
@@ -1427,6 +1518,28 @@ code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#
     el.pauseBtn.textContent = 'Pausing…';
     setStatus('Pausing after current request finishes…', 'warn');
   });
+  el.copyGitBtn.addEventListener('click', async () => {
+    const target = preview || parseRepoSafe(el.repo.value);
+    const branch = (preview ? preview.branch : el.branch.value.trim()) || 'main';
+    const cmd = buildGitPushFallback(target.owner, target.repo, branch, el.message.value.trim());
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setStatus('Copied git push commands to clipboard. Run them inside your extracted project folder.', 'good');
+      log('Copied git push fallback commands to clipboard.');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = cmd;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch {}
+      ta.remove();
+      setStatus('Copied git push commands to clipboard.', 'good');
+      log('Copied git push fallback commands to clipboard.');
+    }
+  });
+  function parseRepoSafe(v) {
+    try { return parseRepo(v); } catch { return { owner: 'OWNER', repo: 'REPO' }; }
+  }
   el.resetBtn.addEventListener('click', reset);
   syncModeUI();
   updateQuotaHUD(getPaceProfile().baseMs);
