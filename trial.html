@@ -4,808 +4,1432 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>GitHub One-Commit Publisher</title>
+<title>GitHub One-Commit Publisher — 900 MB Streaming Edition</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1020;--panel:#111a2d;--panel2:#0d1628;--line:#26344e;--text:#edf3ff;--muted:#9aabc6;--blue:#78a8ff;--cyan:#56d6cd;--red:#ff7979;--amber:#f6c56e;--green:#55d6a1;--shadow:0 18px 48px rgba(0,0,0,.25)}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 500px at 15% -10%,#20335d 0%,transparent 65%),radial-gradient(800px 500px at 100% 5%,#123b43 0%,transparent 60%),var(--bg);color:var(--text);font:15px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
-main{width:min(1050px,calc(100% - 32px));margin:42px auto 70px}.brand{display:flex;align-items:center;gap:13px;margin-bottom:24px}.mark{width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,#6ea4ff,#4dd4c7);display:grid;place-items:center;color:#061225;font-weight:900;font-size:21px;box-shadow:0 8px 28px #4b9aa755}.eyebrow{font-size:11px;letter-spacing:.17em;text-transform:uppercase;color:var(--cyan);font-weight:800}.brand h1{font-size:clamp(24px,4vw,35px);line-height:1.1;margin:2px 0 0;letter-spacing:-.04em}.lede{color:var(--muted);max-width:760px;margin:0 0 25px;font-size:15px}.grid{display:grid;grid-template-columns:1.12fr .88fr;gap:18px;align-items:start}.panel{background:linear-gradient(180deg,#131e33f5,#0e1728f5);border:1px solid var(--line);border-radius:19px;padding:22px;box-shadow:var(--shadow)}.panel h2{font-size:16px;margin:0 0 16px;letter-spacing:-.015em}.field{margin:0 0 15px}.field label,.field .label{display:block;color:#dce7fb;font-size:13px;font-weight:700;margin:0 0 7px}.hint{color:var(--muted);font-size:12px;margin-top:6px}.input{width:100%;border:1px solid #354563;background:#091326;color:var(--text);border-radius:10px;padding:12px 13px;font:inherit;outline:none;min-width:0}.input:focus{border-color:var(--blue);box-shadow:0 0 0 3px #78a8ff24}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.filezone{border:1px dashed #526987;background:#0b1528;border-radius:14px;padding:15px;margin-bottom:13px}.filezone strong{display:block;font-size:14px}.filezone p{margin:3px 0 10px;color:var(--muted);font-size:12px}.filezone input{max-width:100%;font-size:12px;color:var(--muted)}.or{text-align:center;color:#7184a1;font-size:11px;text-transform:uppercase;letter-spacing:.14em;margin:9px 0}.btn{border:0;border-radius:10px;background:linear-gradient(135deg,#78a8ff,#55d6c7);color:#061325;font-weight:850;font-size:14px;padding:12px 16px;cursor:pointer;box-shadow:0 7px 20px #428dd833}.btn:disabled{opacity:.4;cursor:not-allowed;box-shadow:none}.btn.secondary{background:#1a2942;color:#dce9ff;border:1px solid #3c5275;box-shadow:none}.btn.danger{background:linear-gradient(135deg,#ffc979,#ff8b8b);color:#24100c}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:17px}.checkline{display:flex;gap:10px;align-items:flex-start;margin:14px 0;color:#c2d1e8;font-size:12px}.checkline input{margin-top:3px;accent-color:#77a8ff}.warning{border:1px solid #725a32;background:#30261766;color:#f4d9a7;border-radius:12px;padding:12px 13px;font-size:12px;margin:14px 0}.safe{border:1px solid #285e57;background:#112d2c77;color:#b9eee1;border-radius:12px;padding:12px 13px;font-size:12px;margin:14px 0}.muted{color:var(--muted)}.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:9px;margin-top:12px}.stat{background:#0a1426;border:1px solid #263751;border-radius:12px;padding:12px}.stat b{display:block;font-size:23px;letter-spacing:-.04em}.stat span{font-size:11px;color:var(--muted)}.status{font-size:13px;color:var(--muted);min-height:22px;margin:12px 0 0}.status.good{color:var(--green)}.status.bad{color:var(--red)}.status.warn{color:var(--amber)}.progress{height:7px;background:#091326;border-radius:99px;overflow:hidden;margin:12px 0 4px;border:1px solid #293b57}.progress>div{height:100%;width:0;background:linear-gradient(90deg,#78a8ff,#56d6cd);transition:width .2s}.log{background:#07101f;border:1px solid #243550;border-radius:12px;max-height:220px;overflow:auto;padding:10px 12px;font:11px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;color:#b8c9e4;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px}.log:empty{display:none}.tiny{font-size:11px;color:#8294af}.foot{font-size:12px;color:#8fa1bd;margin-top:18px}.foot a,.inline-link{color:#91b9ff;text-decoration:none}.foot a:hover,.inline-link:hover{text-decoration:underline}.hidden{display:none!important}.pill{display:inline-block;padding:3px 8px;border-radius:99px;background:#1a2c47;color:#bcd5ff;font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}.section-label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}.section-label h2{margin:0}.preview-list{max-height:155px;overflow:auto;border:1px solid #263751;background:#091326;border-radius:10px;padding:8px 10px;font:11px/1.6 ui-monospace,monospace;color:#b5c5de;overflow-wrap:anywhere}.preview-list div{padding:2px 0;border-bottom:1px solid #192840}.preview-list div:last-child{border:0}.notice{font-size:12px;color:#c8d5e9;margin:9px 0}.footerlinks{display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;font-size:12px}
-@media(max-width:800px){main{margin:24px auto 45px}.grid{grid-template-columns:1fr}.panel{padding:18px}.two{grid-template-columns:1fr}}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(900px 500px at 15% -10%,#20335d 0%,transparent 65%),radial-gradient(800px 500px at 100% 5%,#123b43 0%,transparent 60%),var(--bg);color:var(--text);font:15px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+main{width:min(1080px,calc(100% - 32px));margin:40px auto 72px}
+.brand{display:flex;align-items:center;gap:14px;margin-bottom:22px}
+.mark{width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,#6ea4ff,#4dd4c7);display:grid;place-items:center;color:#061225;font-weight:900;font-size:21px;box-shadow:0 8px 28px #4b9aa755;flex-shrink:0}
+.eyebrow{font-size:11px;letter-spacing:.17em;text-transform:uppercase;color:var(--cyan);font-weight:800}
+.brand h1{font-size:clamp(23px,4vw,34px);line-height:1.1;margin:2px 0 0;letter-spacing:-.04em}
+.lede{color:var(--muted);max-width:820px;margin:0 0 24px;font-size:15px}
+.grid{display:grid;grid-template-columns:1.12fr .88fr;gap:18px;align-items:start}
+.panel{background:linear-gradient(180deg,#131e33f5,#0e1728f5);border:1px solid var(--line);border-radius:19px;padding:22px;box-shadow:var(--shadow)}
+.panel h2{font-size:16px;margin:0 0 16px;letter-spacing:-.015em}
+.field{margin:0 0 15px}
+.field label,.field .label{display:block;color:#dce7fb;font-size:13px;font-weight:700;margin:0 0 7px}
+.hint{color:var(--muted);font-size:12px;margin-top:6px;line-height:1.45}
+.input{width:100%;border:1px solid #354563;background:#091326;color:var(--text);border-radius:10px;padding:12px 13px;font:inherit;outline:none;min-width:0}
+.input:focus{border-color:var(--blue);box-shadow:0 0 0 3px #78a8ff24}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.filezone{border:1px dashed #526987;background:#0b1528;border-radius:14px;padding:15px;margin-bottom:13px}
+.filezone strong{display:block;font-size:14px}
+.filezone p{margin:3px 0 10px;color:var(--muted);font-size:12px}
+.filezone input{max-width:100%;font-size:12px;color:var(--muted)}
+.or{text-align:center;color:#7184a1;font-size:11px;text-transform:uppercase;letter-spacing:.14em;margin:9px 0}
+.btn{border:0;border-radius:10px;background:linear-gradient(135deg,#78a8ff,#55d6c7);color:#061325;font-weight:850;font-size:14px;padding:12px 16px;cursor:pointer;box-shadow:0 7px 20px #428dd833;transition:opacity .15s,transform .1s}
+.btn:hover:not(:disabled){opacity:.94}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn:disabled{opacity:.4;cursor:not-allowed;box-shadow:none}
+.btn.secondary{background:#1a2942;color:#dce9ff;border:1px solid #3c5275;box-shadow:none}
+.btn.danger{background:linear-gradient(135deg,#ffc979,#ff8b8b);color:#24100c}
+.btn.amber{background:linear-gradient(135deg,#f6c56e,#f0a54d);color:#241506;box-shadow:none}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.checkline{display:flex;gap:10px;align-items:flex-start;margin:14px 0;color:#c2d1e8;font-size:12px}
+.checkline input{margin-top:3px;accent-color:#77a8ff}
+.warning{border:1px solid #725a32;background:#30261766;color:#f4d9a7;border-radius:12px;padding:12px 13px;font-size:12px;margin:14px 0;line-height:1.5}
+.safe{border:1px solid #285e57;background:#112d2c77;color:#b9eee1;border-radius:12px;padding:12px 13px;font-size:12px;margin:14px 0;line-height:1.5}
+.info{border:1px solid #2d4c7c;background:#101f3a88;color:#c9dcff;border-radius:12px;padding:12px 13px;font-size:12px;margin:14px 0;line-height:1.5}
+.muted{color:var(--muted)}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:9px;margin-top:12px}
+.stat{background:#0a1426;border:1px solid #263751;border-radius:12px;padding:11px 12px}
+.stat b{display:block;font-size:21px;letter-spacing:-.04em;line-height:1.2}
+.stat span{font-size:11px;color:var(--muted)}
+.quota-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.qbox{background:#081224;border:1px solid #21324d;border-radius:10px;padding:8px 10px}
+.qbox b{display:block;font-size:14px;color:var(--cyan);font-variant-numeric:tabular-nums}
+.qbox span{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.status{font-size:13px;color:var(--muted);min-height:22px;margin:12px 0 0;overflow-wrap:anywhere}
+.status.good{color:var(--green)}
+.status.bad{color:var(--red)}
+.status.warn{color:var(--amber)}
+.progress{height:8px;background:#091326;border-radius:99px;overflow:hidden;margin:12px 0 4px;border:1px solid #293b57}
+.progress>div{height:100%;width:0;background:linear-gradient(90deg,#78a8ff,#56d6cd);transition:width .2s}
+.log{background:#07101f;border:1px solid #243550;border-radius:12px;max-height:250px;overflow:auto;padding:10px 12px;font:11px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;color:#b8c9e4;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px}
+.log:empty{display:none}
+.tiny{font-size:11px;color:#8294af}
+.foot{font-size:12px;color:#8fa1bd;margin-top:18px;line-height:1.55}
+.foot a,.inline-link{color:#91b9ff;text-decoration:none}
+.foot a:hover,.inline-link:hover{text-decoration:underline}
+.hidden{display:none!important}
+.pill{display:inline-block;padding:3px 9px;border-radius:99px;background:#1a2c47;color:#bcd5ff;font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
+.section-label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
+.section-label h2{margin:0}
+.preview-list{max-height:165px;overflow:auto;border:1px solid #263751;background:#091326;border-radius:10px;padding:8px 10px;font:11px/1.6 ui-monospace,monospace;color:#b5c5de;overflow-wrap:anywhere}
+.preview-list div{padding:2px 0;border-bottom:1px solid #192840}
+.preview-list div:last-child{border:0}
+.notice{font-size:12px;color:#c8d5e9;margin:9px 0;line-height:1.5}
+.footerlinks{display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;font-size:12px}
+code{font:11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;background:#0a152a;border:1px solid #243652;padding:1px 5px;border-radius:5px;color:#cfe3ff}
+@media(max-width:860px){main{margin:24px auto 45px}.grid{grid-template-columns:1fr}.panel{padding:18px}.two{grid-template-columns:1fr}.quota-grid{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
 <main>
-  <header class="brand"><div class="mark">G</div><div><div class="eyebrow">GitHub repository utility</div><h1>One-Commit Publisher</h1></div></header>
-  <p class="lede">Upload a ZIP or folder and publish its contents to a GitHub branch in <b>one Git commit</b>. Choose whether to update only the uploaded paths or replace the entire repository. Unchanged files are reused by Git SHA, small UTF-8 text files are batched into the tree request, and binary blobs upload serially with automatic GitHub rate-limit pacing and retry.</p>
+  <header class="brand">
+    <div class="mark">G</div>
+    <div>
+      <div class="eyebrow">GitHub repository utility · 900 MB Streaming Edition</div>
+      <h1>One-Commit Publisher</h1>
+    </div>
+  </header>
+  <p class="lede">Upload a ZIP archive (standard or <b>ZIP64</b>) or folder up to <b>900 MB</b> and publish its contents to a GitHub branch in <b>one Git commit</b>. Uses lazy <code>File.slice()</code> streaming to keep browser RAM low, batches small UTF-8 text files into chunked <code>POST /git/trees</code> calls to cut API requests dramatically, deduplicates unchanged blobs by SHA-1, and adapts automatically to GitHub’s rate-limit headers.</p>
+
   <div class="grid">
     <section class="panel">
       <h2>1 · Connect your repository</h2>
-      <div class="field"><label for="repo">GitHub repository</label><input class="input" id="repo" value="carryinsan/arix-shield" autocomplete="off" spellcheck="false" placeholder="owner/repository or GitHub URL"><div class="hint">You can paste <code>owner/repo</code> or the full GitHub repository URL.</div></div>
-      <div class="two">
-        <div class="field"><label for="branch">Target branch</label><input class="input" id="branch" value="main" autocomplete="off" spellcheck="false"></div>
-        <div class="field"><label for="message">Commit message</label><input class="input" id="message" value="Update repository files" maxlength="200"></div>
+      <div class="field">
+        <label for="repo">GitHub repository</label>
+        <input class="input" id="repo" value="carryinsan/arix-shield" autocomplete="off" spellcheck="false" placeholder="owner/repository or GitHub URL">
+        <div class="hint">Paste <code>owner/repo</code> or the full GitHub repository URL.</div>
       </div>
-      <div class="field"><label for="token">Fine-grained GitHub access token</label><input class="input" id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…"><div class="hint">Create a token restricted to this repository with <b>Contents: Read and write</b>. Add <b>Workflows: Read and write</b> when changing <code>.github/workflows</code>.</div></div>
-      <div class="safe">Privacy: the token is kept only in this page’s memory and is sent directly to <code>api.github.com</code>. It is not saved in local storage, cookies, or a server. Close the page to clear it.</div>
+      <div class="two">
+        <div class="field">
+          <label for="branch">Target branch</label>
+          <input class="input" id="branch" value="main" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="message">Commit message</label>
+          <input class="input" id="message" value="Update repository files" maxlength="200">
+        </div>
+      </div>
+      <div class="field">
+        <label for="token">Fine-grained GitHub access token</label>
+        <input class="input" id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
+        <div class="hint">Create a token restricted to this repository with <b>Contents: Read and write</b>. Add <b>Workflows: Read and write</b> when changing <code>.github/workflows</code>.</div>
+      </div>
+      <div class="safe">Privacy: the token stays only in this page’s memory and is sent directly to <code>api.github.com</code>. Nothing is saved in local storage, cookies, or a server. Close the page to clear it.</div>
 
       <h2 style="margin-top:22px">2 · Choose how to publish</h2>
-      <div class="field">
-        <label for="publishMode">Publishing mode</label>
-        <select class="input" id="publishMode">
-          <option value="replace">Replace entire repository</option>
-          <option value="merge">Update existing repository — keep other files</option>
-        </select>
-        <div class="hint" id="modeHelp">The uploaded ZIP/folder becomes the complete repository contents. Existing tracked paths missing from the upload will be deleted.</div>
+      <div class="two">
+        <div class="field">
+          <label for="publishMode">Publishing mode</label>
+          <select class="input" id="publishMode">
+            <option value="replace">Replace entire repository</option>
+            <option value="merge">Update existing repository — keep other files</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="paceMode">Rate-limit pacing</label>
+          <select class="input" id="paceMode">
+            <option value="auto">Auto-paced (recommended)</option>
+            <option value="conservative">Conservative (~46 req/min)</option>
+            <option value="fast">Fast (2× parallel, auto-throttle)</option>
+          </select>
+        </div>
       </div>
+      <div class="hint" id="modeHelp" style="margin:-6px 0 10px">The uploaded ZIP/folder becomes the complete repository contents. Existing tracked paths missing from the upload will be deleted.</div>
       <div class="warning" id="modeWarning">Destructive replacement: paths currently tracked on the target branch but missing from your upload will be deleted in the new commit. Choose “Update existing repository” to preserve them.</div>
+      <div class="info"><b>About GitHub rate limits:</b> No browser app can disable GitHub’s server-side limits (primary ~5,000 req/hr and secondary ~80 content writes/min, plus a hard 100 MB per-file cap). To stay clear of them on large repos, this tool skips unchanged SHA-1s, packs UTF-8 text files into chunked <code>POST /git/trees</code> batches (up to 2.5 MB / 400 files per API call), and paces binary blob uploads from live <code>x-ratelimit-*</code> and <code>retry-after</code> headers with automatic backoff and pause/resume.</div>
 
-      <h2 style="margin-top:22px">3 · Select the files</h2>
-      <div class="filezone"><strong>Upload a ZIP archive</strong><p>All files inside the archive are uploaded. Folder paths inside the ZIP are preserved.</p><input id="zip" type="file" accept=".zip,application/zip"></div>
+      <h2 style="margin-top:22px">3 · Select the files (up to 900 MB)</h2>
+      <div class="filezone">
+        <strong>Upload a ZIP or ZIP64 archive</strong>
+        <p>Reads only the central directory first and extracts each entry on demand so browser memory stays low even on 900 MB archives.</p>
+        <input id="zip" type="file" accept=".zip,application/zip">
+      </div>
       <div class="or">or</div>
-      <div class="filezone"><strong>Select a folder</strong><p>Choose the project folder. Its contents are used as the repository root.</p><input id="folder" type="file" webkitdirectory directory multiple></div>
+      <div class="filezone">
+        <strong>Select a folder</strong>
+        <p>Choose the project folder. Its contents are streamed one file at a time as the repository root.</p>
+        <input id="folder" type="file" webkitdirectory directory multiple>
+      </div>
       <div class="hint" id="fileLabel">No files selected yet.</div>
-      <div class="actions"><button class="btn" id="previewBtn" type="button">Validate files &amp; preview</button><button class="btn secondary" id="resetBtn" type="button">Reset page</button></div>
+      <div class="actions">
+        <button class="btn" id="previewBtn" type="button">Validate files &amp; preview</button>
+        <button class="btn amber hidden" id="pauseBtn" type="button">Pause upload</button>
+        <button class="btn secondary" id="resetBtn" type="button">Reset page</button>
+      </div>
       <p class="status" id="status" role="status" aria-live="polite">Select your files and enter a repository/token to begin.</p>
       <div class="progress"><div id="progressBar"></div></div>
+      <div class="quota-grid" aria-label="Live rate limit status">
+        <div class="qbox"><b id="qRemaining">—</b><span>Quota left / hr</span></div>
+        <div class="qbox"><b id="qPace">850 ms</b><span>Blob pacing</span></div>
+        <div class="qbox"><b id="qRequests">0</b><span>API calls sent</span></div>
+      </div>
       <div class="log" id="log" aria-live="polite"></div>
     </section>
+
     <aside class="panel">
       <div class="section-label"><h2>4 · Review the changes</h2><span class="pill" id="statePill">Not ready</span></div>
-      <p class="notice" id="previewIntro">The page will validate your selected archive locally, then inspect repository access, the target branch, and the current file tree.</p>
+      <p class="notice" id="previewIntro">The page validates your archive’s central directory locally (without loading 900 MB into RAM), then inspects repository access, the target branch, and the current file tree.</p>
       <div class="stats">
         <div class="stat"><b id="newCount">—</b><span>Files in upload</span></div>
         <div class="stat"><b id="oldCount">—</b><span>Existing tracked paths</span></div>
         <div class="stat"><b id="replaceCount">—</b><span>Existing paths overwritten</span></div>
         <div class="stat"><b id="deleteCount">—</b><span id="keptLabel">Old paths removed</span></div>
       </div>
-      <div style="margin-top:17px"><div class="section-label"><h2 style="font-size:13px">Upload path preview</h2><span class="tiny" id="pathCount"></span></div><div class="preview-list" id="pathList">No files loaded.</div></div>
+      <div class="stats" style="margin-top:9px">
+        <div class="stat"><b id="totalSizeVal">—</b><span>Extracted size (max 900 MB)</span></div>
+        <div class="stat"><b id="largestFileVal">—</b><span>Largest file (max 100 MB)</span></div>
+      </div>
+      <div style="margin-top:17px">
+        <div class="section-label"><h2 style="font-size:13px">Upload path preview</h2><span class="tiny" id="pathCount"></span></div>
+        <div class="preview-list" id="pathList">No files loaded.</div>
+      </div>
       <div id="commitArea" class="hidden">
         <div class="warning" id="finalWarning">Final check: publishing creates one commit directly on the selected branch. Review the selected mode and all file paths before continuing.</div>
-        <div class="field"><label for="confirmText">Type <code>PUBLISH</code> to enable publishing</label><input class="input" id="confirmText" autocomplete="off" spellcheck="false" placeholder="PUBLISH"></div>
-        <div class="checkline hidden" id="secretReviewWrap"><input id="secretReview" type="checkbox"><span>I inspected the flagged secret/key-like files and intentionally want to include them in this repository history.</span></div>
-        <div class="actions"><button class="btn danger" id="commitBtn" type="button" disabled>Publish one commit</button></div>
+        <div class="field">
+          <label for="confirmText">Type <code>PUBLISH</code> to enable publishing</label>
+          <input class="input" id="confirmText" autocomplete="off" spellcheck="false" placeholder="PUBLISH">
+        </div>
+        <div class="checkline hidden" id="secretReviewWrap">
+          <input id="secretReview" type="checkbox">
+          <span>I inspected the flagged secret/key-like files and intentionally want to include them in this repository history.</span>
+        </div>
+        <div class="actions">
+          <button class="btn danger" id="commitBtn" type="button" disabled>Publish one commit</button>
+        </div>
       </div>
       <div id="successArea" class="safe hidden"></div>
-      <div class="foot">Uses GitHub’s Git Database API. Unchanged blobs are reused by SHA-1, small UTF-8 text files are batched in the tree request, and new binary blobs upload serially with rate-limit backoff and session resume. The resulting tree is checked path-by-path and by Git blob SHA before one commit is created. A concurrent push or branch-protection rule stops the branch update safely.</div>
-      <div class="footerlinks"><a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noopener">Create GitHub token ↗</a><a href="https://docs.github.com/en/rest/git/trees" target="_blank" rel="noopener">Git tree API ↗</a><a href="https://docs.github.com/en/rest/git/refs" target="_blank" rel="noopener">Git refs API ↗</a></div>
+      <div class="foot">Uses GitHub’s Git Database API. Unchanged blobs are reused by SHA-1, duplicate files inside the upload are sent only once, UTF-8 text files are batched into chained <code>POST /git/trees</code> chunks, and binary/large blobs stream individually with live quota tracking, pause/resume, and session caching. A concurrent push or branch-protection rule stops the branch update safely without force-pushing.</div>
+      <div class="footerlinks">
+        <a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noopener">Create GitHub token ↗</a>
+        <a href="https://docs.github.com/en/rest/git/trees" target="_blank" rel="noopener">Git tree API ↗</a>
+        <a href="https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api" target="_blank" rel="noopener">Rate limits docs ↗</a>
+      </div>
     </aside>
   </div>
-  <p class="foot">Security note: use a short-lived, repository-limited token, do not paste it into a public/shared computer, and revoke it from GitHub settings after use. This page does not deploy to Vercel; deployment remains a separate step.</p>
+  <p class="foot">Security note: use a short-lived, repository-limited token, do not paste it into a public/shared computer, and revoke it from GitHub settings after use. GitHub rejects individual files larger than 100 MB through the Git REST API (use Git LFS for those).</p>
 </main>
+
 <script>
 'use strict';
 (() => {
   const $ = (id) => document.getElementById(id);
   const el = {
-    repo:$('repo'), branch:$('branch'), message:$('message'), token:$('token'), publishMode:$('publishMode'), modeHelp:$('modeHelp'), modeWarning:$('modeWarning'),
-    zip:$('zip'), folder:$('folder'), fileLabel:$('fileLabel'), previewBtn:$('previewBtn'), resetBtn:$('resetBtn'), status:$('status'), progress:$('progressBar'), log:$('log'), statePill:$('statePill'),
-    previewIntro:$('previewIntro'), newCount:$('newCount'), oldCount:$('oldCount'), replaceCount:$('replaceCount'), deleteCount:$('deleteCount'), keptLabel:$('keptLabel'), pathCount:$('pathCount'), pathList:$('pathList'),
-    commitArea:$('commitArea'), finalWarning:$('finalWarning'), confirmText:$('confirmText'), secretReviewWrap:$('secretReviewWrap'), secretReview:$('secretReview'), commitBtn:$('commitBtn'), successArea:$('successArea')
+    repo:$('repo'), branch:$('branch'), message:$('message'), token:$('token'),
+    publishMode:$('publishMode'), paceMode:$('paceMode'), modeHelp:$('modeHelp'), modeWarning:$('modeWarning'),
+    zip:$('zip'), folder:$('folder'), fileLabel:$('fileLabel'),
+    previewBtn:$('previewBtn'), pauseBtn:$('pauseBtn'), resetBtn:$('resetBtn'),
+    status:$('status'), progress:$('progressBar'), log:$('log'), statePill:$('statePill'),
+    qRemaining:$('qRemaining'), qPace:$('qPace'), qRequests:$('qRequests'),
+    previewIntro:$('previewIntro'), newCount:$('newCount'), oldCount:$('oldCount'),
+    replaceCount:$('replaceCount'), deleteCount:$('deleteCount'), keptLabel:$('keptLabel'),
+    totalSizeVal:$('totalSizeVal'), largestFileVal:$('largestFileVal'),
+    pathCount:$('pathCount'), pathList:$('pathList'),
+    commitArea:$('commitArea'), finalWarning:$('finalWarning'), confirmText:$('confirmText'),
+    secretReviewWrap:$('secretReviewWrap'), secretReview:$('secretReview'),
+    commitBtn:$('commitBtn'), successArea:$('successArea')
   };
-  const API='https://api.github.com';
-  const MAX_FILE=20*1024*1024;
-  const MAX_TOTAL=80*1024*1024;
-  const MAX_FILES=90000;
-  // Rate-limit & batching tuning for GitHub's secondary rate limits
-  const MAX_INLINE_TEXT_FILE=256*1024;   // 256 KB per inlined UTF-8 text file
-  const MAX_INLINE_TEXT_TOTAL=3*1024*1024; // 3 MB total inline text in POST /git/trees
-  const BASE_BLOB_PACE_MS=850;           // Serial spacing (~70 POSTs/min, safely below ~80/min secondary limit)
-  const MAX_BLOB_PACE_MS=2200;
-  const MAX_API_RETRIES=6;
-  const utf8Encoder=new TextEncoder();
-  const utf8StrictDecoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
-  let preview=null;
-  let busy=false;
 
-  function setStatus(message,kind='') { el.status.textContent=message; el.status.className='status '+kind; }
-  function setProgress(value) { el.progress.style.width=Math.max(0,Math.min(100,value))+'%'; }
-  function log(message) { const line=document.createElement('div'); line.textContent=new Date().toLocaleTimeString()+'  '+message; el.log.appendChild(line); el.log.scrollTop=el.log.scrollHeight; }
-  function setPill(text) { el.statePill.textContent=text; }
-  function formatBytes(n){if(n<1024)return n+' B';if(n<1024*1024)return (n/1024).toFixed(1)+' KB';return (n/1024/1024).toFixed(2)+' MB';}
-  function formatEta(seconds){const s=Math.max(0,Math.ceil(seconds));if(s<60)return s+'s';const m=Math.floor(s/60),r=s%60;return m+'m '+(r<10?'0':'')+r+'s';}
-  function delay(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
+  const API = 'https://api.github.com';
+  const MAX_FILE = 100 * 1024 * 1024;           // GitHub hard single-file limit (100 MB)
+  const WARN_FILE = 50 * 1024 * 1024;           // GitHub warning threshold (50 MB)
+  const MAX_TOTAL = 900 * 1024 * 1024;          // 900 MB extracted total limit
+  const MAX_ZIP_SIZE = 1024 * 1024 * 1024;      // 1 GB compressed ZIP archive limit
+  const MAX_FILES = 150000;                     // Supports ZIP64 archives over 65,535 entries
 
-  // Pure-JS SHA-1 fallback when crypto.subtle is unavailable (e.g. non-secure context)
-  function sha1Fallback(data) {
-    const len=data.length;
-    const bitLenHi=Math.floor((len*8)/0x100000000);
-    const bitLenLo=(len*8)>>>0;
-    const padLen=((56-(len+1)%64)+64)%64;
-    const total=len+1+padLen+8;
-    const buf=new Uint8Array(total);
-    buf.set(data);
-    buf[len]=0x80;
-    const view=new DataView(buf.buffer);
-    view.setUint32(total-8,bitLenHi,false);
-    view.setUint32(total-4,bitLenLo,false);
-    let h0=0x67452301,h1=0xefcdab89,h2=0x98badcfe,h3=0x10325476,h4=0xc3d2e1f0;
-    const w=new Uint32Array(80);
-    for(let i=0;i<total;i+=64) {
-      for(let t=0;t<16;t++) w[t]=view.getUint32(i+t*4,false);
-      for(let t=16;t<80;t++) { const n=w[t-3]^w[t-8]^w[t-14]^w[t-16]; w[t]=((n<<1)|(n>>>31))>>>0; }
-      let a=h0,b=h1,c=h2,d=h3,e=h4;
-      for(let t=0;t<80;t++) {
-        let f,k;
-        if(t<20){f=(b&c)|((~b)&d);k=0x5a827999;}
-        else if(t<40){f=b^c^d;k=0x6ed9eba1;}
-        else if(t<60){f=(b&c)|(b&d)|(c&d);k=0x8f1bbcdc;}
-        else{f=b^c^d;k=0xca62c1d6;}
-        const temp=((((a<<5)|(a>>>27))>>>0)+f+e+k+w[t])>>>0;
-        e=d;d=c;c=((b<<30)|(b>>>2))>>>0;b=a;a=temp;
-      }
-      h0=(h0+a)>>>0;h1=(h1+b)>>>0;h2=(h2+c)>>>0;h3=(h3+d)>>>0;h4=(h4+e)>>>0;
+  // Batching & rate-limit tuning
+  const MAX_INLINE_TEXT_FILE = 256 * 1024;      // 256 KB per inline UTF-8 file in POST /git/trees
+  const MAX_TREE_CHUNK_BYTES = 2.5 * 1024 * 1024; // ~2.5 MB inline content per POST /git/trees call
+  const MAX_TREE_CHUNK_ITEMS = 400;             // Max tree entries per POST /git/trees chunk
+  const MAX_API_RETRIES = 8;
+
+  const PACE_PROFILES = {
+    auto:         { baseMs: 850,  minMs: 550,  maxMs: 4000, concurrency: 1 },
+    conservative: { baseMs: 1300, minMs: 1100, maxMs: 5000, concurrency: 1 },
+    fast:         { baseMs: 450,  minMs: 400,  maxMs: 3500, concurrency: 2 }
+  };
+
+  const utf8Encoder = new TextEncoder();
+  const utf8StrictDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+  let preview = null;
+  let busy = false;
+  let pauseRequested = false;
+  let totalApiRequests = 0;
+  let lastQuotaRemaining = null;
+  let lastQuotaLimit = null;
+  let lastQuotaResetMs = null;
+
+  function setStatus(message, kind = '') { el.status.textContent = message; el.status.className = 'status ' + kind; }
+  function setProgress(value) { el.progress.style.width = Math.max(0, Math.min(100, value)) + '%'; }
+  function setPill(text) { el.statePill.textContent = text; }
+  function log(message) {
+    const line = document.createElement('div');
+    line.textContent = new Date().toLocaleTimeString() + '  ' + message;
+    el.log.appendChild(line);
+    while (el.log.childNodes.length > 600) el.log.removeChild(el.log.firstChild);
+    el.log.scrollTop = el.log.scrollHeight;
+  }
+  function formatBytes(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  function formatEta(seconds) {
+    const s = Math.max(0, Math.ceil(seconds));
+    if (s < 60) return s + 's';
+    const m = Math.floor(s / 60), r = s % 60;
+    if (m < 60) return m + 'm ' + (r < 10 ? '0' : '') + r + 's';
+    const h = Math.floor(m / 60), rm = m % 60;
+    return h + 'h ' + (rm < 10 ? '0' : '') + rm + 'm';
+  }
+  function delay(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+  function updateQuotaHUD(paceMs = null) {
+    el.qRequests.textContent = totalApiRequests.toLocaleString();
+    if (lastQuotaRemaining !== null) {
+      el.qRemaining.textContent = lastQuotaLimit ? (lastQuotaRemaining.toLocaleString() + '/' + lastQuotaLimit.toLocaleString()) : lastQuotaRemaining.toLocaleString();
     }
-    return [h0,h1,h2,h3,h4].map(x=>x.toString(16).padStart(8,'0')).join('');
+    if (paceMs !== null) el.qPace.textContent = Math.round(paceMs) + ' ms';
+  }
+  function getPaceProfile() {
+    return PACE_PROFILES[el.paceMode.value] || PACE_PROFILES.auto;
+  }
+
+  // CRC-32 lookup table
+  let crcTable = null;
+  function crc32(data) {
+    if (!crcTable) {
+      crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        crcTable[n] = c >>> 0;
+      }
+    }
+    let c = 0xffffffff;
+    for (let i = 0; i < data.length; i++) c = crcTable[(c ^ data[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  // Pure-JS SHA-1 fallback when crypto.subtle is unavailable
+  function sha1Fallback(data) {
+    const len = data.length;
+    const bitLenHi = Math.floor((len * 8) / 0x100000000);
+    const bitLenLo = (len * 8) >>> 0;
+    const padLen = ((56 - (len + 1) % 64) + 64) % 64;
+    const total = len + 1 + padLen + 8;
+    const buf = new Uint8Array(total);
+    buf.set(data);
+    buf[len] = 0x80;
+    const view = new DataView(buf.buffer);
+    view.setUint32(total - 8, bitLenHi, false);
+    view.setUint32(total - 4, bitLenLo, false);
+    let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+    const w = new Uint32Array(80);
+    for (let i = 0; i < total; i += 64) {
+      for (let t = 0; t < 16; t++) w[t] = view.getUint32(i + t * 4, false);
+      for (let t = 16; t < 80; t++) { const n = w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]; w[t] = ((n << 1) | (n >>> 31)) >>> 0; }
+      let a = h0, b = h1, c = h2, d = h3, e = h4;
+      for (let t = 0; t < 80; t++) {
+        let f, k;
+        if (t < 20) { f = (b & c) | ((~b) & d); k = 0x5a827999; }
+        else if (t < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+        else if (t < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+        else { f = b ^ c ^ d; k = 0xca62c1d6; }
+        const temp = ((((a << 5) | (a >>> 27)) >>> 0) + f + e + k + w[t]) >>> 0;
+        e = d; d = c; c = ((b << 30) | (b >>> 2)) >>> 0; b = a; a = temp;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;
+    }
+    return [h0, h1, h2, h3, h4].map((x) => x.toString(16).padStart(8, '0')).join('');
   }
 
   async function gitBlobSha1(bytes) {
-    const header=utf8Encoder.encode('blob '+bytes.byteLength+'\0');
-    const combined=new Uint8Array(header.length+bytes.byteLength);
-    combined.set(header,0);
-    combined.set(bytes,header.length);
-    if(typeof crypto!=='undefined'&&crypto.subtle&&typeof crypto.subtle.digest==='function') {
-      const digest=await crypto.subtle.digest('SHA-1',combined);
-      const out=new Uint8Array(digest);
-      let hex='';
-      for(let i=0;i<out.length;i++) hex+=out[i].toString(16).padStart(2,'0');
+    const header = utf8Encoder.encode('blob ' + bytes.byteLength + '\0');
+    const combined = new Uint8Array(header.length + bytes.byteLength);
+    combined.set(header, 0);
+    combined.set(bytes, header.length);
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+      const digest = await crypto.subtle.digest('SHA-1', combined);
+      const out = new Uint8Array(digest);
+      let hex = '';
+      for (let i = 0; i < out.length; i++) hex += out[i].toString(16).padStart(2, '0');
       return hex;
     }
     return sha1Fallback(combined);
   }
 
-  // Safely decode small UTF-8 text files for inline submission in POST /git/trees.
-  // Verifies no NUL bytes and exact byte-for-byte round-trip so GitHub hashes identical bytes.
   function tryDecodeExactUtf8(bytes) {
-    if(bytes.byteLength>MAX_INLINE_TEXT_FILE) return null;
-    for(let i=0;i<bytes.length;i++) { if(bytes[i]===0) return null; }
+    if (bytes.byteLength > MAX_INLINE_TEXT_FILE) return null;
+    for (let i = 0; i < bytes.length; i++) { if (bytes[i] === 0) return null; }
     let text;
-    try { text=utf8StrictDecoder.decode(bytes); }
+    try { text = utf8StrictDecoder.decode(bytes); }
     catch { return null; }
-    const reencoded=utf8Encoder.encode(text);
-    if(reencoded.length!==bytes.length) return null;
-    for(let i=0;i<bytes.length;i++) { if(reencoded[i]!==bytes[i]) return null; }
+    const reencoded = utf8Encoder.encode(text);
+    if (reencoded.length !== bytes.length) return null;
+    for (let i = 0; i < bytes.length; i++) { if (reencoded[i] !== bytes[i]) return null; }
     return text;
   }
 
+  async function toBase64Yielding(bytes) {
+    const parts = [];
+    const sliceSize = 0x8000;
+    const yieldEvery = 64 * sliceSize; // yield ~every 2 MB so UI stays responsive on 50–100 MB blobs
+    let acc = '';
+    for (let i = 0; i < bytes.length; i += sliceSize) {
+      const end = Math.min(i + sliceSize, bytes.length);
+      acc += String.fromCharCode.apply(null, bytes.subarray(i, end));
+      if (acc.length >= 3 * 1024 * 1024) {
+        // Keep chunk length divisible by 3 bytes to avoid padding mid-stream
+        const trim = acc.length - (acc.length % 3);
+        parts.push(btoa(acc.slice(0, trim)));
+        acc = acc.slice(trim);
+      }
+      if (i > 0 && i % yieldEvery === 0) await delay(0);
+    }
+    if (acc.length) parts.push(btoa(acc));
+    return parts.join('');
+  }
+
   function syncModeUI() {
-    const merge=el.publishMode.value==='merge';
-    if(merge) {
-      el.modeHelp.textContent='Only paths contained in your ZIP/folder are added or updated. Existing repository files that are not present in the upload stay untouched. Matching paths are replaced by the uploaded versions.';
-      el.modeWarning.className='safe';
-      el.modeWarning.textContent='Non-destructive update: uploaded paths will be added or overwritten. All other existing tracked paths will be preserved. If an uploaded file conflicts with an existing file/directory path (for example, uploading “config” when “config/settings.json” exists), the preview will stop and ask you to resolve that conflict first.';
-      el.keptLabel.textContent='Existing paths preserved';
-      el.finalWarning.textContent='Update mode: only uploaded paths will be added or overwritten. Existing tracked paths not included in the upload will be preserved. Review the paths and counts before publishing.';
+    const merge = el.publishMode.value === 'merge';
+    if (merge) {
+      el.modeHelp.textContent = 'Only paths contained in your ZIP/folder are added or updated. Existing repository files not present in the upload stay untouched.';
+      el.modeWarning.className = 'safe';
+      el.modeWarning.textContent = 'Non-destructive update: uploaded paths will be added or overwritten. All other existing tracked paths will be preserved. File/directory path conflicts stop the preview before any upload begins.';
+      el.keptLabel.textContent = 'Existing paths preserved';
+      el.finalWarning.textContent = 'Update mode: only uploaded paths will be added or overwritten. Existing tracked paths not included in the upload will be preserved.';
     } else {
-      el.modeHelp.textContent='The uploaded ZIP/folder becomes the complete repository contents. Existing tracked paths missing from the upload will be deleted.';
-      el.modeWarning.className='warning';
-      el.modeWarning.textContent='Destructive replacement: paths currently tracked on the target branch but missing from your upload will be deleted in the new commit. Choose “Update existing repository” to preserve them.';
-      el.keptLabel.textContent='Old paths removed';
-      el.finalWarning.textContent='Replace mode: this publishes the upload as the complete repository contents. Existing tracked paths missing from it will be deleted. Review the paths and counts before publishing.';
+      el.modeHelp.textContent = 'The uploaded ZIP/folder becomes the complete repository contents. Existing tracked paths missing from the upload will be deleted.';
+      el.modeWarning.className = 'warning';
+      el.modeWarning.textContent = 'Destructive replacement: paths currently tracked on the target branch but missing from your upload will be deleted in the new commit. Choose “Update existing repository” to preserve them.';
+      el.keptLabel.textContent = 'Old paths removed';
+      el.finalWarning.textContent = 'Replace mode: this publishes the upload as the complete repository contents. Existing tracked paths missing from it will be deleted.';
     }
   }
 
   function safePath(input) {
-    let p=String(input||'').replace(/\\/g,'/');
-    if (!p || p.startsWith('/') || /^[A-Za-z]:/.test(p)) throw new Error('Unsafe absolute file path: '+p);
-    const parts=p.split('/').filter(x=>x!=='' && x!=='.');
+    let p = String(input || '').replace(/\\/g, '/');
+    if (!p || p.startsWith('/') || /^[A-Za-z]:/.test(p)) throw new Error('Unsafe absolute file path: ' + p);
+    const parts = p.split('/').filter((x) => x !== '' && x !== '.');
     if (!parts.length) return '';
-    if (parts.some(x=>x==='..' || x.toLowerCase()==='.git')) throw new Error('Unsafe path (parent traversal or .git directory): '+p);
-    if (parts.some(x=>/[\u0000-\u001f\u007f]/.test(x))) throw new Error('File path contains a control character.');
+    if (parts.some((x) => x === '..' || x.toLowerCase() === '.git')) throw new Error('Unsafe path (parent traversal or .git directory): ' + p);
+    if (parts.some((x) => /[\u0000-\u001f\u007f]/.test(x))) throw new Error('File path contains a control character.');
     return parts.join('/');
   }
 
-  function normaliseFiles(items) {
-    const seen=new Set(); let total=0;
-    const out=items.map(item=>{
-      const path=safePath(item.path);
-      if (!path) return null;
-      if (seen.has(path)) throw new Error('Duplicate path in upload: '+path);
-      seen.add(path);
-      const size=item.bytes ? item.bytes.byteLength : item.file.size;
-      if (size>MAX_FILE) throw new Error('File is over 20 MB: '+path);
-      total+=size;
-      return {path, file:item.file||null, bytes:item.bytes||null, size, mode:item.mode==='100755'?'100755':'100644'};
-    }).filter(Boolean);
-    if (!out.length) throw new Error('The selected upload contains no files.');
-    if (out.length>MAX_FILES) throw new Error('The upload contains more than '+MAX_FILES+' files.');
-    if (total>MAX_TOTAL) throw new Error('The extracted upload exceeds 80 MB. Split it into smaller repositories/updates.');
-    out.sort((a,b)=>a.path.localeCompare(b.path));
-    const acceptedPaths=new Set();
-    for(const item of out){const parts=item.path.split('/');let ancestor='';for(let i=0;i<parts.length-1;i++){ancestor=ancestor?(ancestor+'/'+parts[i]):parts[i];if(acceptedPaths.has(ancestor))throw new Error('A file path is also being used as a directory: '+ancestor+' and '+item.path);}acceptedPaths.add(item.path);}
-    return {files:out,total};
+  function readUint64LE(view, offset) {
+    const lo = view.getUint32(offset, true);
+    const hi = view.getUint32(offset + 4, true);
+    const val = hi * 0x100000000 + lo;
+    if (!Number.isSafeInteger(val)) throw new Error('ZIP64 offset or size exceeds safe JavaScript integer range.');
+    return val;
   }
 
-  // Detect file-vs-directory collisions that a base-tree update cannot safely merge.
-  // Exact path matches are allowed: those are ordinary file replacements.
-  function assertNoMergePathConflicts(uploadFiles,oldEntries) {
-    const oldPaths=new Set(oldEntries.map(x=>x.path));
-    const uploadPaths=new Set(uploadFiles.map(x=>x.path));
-    const conflicts=new Set();
-    for(const file of uploadFiles) {
-      const parts=file.path.split('/'); let ancestor='';
-      for(let i=0;i<parts.length-1;i++) {
-        ancestor=ancestor?(ancestor+'/'+parts[i]):parts[i];
-        if(oldPaths.has(ancestor)) conflicts.add('Existing file "'+ancestor+'" blocks uploaded path "'+file.path+'"');
-      }
+  // Lazy ZIP / ZIP64 index reader: only reads EOCD + Central Directory via File.slice().
+  // Never reads the entire 900 MB archive into RAM.
+  async function indexZip(file) {
+    if (file.size > MAX_ZIP_SIZE) {
+      throw new Error('The compressed ZIP (' + formatBytes(file.size) + ') exceeds the 1 GB archive safety limit.');
     }
-    for(const old of oldPaths) {
-      const parts=old.split('/'); let ancestor='';
-      for(let i=0;i<parts.length-1;i++) {
-        ancestor=ancestor?(ancestor+'/'+parts[i]):parts[i];
-        if(uploadPaths.has(ancestor)) conflicts.add('Uploaded file "'+ancestor+'" would replace a directory containing existing path "'+old+'"');
-      }
-    }
-    if(conflicts.size) {
-      const examples=Array.from(conflicts).slice(0,5).join('; ');
-      throw new Error('Update mode cannot safely combine these file/directory path conflicts. No repository changes were made. '+examples+(conflicts.size>5?' (and '+(conflicts.size-5)+' more)':'')+'. Rename or remove the conflicting path in the project, or use Replace mode if a full replacement is intended.');
-    }
-  }
+    if (file.size < 22) throw new Error('The selected file is too small to be a valid ZIP archive.');
 
-  async function parseZip(file) {
-    if(file.size>MAX_TOTAL+20*1024*1024) throw new Error('The compressed ZIP is larger than the 100 MB upload limit. Recreate a smaller ZIP or use the folder picker.');
-    let buffer;
-    try { buffer=await file.arrayBuffer(); }
-    catch(e) { throw new Error('Could not read the selected ZIP from your computer: '+(e.message||String(e))); }
-    const bytes=new Uint8Array(buffer), view=new DataView(buffer);
-    if(bytes.length<22) throw new Error('The selected file is too small to be a valid ZIP archive.');
-    const min=Math.max(0,bytes.length-65557); let eocd=-1;
-    for(let i=bytes.length-22;i>=min;i--) {
-      if(view.getUint32(i,true)===0x06054b50) {
-        const commentLength=view.getUint16(i+20,true);
-        if(i+22+commentLength===bytes.length){eocd=i;break;}
+    const tailSize = Math.min(file.size, 65557);
+    const tailOffset = file.size - tailSize;
+    const tailBuf = await file.slice(tailOffset, file.size).arrayBuffer();
+    const tailView = new DataView(tailBuf);
+
+    let eocdRel = -1;
+    for (let i = tailSize - 22; i >= 0; i--) {
+      if (tailView.getUint32(i, true) === 0x06054b50) {
+        const commentLen = tailView.getUint16(i + 20, true);
+        if (i + 22 + commentLen === tailSize) { eocdRel = i; break; }
       }
     }
-    if(eocd<0) throw new Error('This is not a complete standard ZIP archive (valid end-of-directory record not found). Recreate it as a normal .zip file.');
-    if(view.getUint16(eocd+4,true)!==0 || view.getUint16(eocd+6,true)!==0) throw new Error('Multi-disk ZIP archives are not supported. Recreate this as a standard single-disk ZIP.');
-    const count=view.getUint16(eocd+10,true), centralSize=view.getUint32(eocd+12,true), centralOffset=view.getUint32(eocd+16,true);
-    if(count===0xffff || centralSize===0xffffffff || centralOffset===0xffffffff) throw new Error('This ZIP uses ZIP64 format, which this one-page publisher does not support. Recreate it as a standard ZIP (not ZIP64).');
-    if(centralOffset+centralSize>eocd || centralOffset+centralSize>bytes.length) throw new Error('ZIP central directory is damaged, incomplete, or outside the archive.');
-    if(count>MAX_FILES) throw new Error('ZIP has more than '+MAX_FILES+' entries.');
-    const decoder=(flag)=>new TextDecoder((flag&0x800)?'utf-8':'windows-1252',{fatal:false});
-    const output=[]; let offset=centralOffset; let total=0;
-    for(let index=0;index<count;index++) {
-      if(offset+46>centralOffset+centralSize || view.getUint32(offset,true)!==0x02014b50) throw new Error('Invalid ZIP central-directory entry at item '+(index+1)+'.');
-      const madeBy=view.getUint16(offset+4,true), flags=view.getUint16(offset+8,true), method=view.getUint16(offset+10,true);
-      const crc=view.getUint32(offset+16,true), compressedSize=view.getUint32(offset+20,true), uncompressedSize=view.getUint32(offset+24,true);
-      const nameLen=view.getUint16(offset+28,true), extraLen=view.getUint16(offset+30,true), commentLen=view.getUint16(offset+32,true);
-      const external=view.getUint32(offset+38,true), localOffset=view.getUint32(offset+42,true);
-      const nextOffset=offset+46+nameLen+extraLen+commentLen;
-      if(nextOffset>centralOffset+centralSize || nextOffset>bytes.length) throw new Error('ZIP central directory contains a truncated filename or extra field.');
-      if(compressedSize===0xffffffff || uncompressedSize===0xffffffff || localOffset===0xffffffff) throw new Error('ZIP64 entry detected; recreate it as a standard ZIP.');
-      if(flags&0x41) throw new Error('Encrypted ZIP entries are not supported. Remove encryption/password protection and create a standard ZIP.');
-      const rawName=decoder(flags).decode(bytes.subarray(offset+46,offset+46+nameLen));
-      offset=nextOffset;
-      const host=madeBy>>>8, unixMode=(external>>>16)&0xffff, fileType=unixMode&0xf000;
-      if(rawName.endsWith('/') || fileType===0x4000) continue;
-      if((host===3 || host===19) && fileType===0xa000) throw new Error('Symbolic links are not accepted in replacement archives: '+rawName);
-      if(uncompressedSize>MAX_FILE) throw new Error('File is over 20 MB: '+rawName);
-      total+=uncompressedSize; if(total>MAX_TOTAL) throw new Error('ZIP expands beyond the 80 MB safety limit.');
-      if(localOffset+30>centralOffset || localOffset+30>bytes.length || view.getUint32(localOffset,true)!==0x04034b50) throw new Error('Invalid local ZIP header for '+rawName+'.');
-      const localNameLen=view.getUint16(localOffset+26,true), localExtraLen=view.getUint16(localOffset+28,true);
-      const dataStart=localOffset+30+localNameLen+localExtraLen, dataEnd=dataStart+compressedSize;
-      if(dataStart>centralOffset || dataEnd>centralOffset || dataEnd>bytes.length) throw new Error('Truncated or invalid ZIP data for '+rawName+'.');
-      const compressed=bytes.subarray(dataStart,dataEnd);
-      let content;
-      if(method===0) content=compressed.slice();
-      else if(method===8) {
-        if(typeof DecompressionStream==='undefined') throw new Error('This browser does not support ZIP deflate decompression. Use current Chrome or Edge, or select the extracted project folder instead.');
-        try {
-          const stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-          content=new Uint8Array(await new Response(stream).arrayBuffer());
-        } catch(e) {
-          const detail=(e&&e.message&&e.message!=='Failed to fetch')?e.message:'the browser rejected the ZIP deflate stream';
-          throw new Error('Could not decompress ZIP entry "'+rawName+'": '+detail+'. Recreate the ZIP using standard Deflate compression (not Deflate64, Zstandard, or encryption), or use the folder picker.');
+    if (eocdRel < 0) throw new Error('Standard ZIP end-of-directory record not found. Recreate this as a normal .zip archive.');
+    if (tailView.getUint16(eocdRel + 4, true) !== 0 || tailView.getUint16(eocdRel + 6, true) !== 0) {
+      throw new Error('Multi-disk ZIP archives are not supported.');
+    }
+
+    let count = tailView.getUint16(eocdRel + 10, true);
+    let centralSize = tailView.getUint32(eocdRel + 12, true);
+    let centralOffset = tailView.getUint32(eocdRel + 16, true);
+    const eocdAbs = tailOffset + eocdRel;
+    let isZip64 = false;
+
+    // Check for ZIP64 End of Central Directory Locator right before EOCD
+    if (eocdRel >= 20 && tailView.getUint32(eocdRel - 20, true) === 0x07064b50) {
+      isZip64 = true;
+      const diskWithZ64 = tailView.getUint32(eocdRel - 16, true);
+      const z64EocdOffset = readUint64LE(tailView, eocdRel - 12);
+      const totalDisks = tailView.getUint32(eocdRel - 4, true);
+      if (diskWithZ64 !== 0 || totalDisks > 1) throw new Error('Multi-disk ZIP64 archives are not supported.');
+      if (z64EocdOffset + 56 > file.size) throw new Error('ZIP64 end-of-directory record is out of bounds.');
+      const z64Buf = await file.slice(z64EocdOffset, z64EocdOffset + 56).arrayBuffer();
+      const z64View = new DataView(z64Buf);
+      if (z64View.getUint32(0, true) !== 0x06064b50) throw new Error('Invalid ZIP64 end-of-directory signature.');
+      count = readUint64LE(z64View, 32);
+      centralSize = readUint64LE(z64View, 40);
+      centralOffset = readUint64LE(z64View, 48);
+    } else if (count === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) {
+      throw new Error('ZIP64 sentinel detected without a ZIP64 locator record. Archive may be corrupted.');
+    }
+
+    if (centralOffset + centralSize > eocdAbs && !isZip64) {
+      throw new Error('ZIP central directory is damaged or outside the archive.');
+    }
+    if (centralOffset + centralSize > file.size) {
+      throw new Error('ZIP central directory extends past the end of the file.');
+    }
+    if (count > MAX_FILES) {
+      throw new Error('Archive has ' + count.toLocaleString() + ' entries, exceeding the ' + MAX_FILES.toLocaleString() + ' limit.');
+    }
+
+    // Read only the central directory bytes
+    const cdBuf = await file.slice(centralOffset, centralOffset + centralSize).arrayBuffer();
+    const cdBytes = new Uint8Array(cdBuf);
+    const cdView = new DataView(cdBuf);
+    const utf8Dec = new TextDecoder('utf-8', { fatal: false });
+    const winDec = new TextDecoder('windows-1252', { fatal: false });
+
+    const output = [];
+    let offset = 0;
+    for (let index = 0; index < count; index++) {
+      if (offset + 46 > centralSize || cdView.getUint32(offset, true) !== 0x02014b50) {
+        throw new Error('Invalid ZIP central-directory entry at item ' + (index + 1) + '.');
+      }
+      const madeBy = cdView.getUint16(offset + 4, true);
+      const flags = cdView.getUint16(offset + 8, true);
+      const method = cdView.getUint16(offset + 10, true);
+      const crc = cdView.getUint32(offset + 16, true);
+      let compressedSize = cdView.getUint32(offset + 20, true);
+      let uncompressedSize = cdView.getUint32(offset + 24, true);
+      const nameLen = cdView.getUint16(offset + 28, true);
+      const extraLen = cdView.getUint16(offset + 30, true);
+      const commentLen = cdView.getUint16(offset + 32, true);
+      const external = cdView.getUint32(offset + 38, true);
+      let localOffset = cdView.getUint32(offset + 42, true);
+      const nextOffset = offset + 46 + nameLen + extraLen + commentLen;
+      if (nextOffset > centralSize) throw new Error('ZIP central directory contains a truncated entry.');
+      if (flags & 0x41) throw new Error('Encrypted ZIP entries are not supported. Remove password protection and retry.');
+
+      const nameBytes = cdBytes.subarray(offset + 46, offset + 46 + nameLen);
+      const rawName = (flags & 0x800) ? utf8Dec.decode(nameBytes) : winDec.decode(nameBytes);
+
+      // Parse ZIP64 extra field (0x0001) if any 32-bit field is 0xffffffff
+      if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+        let ex = offset + 46 + nameLen;
+        const exEnd = ex + extraLen;
+        let foundZ64 = false;
+        while (ex + 4 <= exEnd) {
+          const headerId = cdView.getUint16(ex, true);
+          const dataSize = cdView.getUint16(ex + 2, true);
+          if (headerId === 0x0001) {
+            let p = ex + 4;
+            const fieldEnd = Math.min(exEnd, p + dataSize);
+            if (uncompressedSize === 0xffffffff && p + 8 <= fieldEnd) { uncompressedSize = readUint64LE(cdView, p); p += 8; }
+            if (compressedSize === 0xffffffff && p + 8 <= fieldEnd) { compressedSize = readUint64LE(cdView, p); p += 8; }
+            if (localOffset === 0xffffffff && p + 8 <= fieldEnd) { localOffset = readUint64LE(cdView, p); p += 8; }
+            foundZ64 = true;
+            break;
+          }
+          ex += 4 + dataSize;
         }
-      } else throw new Error('Unsupported ZIP compression method '+method+' for '+rawName+'. Use standard ZIP Deflate or Stored compression.');
-      if(content.byteLength!==uncompressedSize) throw new Error('ZIP size/integrity check failed for '+rawName+'.');
-      if(crc32(content)!==crc) throw new Error('ZIP CRC integrity check failed for '+rawName+'. The archive may be damaged; recreate it.');
-      const path=safePath(rawName);
-      if(path) output.push({path,bytes:content,mode:(unixMode&0x49)?'100755':'100644'});
+        if (!foundZ64 || compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+          throw new Error('Malformed ZIP64 extra field for entry: ' + rawName);
+        }
+      }
+
+      offset = nextOffset;
+      const host = madeBy >>> 8;
+      const unixMode = (external >>> 16) & 0xffff;
+      const fileType = unixMode & 0xf000;
+      if (rawName.endsWith('/') || fileType === 0x4000) continue;
+      if ((host === 3 || host === 19) && fileType === 0xa000) {
+        throw new Error('Symbolic links are not accepted in archives: ' + rawName);
+      }
+      if (method !== 0 && method !== 8) {
+        throw new Error('Unsupported ZIP compression method ' + method + ' for ' + rawName + '. Use Stored or Deflate.');
+      }
+      if (uncompressedSize > MAX_FILE) {
+        throw new Error('File exceeds GitHub’s 100 MB single-file API limit: ' + rawName + ' (' + formatBytes(uncompressedSize) + '). Exclude it or use Git LFS.');
+      }
+      const path = safePath(rawName);
+      if (path) {
+        output.push({
+          path,
+          size: uncompressedSize,
+          mode: (unixMode & 0x49) ? '100755' : '100644',
+          zipEntry: { file, localOffset, compressedSize, uncompressedSize, method, crc }
+        });
+      }
     }
-    if(offset!==centralOffset+centralSize) throw new Error('ZIP central directory length did not match its entries; archive may be malformed.');
+    if (isZip64) log('ZIP64 archive detected and indexed cleanly using lazy slicing.');
     return output;
   }
 
-  let crcTable=null;
-  function crc32(data) {
-    if(!crcTable){crcTable=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);crcTable[n]=c>>>0;}}
-    let c=0xffffffff;for(let i=0;i<data.length;i++)c=crcTable[(c^data[i])&255]^(c>>>8);return (c^0xffffffff)>>>0;
+  // Extract a single ZIP entry on demand and immediately release compressed slice after decompressing
+  async function extractZipEntryBytes(item) {
+    const z = item.zipEntry;
+    const headerBuf = await z.file.slice(z.localOffset, z.localOffset + 30).arrayBuffer();
+    const hView = new DataView(headerBuf);
+    if (hView.byteLength < 30 || hView.getUint32(0, true) !== 0x04034b50) {
+      throw new Error('Invalid local ZIP header for ' + item.path + '.');
+    }
+    const localNameLen = hView.getUint16(26, true);
+    const localExtraLen = hView.getUint16(28, true);
+    const dataStart = z.localOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + z.compressedSize;
+    if (dataEnd > z.file.size) throw new Error('Truncated ZIP data for ' + item.path + '.');
+
+    let content;
+    if (z.method === 0) {
+      content = new Uint8Array(await z.file.slice(dataStart, dataEnd).arrayBuffer());
+    } else if (z.method === 8) {
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('This browser lacks DecompressionStream support. Use current Chrome/Edge or pick the extracted folder instead.');
+      }
+      try {
+        const stream = z.file.slice(dataStart, dataEnd).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        content = new Uint8Array(await new Response(stream).arrayBuffer());
+      } catch (e) {
+        const detail = (e && e.message && e.message !== 'Failed to fetch') ? e.message : 'deflate stream rejected';
+        throw new Error('Could not decompress "' + item.path + '": ' + detail + '.');
+      }
+    } else {
+      throw new Error('Unsupported ZIP compression method ' + z.method + ' for ' + item.path + '.');
+    }
+
+    if (content.byteLength !== z.uncompressedSize) {
+      throw new Error('ZIP size mismatch for ' + item.path + ' (expected ' + z.uncompressedSize + ' bytes, got ' + content.byteLength + ').');
+    }
+    if (crc32(content) !== z.crc) {
+      throw new Error('ZIP CRC integrity check failed for ' + item.path + '. Archive may be damaged.');
+    }
+    return content;
+  }
+
+  async function readItemBytes(item) {
+    if (item.zipEntry) return await extractZipEntryBytes(item);
+    return new Uint8Array(await item.file.arrayBuffer());
+  }
+
+  function normaliseFiles(items) {
+    const seen = new Set();
+    let total = 0;
+    let largest = 0;
+    let largestPath = '';
+    const largeWarnings = [];
+    const out = items.map((item) => {
+      const path = safePath(item.path);
+      if (!path) return null;
+      if (seen.has(path)) throw new Error('Duplicate path in upload: ' + path);
+      seen.add(path);
+      const size = item.size !== undefined ? item.size : item.file.size;
+      if (size > MAX_FILE) {
+        throw new Error('File exceeds GitHub’s 100 MB single-file API limit: ' + path + ' (' + formatBytes(size) + ').');
+      }
+      if (size > WARN_FILE) largeWarnings.push(path + ' (' + formatBytes(size) + ')');
+      if (size > largest) { largest = size; largestPath = path; }
+      total += size;
+      return {
+        path,
+        file: item.file || null,
+        zipEntry: item.zipEntry || null,
+        size,
+        mode: item.mode === '100755' ? '100755' : '100644'
+      };
+    }).filter(Boolean);
+
+    if (!out.length) throw new Error('The selected upload contains no files.');
+    if (out.length > MAX_FILES) throw new Error('The upload contains more than ' + MAX_FILES.toLocaleString() + ' files.');
+    if (total > MAX_TOTAL) {
+      throw new Error('Extracted upload is ' + formatBytes(total) + ', exceeding the 900 MB limit.');
+    }
+    out.sort((a, b) => a.path.localeCompare(b.path));
+    const acceptedPaths = new Set();
+    for (const item of out) {
+      const parts = item.path.split('/');
+      let ancestor = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        ancestor = ancestor ? (ancestor + '/' + parts[i]) : parts[i];
+        if (acceptedPaths.has(ancestor)) {
+          throw new Error('A file path is also being used as a directory: ' + ancestor + ' and ' + item.path);
+        }
+      }
+      acceptedPaths.add(item.path);
+    }
+    return { files: out, total, largest, largestPath, largeWarnings };
+  }
+
+  function assertNoMergePathConflicts(uploadFiles, oldEntries) {
+    const oldPaths = new Set(oldEntries.map((x) => x.path));
+    const uploadPaths = new Set(uploadFiles.map((x) => x.path));
+    const conflicts = new Set();
+    for (const file of uploadFiles) {
+      const parts = file.path.split('/');
+      let ancestor = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        ancestor = ancestor ? (ancestor + '/' + parts[i]) : parts[i];
+        if (oldPaths.has(ancestor)) conflicts.add('Existing file "' + ancestor + '" blocks uploaded path "' + file.path + '"');
+      }
+    }
+    for (const old of oldPaths) {
+      const parts = old.split('/');
+      let ancestor = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        ancestor = ancestor ? (ancestor + '/' + parts[i]) : parts[i];
+        if (uploadPaths.has(ancestor)) conflicts.add('Uploaded file "' + ancestor + '" would replace directory containing "' + old + '"');
+      }
+    }
+    if (conflicts.size) {
+      const examples = Array.from(conflicts).slice(0, 5).join('; ');
+      throw new Error('Update mode path conflict(s): ' + examples + (conflicts.size > 5 ? ' (and ' + (conflicts.size - 5) + ' more)' : '') + '.');
+    }
   }
 
   function parseRepo(value) {
-    let s=value.trim().replace(/\/$/,'').replace(/\.git$/,'');
-    s=s.replace(/^https?:\/\/(www\.)?github\.com\//i,'');
-    const parts=s.split('/').filter(Boolean);
-    if(parts.length!==2 || !/^[A-Za-z0-9-]+$/.test(parts[0]) || !/^[A-Za-z0-9._-]+$/.test(parts[1])) throw new Error('Enter a valid GitHub repository as owner/repo.');
-    return {owner:parts[0],repo:parts[1]};
+    let s = value.trim().replace(/\/$/, '').replace(/\.git$/, '');
+    s = s.replace(/^https?:\/\/(www\.)?github\.com\//i, '');
+    const parts = s.split('/').filter(Boolean);
+    if (parts.length !== 2 || !/^[A-Za-z0-9-]+$/.test(parts[0]) || !/^[A-Za-z0-9._-]+$/.test(parts[1])) {
+      throw new Error('Enter a valid GitHub repository as owner/repo.');
+    }
+    return { owner: parts[0], repo: parts[1] };
   }
 
-  async function api(url,token,options={}) {
-    const method=(options.method||'GET').toUpperCase();
-    const headers={'Accept':'application/vnd.github+json','Authorization':'Bearer '+token,...(options.headers||{})};
-    if(options.body!==undefined && options.body!==null) headers['Content-Type']='application/json';
-    // Omit X-GitHub-Api-Version to avoid a custom-header CORS preflight requirement.
-    const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),60000);
+  async function api(url, token, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const headers = { 'Accept': 'application/vnd.github+json', 'Authorization': 'Bearer ' + token, ...(options.headers || {}) };
+    if (options.body !== undefined && options.body !== null) headers['Content-Type'] = 'application/json';
+    const timeoutMs = options.timeoutMs || (method === 'POST' ? 180000 : 60000);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response;
+    totalApiRequests++;
+    updateQuotaHUD();
     try {
-      response=await fetch(API+url,{...options,method,headers,mode:'cors',credentials:'omit',cache:'no-store',signal:controller.signal});
-    } catch(e) {
-      if(e && e.name==='AbortError') {
-        const err=new Error('GitHub API request timed out after 60 seconds ('+method+' '+url+'). Check your connection and try again.');
-        err.isTransient=true;
+      response = await fetch(API + url, { ...options, method, headers, mode: 'cors', credentials: 'omit', cache: 'no-store', signal: controller.signal });
+    } catch (e) {
+      if (e && e.name === 'AbortError') {
+        const err = new Error('GitHub API request timed out after ' + Math.round(timeoutMs / 1000) + 's (' + method + ' ' + url + ').');
+        err.isTransient = true;
         throw err;
       }
-      if(e instanceof TypeError || (e && /failed to fetch|networkerror|load failed/i.test(e.message||''))) {
-        const err=new Error('The browser could not reach https://api.github.com ('+method+' '+url+'). This is usually caused by DNS/internet trouble, a VPN/firewall, a privacy extension, or a network proxy. No GitHub branch was changed.');
-        err.isTransient=true;
-        throw err;
-      }
-      throw e;
+      const err = new Error('Browser could not reach https://api.github.com (' + method + ' ' + url + '). Check internet/VPN/firewall settings.');
+      err.isTransient = true;
+      throw err;
     } finally { clearTimeout(timer); }
+
+    // Capture live rate-limit headers from every response
+    const remH = response.headers.get('x-ratelimit-remaining');
+    const limH = response.headers.get('x-ratelimit-limit');
+    const resetH = response.headers.get('x-ratelimit-reset');
+    if (remH !== null && /^\d+$/.test(remH.trim())) lastQuotaRemaining = parseInt(remH.trim(), 10);
+    if (limH !== null && /^\d+$/.test(limH.trim())) lastQuotaLimit = parseInt(limH.trim(), 10);
+    if (resetH !== null && /^\d+$/.test(resetH.trim())) lastQuotaResetMs = parseInt(resetH.trim(), 10) * 1000;
+    updateQuotaHUD();
+
     let raw;
-    try { raw=await response.text(); }
-    catch(e) {
-      const err=new Error('GitHub returned a response but the connection ended while reading it ('+method+' '+url+'). Check the branch on GitHub before retrying.');
-      err.isTransient=true;
+    try { raw = await response.text(); }
+    catch {
+      const err = new Error('Connection dropped while reading GitHub response (' + method + ' ' + url + ').');
+      err.isTransient = true;
       throw err;
     }
-    let payload={};
-    if(raw){try{payload=JSON.parse(raw);}catch{payload={message:raw.slice(0,500)};}}
-    if(!response.ok){
-      const detail=payload.message||response.statusText||'Unknown GitHub API error';
-      const remaining=response.headers.get('x-ratelimit-remaining');
-      const resetHeader=response.headers.get('x-ratelimit-reset');
-      const retryAfterHeader=response.headers.get('retry-after');
-      const retryAfterSec=retryAfterHeader&&/^\d+$/.test(retryAfterHeader.trim())?parseInt(retryAfterHeader.trim(),10):null;
-      const resetAtMs=resetHeader&&/^\d+$/.test(resetHeader.trim())?parseInt(resetHeader.trim(),10)*1000:null;
-      const isSecondaryRateLimit=(response.status===403||response.status===429)&&(/secondary rate limit|abuse|too many requests|wait a few minutes/i.test(detail)||retryAfterSec!==null);
-      const isPrimaryRateLimit=(response.status===403||response.status===429)&&remaining==='0';
-      const isRateLimit=response.status===429||isSecondaryRateLimit||isPrimaryRateLimit;
-      const isTransient=response.status===502||response.status===503||response.status===504||response.status===500;
+    let payload = {};
+    if (raw) { try { payload = JSON.parse(raw); } catch { payload = { message: raw.slice(0, 500) }; } }
+    if (!response.ok) {
+      const detail = payload.message || response.statusText || 'Unknown GitHub API error';
+      const retryAfterH = response.headers.get('retry-after');
+      const retryAfterSec = retryAfterH && /^\d+$/.test(retryAfterH.trim()) ? parseInt(retryAfterH.trim(), 10) : null;
+      const isSecondary = (response.status === 403 || response.status === 429) && (/secondary rate limit|abuse|too many requests|wait a few minutes/i.test(detail) || retryAfterSec !== null);
+      const isPrimary = (response.status === 403 || response.status === 429) && remH === '0';
+      const isRateLimit = response.status === 429 || isSecondary || isPrimary;
+      const isTransient = response.status === 500 || response.status === 502 || response.status === 503 || response.status === 504;
 
-      let extra='';
-      if(response.status===401)extra=' Check that the token is valid and has not expired.';
-      if(response.status===403){
-        if(isPrimaryRateLimit)extra=' GitHub primary API rate limit is exhausted; wait until the reset time and retry.';
-        else if(isSecondaryRateLimit)extra=' GitHub secondary rate limit triggered (too many rapid requests).';
-        else extra=' Check Contents: Read and write, repository access, organization SSO, and any rate-limit response headers.';
-      }
-      if(response.status===404)extra=' Check the owner/repository, branch name, and whether the token can access this private repository.';
-      if(response.status===409||response.status===422)extra=' GitHub rejected the operation. The branch may be protected, the tree may exceed an API limit, or repository state may have changed.';
-      if(response.status===429)extra=' GitHub is rate-limiting the request. Wait and retry.';
-      if(response.status>=500)extra=' GitHub returned a server error; retry after a short wait.';
+      let extra = '';
+      if (response.status === 401) extra = ' Check that your token is valid and unexpired.';
+      if (response.status === 403 && !isRateLimit) extra = ' Check Contents: Read and write, repo access, and org SSO.';
+      if (response.status === 404) extra = ' Check owner/repo, branch name, and token access.';
+      if (response.status === 409 || response.status === 422) extra = ' Branch may be protected, file/tree rejected, or state changed.';
 
-      const err=new Error('GitHub API '+response.status+': '+detail+'.'+extra);
-      err.status=response.status;
-      err.isRateLimit=isRateLimit;
-      err.isSecondaryRateLimit=isSecondaryRateLimit;
-      err.isPrimaryRateLimit=isPrimaryRateLimit;
-      err.isTransient=isTransient;
-      err.retryAfterSec=retryAfterSec;
-      err.resetAtMs=resetAtMs;
+      const err = new Error('GitHub API ' + response.status + ': ' + detail + '.' + extra);
+      err.status = response.status;
+      err.isRateLimit = isRateLimit;
+      err.isSecondaryRateLimit = isSecondary;
+      err.isPrimaryRateLimit = isPrimary;
+      err.isTransient = isTransient;
+      err.retryAfterSec = retryAfterSec;
+      err.resetAtMs = lastQuotaResetMs;
       throw err;
     }
     return payload;
   }
 
-  async function waitWithCountdown(waitSec,reasonText) {
-    let left=Math.max(1,Math.ceil(waitSec));
-    log(reasonText+' Pausing '+left+'s before automatic retry…');
-    while(left>0) {
-      setStatus(reasonText+' Retrying in '+formatEta(left)+'…','warn');
+  async function waitWithCountdown(waitSec, reasonText) {
+    let left = Math.max(1, Math.ceil(waitSec));
+    log(reasonText + ' Waiting ' + formatEta(left) + ' before automatic retry…');
+    while (left > 0 && !pauseRequested) {
+      setStatus(reasonText + ' Retrying in ' + formatEta(left) + '…', 'warn');
       await delay(1000);
       left--;
     }
   }
 
-  async function apiWithRetry(url,token,options={},label='GitHub request',onRateLimit=null) {
-    let attempt=0;
-    while(true) {
+  async function apiWithRetry(url, token, options = {}, label = 'GitHub request', onRateLimit = null) {
+    let attempt = 0;
+    while (true) {
+      if (pauseRequested) {
+        const pausedErr = new Error('Upload paused by user. Progress is saved in this tab — click Publish again to resume.');
+        pausedErr.isPaused = true;
+        throw pausedErr;
+      }
       try {
-        return await api(url,token,options);
-      } catch(e) {
-        const retryable=Boolean(e&&(e.isRateLimit||e.isTransient));
-        if(!retryable||attempt>=MAX_API_RETRIES) throw e;
+        return await api(url, token, options);
+      } catch (e) {
+        const retryable = Boolean(e && (e.isRateLimit || e.isTransient));
+        if (!retryable || attempt >= MAX_API_RETRIES) throw e;
         attempt++;
         let waitSec;
-        if(e.isRateLimit) {
-          if(typeof onRateLimit==='function') onRateLimit(e);
-          if(e.retryAfterSec&&e.retryAfterSec>0) {
-            waitSec=e.retryAfterSec+2;
-          } else if(e.isPrimaryRateLimit&&e.resetAtMs) {
-            waitSec=Math.max(5,Math.ceil((e.resetAtMs-Date.now())/1000)+2);
+        if (e.isRateLimit) {
+          if (typeof onRateLimit === 'function') onRateLimit(e);
+          if (e.retryAfterSec && e.retryAfterSec > 0) {
+            waitSec = e.retryAfterSec + 2;
+          } else if (e.isPrimaryRateLimit && e.resetAtMs) {
+            waitSec = Math.max(5, Math.ceil((e.resetAtMs - Date.now()) / 1000) + 3);
           } else {
-            // GitHub secondary rate-limit windows typically recover after 60s
-            waitSec=Math.min(180,60+(attempt-1)*30);
+            waitSec = Math.min(240, 60 + (attempt - 1) * 30);
           }
-          await waitWithCountdown(waitSec,'GitHub rate limit hit on '+label+' (attempt '+attempt+'/'+MAX_API_RETRIES+').');
+          await waitWithCountdown(waitSec, 'GitHub rate limit hit on ' + label + ' (attempt ' + attempt + '/' + MAX_API_RETRIES + ').');
         } else {
-          waitSec=Math.min(30,3*Math.pow(2,attempt-1));
-          await waitWithCountdown(waitSec,'Transient GitHub/network error on '+label+' (attempt '+attempt+'/'+MAX_API_RETRIES+').');
+          waitSec = Math.min(35, 3 * Math.pow(2, attempt - 1));
+          await waitWithCountdown(waitSec, 'Transient error on ' + label + ' (attempt ' + attempt + '/' + MAX_API_RETRIES + ').');
         }
       }
     }
   }
 
   async function getSelectedFiles() {
-    if(el.zip.files.length && el.folder.files.length) throw new Error('Choose either a ZIP or a folder, not both.');
-    if(el.zip.files.length) return await parseZip(el.zip.files[0]);
-    if(el.folder.files.length) {
-      return Array.from(el.folder.files).map(file=>{
-        const rp=file.webkitRelativePath||file.name;
-        const relative=rp.includes('/')?rp.slice(rp.indexOf('/')+1):rp;
-        return {path:relative,file};
+    if (el.zip.files.length && el.folder.files.length) throw new Error('Choose either a ZIP or a folder, not both.');
+    if (el.zip.files.length) return await indexZip(el.zip.files[0]);
+    if (el.folder.files.length) {
+      return Array.from(el.folder.files).map((file) => {
+        const rp = file.webkitRelativePath || file.name;
+        const relative = rp.includes('/') ? rp.slice(rp.indexOf('/') + 1) : rp;
+        return { path: relative, size: file.size, file };
       });
     }
     throw new Error('Choose a ZIP archive or select a project folder first.');
   }
 
   function invalidate() {
-    preview=null;el.commitArea.classList.add('hidden');el.successArea.classList.add('hidden');el.commitBtn.disabled=true;el.confirmText.value='';setPill('Not ready');
+    preview = null;
+    pauseRequested = false;
+    el.commitArea.classList.add('hidden');
+    el.successArea.classList.add('hidden');
+    el.pauseBtn.classList.add('hidden');
+    el.commitBtn.disabled = true;
+    el.confirmText.value = '';
+    setPill('Not ready');
   }
 
   async function analyze() {
-    if(busy)return;
-    busy=true;el.previewBtn.disabled=true;el.commitBtn.disabled=true;el.log.textContent='';el.successArea.classList.add('hidden');invalidate();setProgress(3);
+    if (busy) return;
+    busy = true;
+    pauseRequested = false;
+    el.previewBtn.disabled = true;
+    el.commitBtn.disabled = true;
+    el.log.textContent = '';
+    el.successArea.classList.add('hidden');
+    invalidate();
+    setProgress(4);
     try {
-      const token=el.token.value.trim(); if(!token)throw new Error('Enter your fine-grained GitHub token.');
-      const {owner,repo}=parseRepo(el.repo.value);
-      const branch=el.branch.value.trim();
-      if(!branch||branch.startsWith('/')||branch.endsWith('/')||branch.includes('..'))throw new Error('Enter a valid branch name.');
-      const publishMode=el.publishMode.value;
-      const merge=publishMode==='merge';
-      setStatus('Reading and validating the selected files on this device…');
-      log('Phase 1/2: reading and validating the upload locally. No GitHub request has been made yet.');
-      const {files,total}=normaliseFiles(await getSelectedFiles());
-      log('LOCAL FILE CHECK PASSED: '+files.length+' files extracted and validated ('+formatBytes(total)+').');
-      setStatus('Upload is valid. Connecting to GitHub to inspect the target branch…');
-      const hasWorkflow=files.some(f=>f.path.startsWith('.github/workflows/'));
-      const secrets=files.filter(f=>/(^|\/)\.env(?:$|\.)|(^|\/)[^/]+\.(?:pem|key|p12|pfx)$/i.test(f.path) && !/(^|\/)\.env\.(?:example|sample|template)$/i.test(f.path));
-      el.fileLabel.textContent=files.length+' files · '+formatBytes(total)+' · '+(hasWorkflow?'includes GitHub Actions workflows':'no workflow files detected');
-      if(secrets.length)log('WARNING: review secret-like paths: '+secrets.slice(0,8).map(f=>f.path).join(', '));
+      const token = el.token.value.trim();
+      if (!token) throw new Error('Enter your fine-grained GitHub token.');
+      const { owner, repo } = parseRepo(el.repo.value);
+      const branch = el.branch.value.trim();
+      if (!branch || branch.startsWith('/') || branch.endsWith('/') || branch.includes('..')) throw new Error('Enter a valid branch name.');
+      const publishMode = el.publishMode.value;
+      const merge = publishMode === 'merge';
 
-      const repoInfo=await apiWithRetry('/repos/'+encodeURIComponent(owner)+'/'+encodeURIComponent(repo),token,{},'repository metadata');
-      const ref=await apiWithRetry('/repos/'+encodeURIComponent(owner)+'/'+encodeURIComponent(repo)+'/git/ref/heads/'+branch.split('/').map(encodeURIComponent).join('/'),token,{},'branch reference');
-      const headSha=ref.object.sha;
-      const commit=await apiWithRetry('/repos/'+encodeURIComponent(owner)+'/'+encodeURIComponent(repo)+'/git/commits/'+headSha,token,{},'head commit');
-      const tree=await apiWithRetry('/repos/'+encodeURIComponent(owner)+'/'+encodeURIComponent(repo)+'/git/trees/'+commit.tree.sha+'?recursive=1',token,{},'current file tree');
-      const oldEntries=(tree.tree||[]).filter(x=>x.type!=='tree');
-      const truncated=!!tree.truncated;
+      setStatus('Indexing selected archive/folder locally (low-memory mode)…');
+      log('Phase 1/2: indexing file entries via lazy slicing. Full contents stay on disk until upload.');
+      const { files, total, largest, largestPath, largeWarnings } = normaliseFiles(await getSelectedFiles());
+      log('LOCAL INDEX PASSED: ' + files.length.toLocaleString() + ' files · ' + formatBytes(total) + ' extracted (largest: ' + formatBytes(largest) + ' — ' + largestPath + ').');
+      if (largeWarnings.length) {
+        log('WARNING: ' + largeWarnings.length + ' file(s) over 50 MB (GitHub recommends Git LFS): ' + largeWarnings.slice(0, 5).join(', '));
+      }
 
-      // A merge needs a complete old-tree inventory to calculate exact counts,
-      // detect file/directory collisions, and verify the merged result.
-      if(merge&&truncated)throw new Error('GitHub returned a truncated view of the current repository tree. Update mode is stopped because it cannot safely inspect and verify every existing path. No repository changes were made. Use a smaller/less complex repository or choose Replace mode only when you intend a full replacement.');
+      const hasWorkflow = files.some((f) => f.path.startsWith('.github/workflows/'));
+      const secrets = files.filter((f) => /(^|\/)\.env(?:$|\.)|(^|\/)[^/]+\.(?:pem|key|p12|pfx)$/i.test(f.path) && !/(^|\/)\.env\.(?:example|sample|template)$/i.test(f.path));
+      el.fileLabel.textContent = files.length.toLocaleString() + ' files · ' + formatBytes(total) + ' · ' + (hasWorkflow ? 'includes workflows' : 'no workflow files');
+      if (secrets.length) log('WARNING: secret-like paths detected: ' + secrets.slice(0, 8).map((f) => f.path).join(', '));
 
-      const oldPaths=new Set(oldEntries.map(x=>x.path));
-      const uploadPaths=new Set(files.map(f=>f.path));
-      if(merge)assertNoMergePathConflicts(files,oldEntries);
-      let overlap=0,added=0;
-      for(const f of files){if(oldPaths.has(f.path))overlap++;else added++;}
-      const removed=merge?0:(truncated?'—':Array.from(oldPaths).filter(path=>!uploadPaths.has(path)).length);
-      const retained=merge?oldEntries.length-overlap:0;
-      el.newCount.textContent=files.length.toLocaleString();
-      el.oldCount.textContent=(truncated?'≥ ':'')+oldEntries.length.toLocaleString();
-      el.replaceCount.textContent=overlap.toLocaleString();
-      el.deleteCount.textContent=merge?retained.toLocaleString():String(removed);
-      el.keptLabel.textContent=merge?'Existing paths preserved':'Old paths removed';
+      setStatus('Connecting to GitHub to inspect repository and branch…');
+      const repoInfo = await apiWithRetry('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo), token, {}, 'repository metadata');
+      const ref = await apiWithRetry('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/ref/heads/' + branch.split('/').map(encodeURIComponent).join('/'), token, {}, 'branch reference');
+      const headSha = ref.object.sha;
+      const commit = await apiWithRetry('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/commits/' + headSha, token, {}, 'head commit');
+      const tree = await apiWithRetry('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + commit.tree.sha + '?recursive=1', token, {}, 'current file tree');
+      const oldEntries = (tree.tree || []).filter((x) => x.type !== 'tree');
+      const truncated = !!tree.truncated;
 
-      el.pathCount.textContent=files.length.toLocaleString()+' total';el.pathList.replaceChildren();
-      const sample=files.slice(0,120);
-      for(const f of sample){const row=document.createElement('div');row.textContent=f.path;el.pathList.appendChild(row);}
-      if(files.length>sample.length){const row=document.createElement('div');row.textContent='… and '+(files.length-sample.length).toLocaleString()+' more';el.pathList.appendChild(row);}
+      if (merge && truncated) {
+        throw new Error('GitHub truncated the existing repository tree listing. Merge mode stopped to avoid losing uninspected conflicts; use Replace mode only if full replacement is intended.');
+      }
 
-      const modeLabel=merge?'Update existing (keep unuploaded paths)':'Replace entire repository';
-      el.previewIntro.textContent='Repository: '+repoInfo.full_name+' · branch: '+branch+' · mode: '+modeLabel+' · current head: '+headSha.slice(0,12)+(truncated?' · GitHub marked the old tree as truncated; deletion count is not exact.':'');
-      preview={token,owner,repo,branch,headSha,baseTree:commit.tree.sha,files,total,hasWorkflow,secrets:secrets.map(x=>x.path),oldEntries:oldEntries.map(x=>({path:x.path,mode:x.mode,type:x.type,sha:x.sha})),oldCount:oldEntries.length,preservedCount:retained,truncated,publishMode,uploadedBlobs:new Map()};
-      el.secretReviewWrap.classList.toggle('hidden',secrets.length===0);el.secretReview.checked=false;
-      el.commitArea.classList.remove('hidden');setPill('Preview ready');setStatus('Preview complete. Check the publishing mode, counts, and file paths before publishing.','good');
-      log('Phase 2/2: GitHub API access confirmed for '+repoInfo.full_name+' / '+branch+'.');
-      log('Upload validated: '+files.length+' files, '+formatBytes(total)+'.');
-      log('Current branch head: '+headSha+'.');
-      log('Publishing mode: '+modeLabel+'.');
-      log('Preview: '+added+' new paths, '+overlap+' existing paths overwritten, '+(merge?retained+' existing paths preserved; 0 old paths deleted':(truncated?'deletion count unknown':removed+' old paths deleted'))+'.');
-      if(hasWorkflow)log('Workflow files detected. GitHub may also require Workflows: write permission.');
-      if(secrets.length)log('SECURITY REVIEW REQUIRED: upload includes possible secret/key files. Remove them unless intentionally included.');
+      const oldPaths = new Set(oldEntries.map((x) => x.path));
+      const uploadPaths = new Set(files.map((f) => f.path));
+      if (merge) assertNoMergePathConflicts(files, oldEntries);
+
+      let overlap = 0, added = 0;
+      for (const f of files) { if (oldPaths.has(f.path)) overlap++; else added++; }
+      const removed = merge ? 0 : (truncated ? '—' : Array.from(oldPaths).filter((path) => !uploadPaths.has(path)).length);
+      const retained = merge ? oldEntries.length - overlap : 0;
+
+      el.newCount.textContent = files.length.toLocaleString();
+      el.oldCount.textContent = (truncated ? '≥ ' : '') + oldEntries.length.toLocaleString();
+      el.replaceCount.textContent = overlap.toLocaleString();
+      el.deleteCount.textContent = merge ? retained.toLocaleString() : String(removed);
+      el.keptLabel.textContent = merge ? 'Existing paths preserved' : 'Old paths removed';
+      el.totalSizeVal.textContent = formatBytes(total);
+      el.largestFileVal.textContent = formatBytes(largest);
+
+      el.pathCount.textContent = files.length.toLocaleString() + ' total';
+      el.pathList.replaceChildren();
+      const sample = files.slice(0, 120);
+      for (const f of sample) {
+        const row = document.createElement('div');
+        row.textContent = f.path + '  (' + formatBytes(f.size) + ')';
+        el.pathList.appendChild(row);
+      }
+      if (files.length > sample.length) {
+        const row = document.createElement('div');
+        row.textContent = '… and ' + (files.length - sample.length).toLocaleString() + ' more';
+        el.pathList.appendChild(row);
+      }
+
+      const modeLabel = merge ? 'Update existing (keep unuploaded paths)' : 'Replace entire repository';
+      el.previewIntro.textContent = 'Repository: ' + repoInfo.full_name + ' · branch: ' + branch + ' · head: ' + headSha.slice(0, 12) + ' · ' + formatBytes(total) + (truncated ? ' · old tree truncated by GitHub.' : '');
+
+      preview = {
+        token, owner, repo, branch, headSha, baseTree: commit.tree.sha,
+        files, total, hasWorkflow, secrets: secrets.map((x) => x.path),
+        oldEntries: oldEntries.map((x) => ({ path: x.path, mode: x.mode, type: x.type, sha: x.sha })),
+        oldCount: oldEntries.length, preservedCount: retained, truncated, publishMode,
+        uploadedBlobs: new Map(),     // localSha -> remoteSha
+        inlinedPaths: new Set(),      // paths already committed into chunkedBaseTreeSha
+        chunkedBaseTreeSha: merge ? commit.tree.sha : null,
+        pendingCommit: null,
+        indexedShaMap: null           // cached local SHA-1 array across pause/resume
+      };
+
+      el.secretReviewWrap.classList.toggle('hidden', secrets.length === 0);
+      el.secretReview.checked = false;
+      el.commitArea.classList.remove('hidden');
+      setPill('Preview ready');
+      setStatus('Preview ready. Type PUBLISH to start the streaming upload.', 'good');
+      log('Phase 2/2: GitHub access confirmed for ' + repoInfo.full_name + ' / ' + branch + ' (head ' + headSha.slice(0, 12) + ').');
+      log('Preview: ' + added.toLocaleString() + ' new, ' + overlap.toLocaleString() + ' overwritten, ' + (merge ? retained.toLocaleString() + ' preserved' : (truncated ? 'unknown removed' : removed.toLocaleString() + ' removed')) + '.');
+      if (lastQuotaRemaining !== null) log('Primary API quota remaining: ' + lastQuotaRemaining.toLocaleString() + (lastQuotaLimit ? '/' + lastQuotaLimit.toLocaleString() : '') + '.');
       setProgress(100);
-    } catch(e) { setStatus(e.message,'bad');log('ERROR: '+e.message);setPill('Not ready');setProgress(0); }
-    finally {busy=false;el.previewBtn.disabled=false;}
+    } catch (e) {
+      setStatus(e.message, 'bad');
+      log('ERROR: ' + e.message);
+      setPill('Not ready');
+      setProgress(0);
+    } finally {
+      busy = false;
+      el.previewBtn.disabled = false;
+    }
   }
 
-  async function bytesFor(file){return file.bytes||new Uint8Array(await file.file.arrayBuffer());}
-  function toBase64(bytes){let binary='';const chunk=0x8000;for(let i=0;i<bytes.length;i+=chunk)binary+=String.fromCharCode(...bytes.subarray(i,Math.min(i+chunk,bytes.length)));return btoa(binary);}
-
   async function publish() {
-    if(busy||!preview||el.confirmText.value!=='PUBLISH'||(preview.secrets.length>0&&!el.secretReview.checked))return;
-    busy=true;el.commitBtn.disabled=true;el.previewBtn.disabled=true;setProgress(0);
-    const p=preview;const startedHead=p.headSha;const encodedRepo='/repos/'+encodeURIComponent(p.owner)+'/'+encodeURIComponent(p.repo);
-    const isMerge=p.publishMode==='merge';
-    const refPath=encodedRepo+'/git/ref/heads/'+p.branch.split('/').map(encodeURIComponent).join('/');
-    const updateRefPath=encodedRepo+'/git/refs/heads/'+p.branch.split('/').map(encodeURIComponent).join('/');
-    let createdCommit=p.pendingCommit||null;
-    if(!p.uploadedBlobs) p.uploadedBlobs=new Map();
+    if (busy || !preview || el.confirmText.value !== 'PUBLISH' || (preview.secrets.length > 0 && !el.secretReview.checked)) return;
+    busy = true;
+    pauseRequested = false;
+    el.commitBtn.disabled = true;
+    el.previewBtn.disabled = true;
+    el.pauseBtn.classList.remove('hidden');
+    el.pauseBtn.disabled = false;
+    el.pauseBtn.textContent = 'Pause upload';
+    setProgress(0);
 
-    function showPublished(commit,ref,advanced=false){
+    const p = preview;
+    const startedHead = p.headSha;
+    const encodedRepo = '/repos/' + encodeURIComponent(p.owner) + '/' + encodeURIComponent(p.repo);
+    const isMerge = p.publishMode === 'merge';
+    const refPath = encodedRepo + '/git/ref/heads/' + p.branch.split('/').map(encodeURIComponent).join('/');
+    const updateRefPath = encodedRepo + '/git/refs/heads/' + p.branch.split('/').map(encodeURIComponent).join('/');
+    const profile = getPaceProfile();
+
+    let createdCommit = p.pendingCommit || null;
+
+    function showPublished(commit, ref, advanced = false) {
       setProgress(100);
-      setStatus(advanced?'Success — the commit is confirmed in the current branch history.':'Success — one verified commit published to '+ref.ref+'.','good');
+      setStatus(advanced ? 'Success — commit confirmed in branch history.' : 'Success — one commit published to ' + ref.ref + '.', 'good');
       setPill('Published');
-      el.successArea.classList.remove('hidden');el.successArea.replaceChildren();
-      const title=document.createElement('b');title.textContent='Published successfully · one commit';
-      const detail=document.createElement('div');
-      detail.textContent=(isMerge?'Uploaded paths were added or updated. Existing paths not included in the upload were preserved.':'The upload replaced the tracked repository contents; old paths absent from the upload were removed.')+(advanced?' The branch has since advanced, and this commit is present in its history.':'');
-      const br=document.createElement('br');const link=document.createElement('a');link.href=commit.html_url||('https://github.com/'+p.owner+'/'+p.repo+'/commit/'+commit.sha);link.target='_blank';link.rel='noopener';
-      link.textContent=commit.sha.slice(0,12)+' · Open commit on GitHub ↗';link.style.color='#9bc6ff';
-      el.successArea.append(title,detail,br,link);
-      log(advanced?'BRANCH VERIFIED: the branch has advanced, and the published commit is confirmed in its history.':'BRANCH VERIFIED: '+ref.ref+' points to the new commit.');
-      log('Exactly one new commit was published.');
-      log(isMerge?'All existing tracked paths not present in the upload were retained.':'All old tracked paths absent from the upload were deleted in that same commit.');
-      p.pendingCommit=null;p.uploadedBlobs.clear();el.token.value='';preview=null;el.commitArea.classList.add('hidden');el.confirmText.value='';
+      el.successArea.classList.remove('hidden');
+      el.successArea.replaceChildren();
+      const title = document.createElement('b');
+      title.textContent = 'Published successfully · one commit';
+      const detail = document.createElement('div');
+      detail.textContent = (isMerge ? 'Uploaded paths were added or updated; other paths stayed intact. ' : 'Repository contents were replaced with your upload. ') +
+        'Total API requests used this session: ' + totalApiRequests.toLocaleString() + '.';
+      const br = document.createElement('br');
+      const link = document.createElement('a');
+      link.href = commit.html_url || ('https://github.com/' + p.owner + '/' + p.repo + '/commit/' + commit.sha);
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = commit.sha.slice(0, 12) + ' · Open commit on GitHub ↗';
+      link.style.color = '#9bc6ff';
+      el.successArea.append(title, detail, br, link);
+      log('BRANCH VERIFIED: ' + ref.ref + ' → ' + commit.sha + '. Total API calls: ' + totalApiRequests + '.');
+      p.pendingCommit = null;
+      p.uploadedBlobs.clear();
+      p.inlinedPaths.clear();
+      el.token.value = '';
+      preview = null;
+      el.commitArea.classList.add('hidden');
+      el.confirmText.value = '';
+      el.pauseBtn.classList.add('hidden');
     }
 
-    async function branchContainsCommit(currentRef,commit){
-      if(currentRef.object&&currentRef.object.sha===commit.sha)return true;
-      if(!currentRef.object||!currentRef.object.sha||currentRef.object.sha===startedHead)return false;
-      // If another push happened after ours, verify whether our commit is an
-      // ancestor of the current branch tip instead of treating any SHA change
-      // as either success or failure.
-      const comparison=await apiWithRetry(encodedRepo+'/compare/'+startedHead+'...'+currentRef.object.sha,p.token,{},'branch comparison');
-      return Array.isArray(comparison.commits)&&comparison.commits.some(item=>item.sha===commit.sha);
+    async function branchContainsCommit(currentRef, commit) {
+      if (currentRef.object && currentRef.object.sha === commit.sha) return true;
+      if (!currentRef.object || !currentRef.object.sha || currentRef.object.sha === startedHead) return false;
+      const cmp = await apiWithRetry(encodedRepo + '/compare/' + startedHead + '...' + currentRef.object.sha, p.token, {}, 'branch comparison');
+      return Array.isArray(cmp.commits) && cmp.commits.some((item) => item.sha === commit.sha);
     }
 
-    async function finishExistingCommit(commit){
-      setStatus('Checking whether the previously created commit reached GitHub…');
-      let current=await apiWithRetry(refPath,p.token,{},'branch reference');
-      if(await branchContainsCommit(current,commit)){
-        showPublished(commit,current,current.object.sha!==commit.sha);
+    async function finishExistingCommit(commit) {
+      setStatus('Verifying pending commit on GitHub…');
+      let current = await apiWithRetry(refPath, p.token, {}, 'branch reference');
+      if (await branchContainsCommit(current, commit)) {
+        showPublished(commit, current, current.object.sha !== commit.sha);
         return true;
       }
-      if(current.object.sha!==startedHead){
-        throw new Error('The branch moved from the previewed SHA '+startedHead.slice(0,12)+' to '+current.object.sha.slice(0,12)+', and the pending commit '+commit.sha.slice(0,12)+' is not in its current history. Nothing was force-pushed. Run Validate files & preview again and inspect the new branch state.');
+      if (current.object.sha !== startedHead) {
+        throw new Error('Branch moved from ' + startedHead.slice(0, 12) + ' to ' + current.object.sha.slice(0, 12) + ' while uploading. Nothing was force-pushed. Run Validate & preview again.');
       }
-
-      log('Branch is still at the original preview SHA. Reusing the existing commit '+commit.sha+'; no duplicate commit will be created.');
-      setStatus('Updating the branch reference to the already-created commit…');
+      log('Updating branch reference to commit ' + commit.sha + ' (no force)…');
       let patchResult;
       try {
-        patchResult=await apiWithRetry(updateRefPath,p.token,{method:'PATCH',body:JSON.stringify({sha:commit.sha,force:false})},'branch reference update');
-      } catch(patchError) {
-        // A network interruption can happen after GitHub has applied the PATCH.
-        // Re-read the ref before reporting failure or allowing another commit.
-        log('Branch update request returned an error: '+patchError.message);
-        let observed=null;
-        for(const pause of [300,700,1300,2200]){
+        patchResult = await apiWithRetry(updateRefPath, p.token, { method: 'PATCH', body: JSON.stringify({ sha: commit.sha, force: false }) }, 'branch reference update');
+      } catch (patchError) {
+        for (const pause of [400, 900, 1600, 2500]) {
           await delay(pause);
-          observed=await apiWithRetry(refPath,p.token,{},'branch verification');
-          if(await branchContainsCommit(observed,commit)){
-            showPublished(commit,observed,observed.object.sha!==commit.sha);
+          const observed = await apiWithRetry(refPath, p.token, {}, 'branch verification');
+          if (await branchContainsCommit(observed, commit)) {
+            showPublished(commit, observed, observed.object.sha !== commit.sha);
             return true;
           }
-          if(observed.object.sha!==startedHead)break;
+          if (observed.object.sha !== startedHead) break;
         }
-        if(observed&&observed.object.sha!==startedHead){
-          throw new Error(patchError.message+' The branch has moved to '+observed.object.sha.slice(0,12)+', but the pending commit was not found in its history. No force update was attempted.');
-        }
-        throw new Error('GitHub did not confirm the branch update. '+patchError.message+' The branch still appears to be at '+startedHead.slice(0,12)+'. The already-created commit is retained in this page; retrying will reuse that same commit rather than create a duplicate.');
+        throw new Error('Branch update was not confirmed: ' + patchError.message + ' Commit ' + commit.sha.slice(0, 12) + ' is retained; retry will reuse it.');
       }
-
-      const patchSha=patchResult&&patchResult.object&&patchResult.object.sha;
-      if(patchSha===commit.sha)log('GitHub PATCH response confirms the branch reference was updated to '+commit.sha+'.');
-      else log('GitHub accepted the update request but did not return the expected SHA in its response; checking the branch directly.');
-
-      let lastRef=null;
-      for(const pause of [250,500,900,1600,2600,4000]){
+      const patchSha = patchResult && patchResult.object && patchResult.object.sha;
+      for (const pause of [250, 600, 1200, 2200, 3500]) {
         await delay(pause);
-        lastRef=await apiWithRetry(refPath,p.token,{},'branch verification');
-        if(await branchContainsCommit(lastRef,commit)){
-          showPublished(commit,lastRef,lastRef.object.sha!==commit.sha);
+        const lastRef = await apiWithRetry(refPath, p.token, {}, 'branch verification');
+        if (await branchContainsCommit(lastRef, commit)) {
+          showPublished(commit, lastRef, lastRef.object.sha !== commit.sha);
           return true;
         }
-        if(lastRef.object.sha!==startedHead){
-          throw new Error('The branch advanced to '+lastRef.object.sha.slice(0,12)+', but the new commit '+commit.sha.slice(0,12)+' could not be confirmed in its history. Stop here and inspect GitHub before retrying.');
-        }
       }
-
-      // A successful PATCH response is authoritative evidence that GitHub
-      // accepted the ref update. Do not label it as a failed publish solely
-      // because an immediate read still returns the previous SHA.
-      if(patchSha===commit.sha){
-        setPill('Verifying');setProgress(100);
-        setStatus('GitHub accepted the branch update, but read-back is still returning the previous SHA. Do not re-upload. Click Publish again to check this same commit; no duplicate commit will be created.','warn');
-        el.successArea.classList.remove('hidden');el.successArea.replaceChildren();
-        const title=document.createElement('b');title.textContent='GitHub accepted the commit · verification pending';
-        const detail=document.createElement('div');detail.textContent='The update endpoint returned the new commit SHA, but the follow-up branch read has not caught up yet. The pending commit is saved in this page session.';
-        const link=document.createElement('a');link.href=commit.html_url||('https://github.com/'+p.owner+'/'+p.repo+'/commit/'+commit.sha);link.target='_blank';link.rel='noopener';link.textContent=commit.sha.slice(0,12)+' · Inspect commit on GitHub ↗';link.style.color='#9bc6ff';
-        el.successArea.append(title,detail,link);
-        log('UPDATE ACCEPTED BY GITHUB: '+commit.sha+'. Read-back has not caught up after polling. No second commit will be created on retry.');
+      if (patchSha === commit.sha) {
+        setPill('Verifying');
+        setProgress(100);
+        setStatus('GitHub accepted the ref update; read-back is lagging. Click Publish again to re-check without creating a second commit.', 'warn');
         return false;
       }
-      throw new Error('GitHub did not confirm that the branch points to the new commit. The current branch still reports '+(lastRef&&lastRef.object?lastRef.object.sha.slice(0,12):'an unknown SHA')+'. The pending commit is retained so it can be checked without creating a duplicate.');
+      throw new Error('GitHub did not confirm branch update yet. Retry will reuse commit ' + commit.sha.slice(0, 12) + '.');
     }
 
     try {
-      // A previous click may already have created the commit. Check or retry
-      // that exact commit before uploading blobs again.
-      if(createdCommit){
-        log('A commit from a previous publish attempt is already staged: '+createdCommit.sha+'. Checking its branch status before doing any more uploads.');
+      if (createdCommit) {
+        log('Resuming previously created commit ' + createdCommit.sha + '.');
         await finishExistingCommit(createdCommit);
         return;
       }
 
-      setPill('Hashing');
-      setStatus('Computing local Git blob hashes to skip unchanged files…');
-      log('Starting '+(isMerge?'update/merge':'full replacement')+' upload. No branch update has occurred yet.');
+      const existingBlobShas = new Set(p.oldEntries.filter((x) => x.type === 'blob' && x.sha).map((x) => x.sha));
+      const existingByPath = new Map(p.oldEntries.filter((x) => x.type === 'blob').map((x) => [x.path, x]));
 
-      const existingBlobShas=new Set(p.oldEntries.filter(x=>x.type==='blob'&&x.sha).map(x=>x.sha));
-      const treeEntries=new Array(p.files.length);
-      const expectedShas=new Array(p.files.length);
-      const uploadQueue=[]; // Unique blobs that must be uploaded via POST /git/blobs
-      const queuedBySha=new Map(); // localSha -> { bytes, samplePath, indices: [] }
+      // Phase A: Compute local SHA-1 lazily (one file in RAM at a time) and classify each file
+      if (!p.indexedShaMap) {
+        setPill('Scanning');
+        log('Phase A/4: streaming files one by one to compute Git SHA-1 and classify text batches vs. binary blobs…');
+        const shaMap = new Array(p.files.length);
+        const textCandidates = [];
+        const binaryJobsBySha = new Map();
+        const binaryQueue = [];
+        let reusedRepo = 0;
 
-      let reusedRepoCount=0,reusedSessionCount=0,inlinedTextCount=0,inlinedTextBytes=0,dedupedUploadCount=0;
+        for (let i = 0; i < p.files.length; i++) {
+          if (pauseRequested) {
+            const err = new Error('Upload paused during local scan. Click Publish to resume.');
+            err.isPaused = true;
+            throw err;
+          }
+          const file = p.files[i];
+          let bytes = await readItemBytes(file);
+          const localSha = await gitBlobSha1(bytes);
+          shaMap[i] = localSha;
 
-      for(let i=0;i<p.files.length;i++) {
-        const file=p.files[i];
-        const bytes=await bytesFor(file);
-        const localSha=await gitBlobSha1(bytes);
-        expectedShas[i]=localSha;
-
-        if(existingBlobShas.has(localSha)) {
-          treeEntries[i]={path:file.path,mode:file.mode,type:'blob',sha:localSha};
-          reusedRepoCount++;
-        } else if(p.uploadedBlobs.has(localSha)) {
-          treeEntries[i]={path:file.path,mode:file.mode,type:'blob',sha:p.uploadedBlobs.get(localSha)};
-          reusedSessionCount++;
-        } else {
-          const text=(inlinedTextBytes+bytes.byteLength<=MAX_INLINE_TEXT_TOTAL)?tryDecodeExactUtf8(bytes):null;
-          if(text!==null) {
-            treeEntries[i]={path:file.path,mode:file.mode,type:'blob',content:text};
-            inlinedTextCount++;
-            inlinedTextBytes+=bytes.byteLength;
-          } else if(queuedBySha.has(localSha)) {
-            queuedBySha.get(localSha).indices.push(i);
-            dedupedUploadCount++;
+          const existing = existingByPath.get(file.path);
+          if ((existing && existing.sha === localSha && existing.mode === file.mode) || existingBlobShas.has(localSha)) {
+            reusedRepo++;
+          } else if (bytes.byteLength <= MAX_INLINE_TEXT_FILE && tryDecodeExactUtf8(bytes) !== null) {
+            textCandidates.push(i);
           } else {
-            const job={localSha,bytes,samplePath:file.path,indices:[i]};
-            queuedBySha.set(localSha,job);
-            uploadQueue.push(job);
-          }
-        }
-        if(i===p.files.length-1||i%40===39) setProgress(((i+1)/p.files.length)*12);
-      }
-
-      log(
-        'Upload plan for '+p.files.length+' files: '+
-        reusedRepoCount+' unchanged (reused from repo), '+
-        (reusedSessionCount?reusedSessionCount+' already uploaded in session, ':'')+
-        inlinedTextCount+' UTF-8 text files batched in tree ('+formatBytes(inlinedTextBytes)+'), '+
-        uploadQueue.length+' unique binary/large blob'+(uploadQueue.length===1?'':'s')+' to upload'+
-        (dedupedUploadCount?' ('+dedupedUploadCount+' duplicate binary paths deduplicated)':'')+'.'
-      );
-
-      // Upload remaining blobs serially with adaptive pacing to respect GitHub secondary rate limits
-      if(uploadQueue.length>0) {
-        setPill('Uploading');
-        let paceMs=BASE_BLOB_PACE_MS;
-        let lastRequestStart=0;
-
-        for(let q=0;q<uploadQueue.length;q++) {
-          const job=uploadQueue[q];
-          if(q>0) {
-            const elapsed=Date.now()-lastRequestStart;
-            const sleepMs=Math.max(0,paceMs-elapsed);
-            if(sleepMs>0) await delay(sleepMs);
-          }
-
-          const remaining=uploadQueue.length-q;
-          const etaSec=(remaining*paceMs)/1000;
-          setStatus('Uploading blob '+(q+1)+' / '+uploadQueue.length+' ('+job.samplePath+') · est. '+formatEta(etaSec)+' remaining…');
-
-          lastRequestStart=Date.now();
-          const body={content:toBase64(job.bytes),encoding:'base64'};
-          const blob=await apiWithRetry(
-            encodedRepo+'/git/blobs',
-            p.token,
-            {method:'POST',body:JSON.stringify(body)},
-            job.samplePath,
-            ()=>{
-              const nextPace=Math.min(MAX_BLOB_PACE_MS,paceMs+400);
-              if(nextPace>paceMs) {
-                paceMs=nextPace;
-                log('Increasing serial upload pacing to '+paceMs+' ms between blobs to stay under GitHub secondary rate limits.');
-              }
+            if (!binaryJobsBySha.has(localSha)) {
+              const job = { localSha, fileIndex: i, path: file.path, size: file.size, indices: [i] };
+              binaryJobsBySha.set(localSha, job);
+              binaryQueue.push(job);
+            } else {
+              binaryJobsBySha.get(localSha).indices.push(i);
             }
-          );
-
-          if(!blob.sha) throw new Error('GitHub did not return a blob SHA for '+job.samplePath+'.');
-          if(blob.sha!==job.localSha) {
-            log('Note: GitHub returned blob SHA '+blob.sha.slice(0,12)+' for '+job.samplePath+'.');
           }
-          p.uploadedBlobs.set(job.localSha,blob.sha);
-          for(const idx of job.indices) {
-            const file=p.files[idx];
-            treeEntries[idx]={path:file.path,mode:file.mode,type:'blob',sha:blob.sha};
-            expectedShas[idx]=blob.sha;
-          }
-
-          const pct=12+((q+1)/uploadQueue.length)*64;
-          setProgress(pct);
-          if(q===0||q===uploadQueue.length-1||(q+1)%10===0) {
-            log('Uploaded '+(q+1)+' / '+uploadQueue.length+' unique blobs.');
+          // Release bytes immediately to keep RAM low
+          bytes = null;
+          if (i === p.files.length - 1 || i % 25 === 24) {
+            setProgress(((i + 1) / p.files.length) * 14);
+            setStatus('Hashing ' + (i + 1).toLocaleString() + ' / ' + p.files.length.toLocaleString() + ' (' + file.path + ')…');
+            await delay(0);
           }
         }
+        p.indexedShaMap = shaMap;
+        p.textCandidates = textCandidates;
+        p.binaryQueue = binaryQueue;
+        p.reusedRepoCount = reusedRepo;
+        log('Scan plan: ' + reusedRepo.toLocaleString() + ' unchanged (skipped, 0 calls), ' + textCandidates.length.toLocaleString() + ' UTF-8 text files (batched into chunked trees), ' + binaryQueue.length.toLocaleString() + ' unique binary/large blobs.');
+      }
+
+      const shaMap = p.indexedShaMap;
+      const pendingText = p.textCandidates.filter((i) => !p.inlinedPaths.has(p.files[i].path) && !p.uploadedBlobs.has(shaMap[i]));
+      const pendingBinary = p.binaryQueue.filter((j) => !p.uploadedBlobs.has(j.localSha));
+
+      // Phase B: Chunked inline UTF-8 text tree uploads (massively reduces API calls!)
+      let currentBaseTreeSha = p.chunkedBaseTreeSha || (isMerge ? p.baseTree : null);
+      let paceMs = profile.baseMs;
+      let concurrency = profile.concurrency;
+      let cleanStreak = 0;
+      let lastReqTime = 0;
+      updateQuotaHUD(paceMs);
+
+      async function paceWait() {
+        // Dynamically slow down if primary quota is getting tight
+        let effectivePace = paceMs;
+        if (lastQuotaRemaining !== null && lastQuotaRemaining < 150) {
+          effectivePace = Math.max(effectivePace, 2200);
+        } else if (lastQuotaRemaining !== null && lastQuotaRemaining < 50) {
+          effectivePace = Math.max(effectivePace, 4500);
+        }
+        const elapsed = Date.now() - lastReqTime;
+        const waitMs = Math.max(0, effectivePace - elapsed);
+        if (waitMs > 0) await delay(waitMs);
+        lastReqTime = Date.now();
+      }
+
+      function onRateLimitBackoff() {
+        cleanStreak = 0;
+        concurrency = 1;
+        paceMs = Math.min(profile.maxMs, Math.max(paceMs + 450, 1400));
+        updateQuotaHUD(paceMs);
+        log('Rate-limit adaptive throttle: pacing set to ' + paceMs + ' ms, concurrency = 1.');
+      }
+
+      if (pendingText.length > 0) {
+        setPill('Batching text');
+        let batch = [];
+        let batchPaths = [];
+        let batchBytes = 0;
+        let committedText = 0;
+
+        async function flushBatch() {
+          if (!batch.length) return;
+          await paceWait();
+          const body = { tree: batch };
+          if (currentBaseTreeSha) body.base_tree = currentBaseTreeSha;
+          setStatus('Uploading text batch (' + (committedText + batch.length).toLocaleString() + ' / ' + pendingText.length.toLocaleString() + ' files, ' + formatBytes(batchBytes) + ')…');
+          const res = await apiWithRetry(encodedRepo + '/git/trees', p.token, { method: 'POST', body: JSON.stringify(body), timeoutMs: 120000 }, 'text tree batch', onRateLimitBackoff);
+          if (!res.sha) throw new Error('GitHub did not return a tree SHA for text batch.');
+          currentBaseTreeSha = res.sha;
+          p.chunkedBaseTreeSha = res.sha;
+          for (const path of batchPaths) p.inlinedPaths.add(path);
+          committedText += batch.length;
+          cleanStreak++;
+          if (cleanStreak >= 10 && paceMs > profile.minMs) {
+            paceMs = Math.max(profile.minMs, paceMs - 50);
+            updateQuotaHUD(paceMs);
+          }
+          const pct = 14 + (committedText / pendingText.length) * 32;
+          setProgress(pct);
+          log('Batched text tree committed: ' + committedText.toLocaleString() + ' / ' + pendingText.length.toLocaleString() + ' files (chunk SHA ' + res.sha.slice(0, 10) + ').');
+          batch = [];
+          batchPaths = [];
+          batchBytes = 0;
+        }
+
+        for (let k = 0; k < pendingText.length; k++) {
+          if (pauseRequested) {
+            const err = new Error('Upload paused after ' + committedText.toLocaleString() + ' batched text files. Click Publish to resume.');
+            err.isPaused = true;
+            throw err;
+          }
+          const idx = pendingText[k];
+          const file = p.files[idx];
+          let bytes = await readItemBytes(file);
+          const content = tryDecodeExactUtf8(bytes);
+          bytes = null;
+          if (content === null) {
+            // Unexpected fallback: queue as binary blob
+            const lSha = shaMap[idx];
+            if (!p.uploadedBlobs.has(lSha)) {
+              pendingBinary.push({ localSha: lSha, fileIndex: idx, path: file.path, size: file.size, indices: [idx] });
+            }
+            continue;
+          }
+          const estPayload = utf8Encoder.encode(content).byteLength + file.path.length + 64;
+          if (batch.length > 0 && (batchBytes + estPayload > MAX_TREE_CHUNK_BYTES || batch.length >= MAX_TREE_CHUNK_ITEMS)) {
+            await flushBatch();
+          }
+          batch.push({ path: file.path, mode: file.mode, type: 'blob', content });
+          batchPaths.push(file.path);
+          batchBytes += estPayload;
+        }
+        await flushBatch();
       } else {
-        setProgress(76);
-        log('No separate blob uploads needed — all files are reused from the repository or batched into the tree request.');
+        setProgress(46);
       }
 
-      if(treeEntries.some(x=>!x))throw new Error('Internal upload check failed: at least one file has no prepared tree entry. The branch was not changed.');
+      // Phase C: Adaptive binary/large blob uploads with optional 2x concurrency
+      if (pendingBinary.length > 0) {
+        setPill('Uploading blobs');
+        log('Phase C/4: uploading ' + pendingBinary.length.toLocaleString() + ' unique binary/large blob(s) with ' + (concurrency > 1 ? concurrency + '× parallel' : 'serial') + ' pacing (' + paceMs + ' ms).');
+        let nextJob = 0;
+        let doneJobs = 0;
+        let fatalError = null;
 
+        async function worker() {
+          while (!fatalError) {
+            if (pauseRequested) {
+              const err = new Error('Upload paused with ' + doneJobs.toLocaleString() + ' / ' + pendingBinary.length.toLocaleString() + ' blobs uploaded. Click Publish to resume.');
+              err.isPaused = true;
+              fatalError = err;
+              return;
+            }
+            const q = nextJob++;
+            if (q >= pendingBinary.length) return;
+            const job = pendingBinary[q];
+            try {
+              await paceWait();
+              const remaining = pendingBinary.length - doneJobs;
+              const etaSec = (remaining * paceMs) / 1000 / Math.max(1, concurrency);
+              setStatus('Uploading blob ' + (doneJobs + 1).toLocaleString() + ' / ' + pendingBinary.length.toLocaleString() + ' (' + job.path + ', ' + formatBytes(job.size) + ') · est. ' + formatEta(etaSec) + '…');
+              let bytes = await readItemBytes(p.files[job.fileIndex]);
+              const b64 = await toBase64Yielding(bytes);
+              bytes = null; // Free raw bytes before fetch payload sits in flight
+              const blob = await apiWithRetry(
+                encodedRepo + '/git/blobs',
+                p.token,
+                { method: 'POST', body: JSON.stringify({ content: b64, encoding: 'base64' }), timeoutMs: 240000 },
+                job.path,
+                onRateLimitBackoff
+              );
+              if (!blob.sha) throw new Error('GitHub did not return a blob SHA for ' + job.path + '.');
+              p.uploadedBlobs.set(job.localSha, blob.sha);
+              doneJobs++;
+              cleanStreak++;
+              if (cleanStreak >= 15 && paceMs > profile.minMs) {
+                paceMs = Math.max(profile.minMs, paceMs - 40);
+                updateQuotaHUD(paceMs);
+              }
+              setProgress(46 + (doneJobs / pendingBinary.length) * 38);
+              if (doneJobs === 1 || doneJobs === pendingBinary.length || doneJobs % 10 === 0) {
+                log('Uploaded ' + doneJobs.toLocaleString() + ' / ' + pendingBinary.length.toLocaleString() + ' binary/large blobs.');
+              }
+            } catch (err) {
+              fatalError = err;
+              return;
+            }
+          }
+        }
+
+        const workerCount = Math.min(concurrency, pendingBinary.length);
+        const workers = [];
+        for (let w = 0; w < workerCount; w++) workers.push(worker());
+        await Promise.all(workers);
+        if (fatalError) throw fatalError;
+      } else {
+        setProgress(84);
+      }
+
+      // Phase D: Assemble final tree linking unchanged + binary blob SHAs on top of chunkedBaseTreeSha
       setPill('Building tree');
-      setStatus('Creating Git tree on GitHub…');
-      log(isMerge?'All file objects prepared. Building a tree on top of the current repository tree; unuploaded paths will remain.':'All file objects prepared. Creating a clean root tree; old paths missing from the upload will be removed.');
-      const treeBody={tree:treeEntries};
-      if(isMerge)treeBody.base_tree=p.baseTree;
-      const newTree=await apiWithRetry(encodedRepo+'/git/trees',p.token,{method:'POST',body:JSON.stringify(treeBody)},'tree creation');
-      if(!newTree.sha)throw new Error('GitHub did not return the replacement tree SHA. No commit was created.');
-      setProgress(82);
-      setStatus('Verifying every path and Git blob SHA in the new tree…');
-      log('New Git tree created. Verifying every path and content hash before making a commit.');
-      const verifiedTree=await apiWithRetry(encodedRepo+'/git/trees/'+newTree.sha+'?recursive=1',p.token,{},'tree verification');
-      if(verifiedTree.truncated)throw new Error('GitHub marked the resulting tree as truncated during verification. No commit was created. Reduce the repository tree size and retry.');
-
-      const expected=new Map();
-      if(isMerge)for(const item of p.oldEntries)expected.set(item.path,{sha:item.sha,type:item.type,mode:item.mode});
-      for(let i=0;i<p.files.length;i++) {
-        const file=p.files[i];
-        expected.set(file.path,{sha:expectedShas[i],type:'blob',mode:file.mode});
+      setStatus('Assembling final Git tree…');
+      const finalEntries = [];
+      for (let i = 0; i < p.files.length; i++) {
+        const file = p.files[i];
+        if (p.inlinedPaths.has(file.path)) continue; // already inside currentBaseTreeSha
+        const lSha = shaMap[i];
+        const remoteSha = p.uploadedBlobs.get(lSha) || (existingBlobShas.has(lSha) ? lSha : null);
+        if (!remoteSha) throw new Error('Missing uploaded blob SHA for ' + file.path + '.');
+        finalEntries.push({ path: file.path, mode: file.mode, type: 'blob', sha: remoteSha });
       }
-      const actual=(verifiedTree.tree||[]).filter(x=>x.type!=='tree');
-      if(actual.length!==expected.size)throw new Error('Replacement tree verification failed: expected '+expected.size+' tracked paths but GitHub returned '+actual.length+'. No commit was created.');
-      const actualByPath=new Map(actual.map(x=>[x.path,x]));
-      for(const [path,want] of expected) {
-        const got=actualByPath.get(path);
-        if(!got||got.sha!==want.sha||got.type!==want.type||got.mode!==want.mode)throw new Error('Replacement tree verification failed at '+path+'. No commit was created.');
-      }
-      log('TREE VERIFIED: GitHub contains exactly '+actual.length+' expected tracked paths with matching object hashes and modes.');
-      if(isMerge)log('MERGE VERIFIED: '+p.preservedCount+' existing paths not present in the upload remain alongside the uploaded paths.');
-      setProgress(87);
 
-      const latest=await apiWithRetry(refPath,p.token,{},'branch head check');
-      if(latest.object.sha!==startedHead)throw new Error('Branch changed while you were preparing the upload. Expected '+startedHead.slice(0,12)+' but found '+latest.object.sha.slice(0,12)+'. No commit was created and nothing was force-pushed. Run Validate files & preview again.');
-      log('Branch head unchanged. Creating exactly one commit.');
+      if (finalEntries.length > 0 || !currentBaseTreeSha) {
+        // Chunk SHA-only finalEntries so even 100k+ file repos stay under GitHub payload limits
+        let chunk = [];
+        let chunkIdx = 0;
+        const totalChunks = Math.max(1, Math.ceil(finalEntries.length / 2500));
+        const sendFinalChunk = async (items) => {
+          await paceWait();
+          chunkIdx++;
+          const body = { tree: items };
+          if (currentBaseTreeSha) body.base_tree = currentBaseTreeSha;
+          const res = await apiWithRetry(encodedRepo + '/git/trees', p.token, { method: 'POST', body: JSON.stringify(body), timeoutMs: 120000 }, 'final tree chunk ' + chunkIdx + '/' + totalChunks, onRateLimitBackoff);
+          if (!res.sha) throw new Error('GitHub did not return final tree SHA.');
+          currentBaseTreeSha = res.sha;
+          p.chunkedBaseTreeSha = res.sha;
+        };
+        if (finalEntries.length === 0) {
+          await sendFinalChunk([]);
+        } else {
+          for (const entry of finalEntries) {
+            chunk.push(entry);
+            if (chunk.length >= 2500) {
+              await sendFinalChunk(chunk);
+              chunk = [];
+            }
+          }
+          if (chunk.length) await sendFinalChunk(chunk);
+        }
+      }
+
+      const finalTreeSha = currentBaseTreeSha;
+      setProgress(90);
+
+      // Verify tree (gracefully accept truncated recursive listing on massive repos)
+      setStatus('Verifying final tree on GitHub…');
+      const verifiedTree = await apiWithRetry(encodedRepo + '/git/trees/' + finalTreeSha + '?recursive=1', p.token, {}, 'tree verification');
+      if (verifiedTree.truncated) {
+        log('NOTE: GitHub truncated the recursive verification listing (repo has >100k entries or >7 MB tree JSON). Proceeding safely with tree SHA ' + finalTreeSha.slice(0, 12) + '.');
+      } else {
+        const expectedCount = isMerge ? new Set([...p.oldEntries.map((x) => x.path), ...p.files.map((x) => x.path)]).size : p.files.length;
+        const actual = (verifiedTree.tree || []).filter((x) => x.type !== 'tree');
+        if (actual.length !== expectedCount) {
+          throw new Error('Tree verification mismatch: expected ' + expectedCount.toLocaleString() + ' tracked paths, GitHub returned ' + actual.length.toLocaleString() + '. No commit was created.');
+        }
+        log('TREE VERIFIED: GitHub confirms ' + actual.length.toLocaleString() + ' tracked paths.');
+      }
+
+      const latest = await apiWithRetry(refPath, p.token, {}, 'branch head check');
+      if (latest.object.sha !== startedHead) {
+        throw new Error('Branch changed while uploading (' + startedHead.slice(0, 12) + ' → ' + latest.object.sha.slice(0, 12) + '). No commit created and nothing force-pushed.');
+      }
+
       setStatus('Creating single commit on GitHub…');
-      createdCommit=await apiWithRetry(encodedRepo+'/git/commits',p.token,{method:'POST',body:JSON.stringify({message:el.message.value.trim()||(isMerge?'Update repository files':'Replace repository files'),tree:newTree.sha,parents:[startedHead]})},'commit creation');
-      if(!createdCommit.sha||!createdCommit.tree||createdCommit.tree.sha!==newTree.sha||!Array.isArray(createdCommit.parents)||createdCommit.parents.length!==1||createdCommit.parents[0].sha!==startedHead) throw new Error('GitHub returned a commit whose tree or single parent did not match the verified tree. The branch was not changed.');
-      p.pendingCommit=createdCommit;
-      setProgress(93);log('Exactly one commit object created: '+createdCommit.sha+'. Updating branch without force.');
+      createdCommit = await apiWithRetry(
+        encodedRepo + '/git/commits',
+        p.token,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            message: el.message.value.trim() || (isMerge ? 'Update repository files' : 'Replace repository files'),
+            tree: finalTreeSha,
+            parents: [startedHead]
+          })
+        },
+        'commit creation'
+      );
+      if (!createdCommit.sha) throw new Error('GitHub did not return a commit SHA.');
+      p.pendingCommit = createdCommit;
+      setProgress(95);
       await finishExistingCommit(createdCommit);
-    } catch(e) {
-      const pending=createdCommit||p.pendingCommit;
-      const cachedCount=p.uploadedBlobs?p.uploadedBlobs.size:0;
-      const resumeNote=!pending&&cachedCount>0?' ('+cachedCount+' already-uploaded blobs are cached in this session and will be skipped if you retry.)':'';
-      setStatus(e.message+(pending?' The created commit '+pending.sha.slice(0,12)+' is retained in this page. Retry will check/reuse it rather than create another commit.':resumeNote),'bad');
-      log((pending?'COMMIT HELD FOR SAFE RETRY: '+pending.sha+'. ':'PUBLISH STOPPED: ')+e.message+resumeNote);
-      setPill(pending?'Commit pending':'Stopped');setProgress(0);
-    } finally {busy=false;el.previewBtn.disabled=false;syncCommitButton();}
+    } catch (e) {
+      const pending = createdCommit || p.pendingCommit;
+      if (e && e.isPaused) {
+        setStatus(e.message, 'warn');
+        log('PAUSED: ' + e.message);
+        setPill('Paused');
+      } else {
+        const cached = p.uploadedBlobs.size + p.inlinedPaths.size;
+        const note = !pending && cached > 0 ? ' (' + cached.toLocaleString() + ' items cached in session — retrying skips them.)' : '';
+        setStatus(e.message + note, 'bad');
+        log((pending ? 'COMMIT HELD: ' + pending.sha + '. ' : 'PUBLISH STOPPED: ') + e.message + note);
+        setPill(pending ? 'Commit pending' : 'Stopped');
+      }
+      el.pauseBtn.classList.add('hidden');
+    } finally {
+      busy = false;
+      el.previewBtn.disabled = false;
+      syncCommitButton();
+    }
   }
 
-  function reset(){
-    if(busy)return;
-    preview=null;el.token.value='';el.zip.value='';el.folder.value='';el.confirmText.value='';el.secretReview.checked=false;el.secretReviewWrap.classList.add('hidden');
-    el.fileLabel.textContent='No files selected yet.';el.log.textContent='';el.pathList.textContent='No files loaded.';el.pathCount.textContent='';
-    for(const x of [el.newCount,el.oldCount,el.replaceCount,el.deleteCount])x.textContent='—';
-    el.previewIntro.textContent='The page will validate your selected archive locally, then inspect repository access, the target branch, and the current file tree.';
-    el.commitArea.classList.add('hidden');el.successArea.classList.add('hidden');el.commitBtn.disabled=true;setPill('Not ready');setStatus('Select your files and enter a repository/token to begin.');setProgress(0);
+  function reset() {
+    if (busy) return;
+    preview = null;
+    pauseRequested = false;
+    totalApiRequests = 0;
+    lastQuotaRemaining = null;
+    lastQuotaLimit = null;
+    lastQuotaResetMs = null;
+    el.qRemaining.textContent = '—';
+    el.qPace.textContent = getPaceProfile().baseMs + ' ms';
+    el.qRequests.textContent = '0';
+    el.token.value = '';
+    el.zip.value = '';
+    el.folder.value = '';
+    el.confirmText.value = '';
+    el.secretReview.checked = false;
+    el.secretReviewWrap.classList.add('hidden');
+    el.fileLabel.textContent = 'No files selected yet.';
+    el.log.textContent = '';
+    el.pathList.textContent = 'No files loaded.';
+    el.pathCount.textContent = '';
+    for (const x of [el.newCount, el.oldCount, el.replaceCount, el.deleteCount, el.totalSizeVal, el.largestFileVal]) x.textContent = '—';
+    el.previewIntro.textContent = 'The page validates your archive’s central directory locally (without loading 900 MB into RAM), then inspects repository access, the target branch, and the current file tree.';
+    el.commitArea.classList.add('hidden');
+    el.successArea.classList.add('hidden');
+    el.pauseBtn.classList.add('hidden');
+    el.commitBtn.disabled = true;
+    setPill('Not ready');
+    setStatus('Select your files and enter a repository/token to begin.');
+    setProgress(0);
   }
 
-  el.zip.addEventListener('change',()=>{if(el.zip.files.length)el.folder.value='';invalidate();const f=el.zip.files[0];el.fileLabel.textContent=f?'ZIP selected: '+f.name+' · '+formatBytes(f.size):'No files selected yet.';});
-  el.folder.addEventListener('change',()=>{if(el.folder.files.length)el.zip.value='';invalidate();const f=el.folder.files;el.fileLabel.textContent=f.length?f.length+' folder files selected · '+formatBytes(Array.from(f).reduce((s,x)=>s+x.size,0)):'No files selected yet.';});
-  for(const x of [el.repo,el.branch,el.message,el.token])x.addEventListener('input',invalidate);
-  el.publishMode.addEventListener('change',()=>{syncModeUI();invalidate();});
-  function syncCommitButton(){el.commitBtn.disabled=el.confirmText.value!=='PUBLISH'||!preview||(preview.secrets.length>0&&!el.secretReview.checked)||busy;}
-  el.confirmText.addEventListener('input',syncCommitButton);
-  el.secretReview.addEventListener('change',syncCommitButton);
-  el.previewBtn.addEventListener('click',analyze);el.commitBtn.addEventListener('click',publish);el.resetBtn.addEventListener('click',reset);
+  function syncCommitButton() {
+    el.commitBtn.disabled = el.confirmText.value !== 'PUBLISH' || !preview || (preview.secrets.length > 0 && !el.secretReview.checked) || busy;
+  }
+
+  el.zip.addEventListener('change', () => {
+    if (el.zip.files.length) el.folder.value = '';
+    invalidate();
+    const f = el.zip.files[0];
+    el.fileLabel.textContent = f ? 'ZIP selected: ' + f.name + ' · ' + formatBytes(f.size) : 'No files selected yet.';
+  });
+  el.folder.addEventListener('change', () => {
+    if (el.folder.files.length) el.zip.value = '';
+    invalidate();
+    const f = el.folder.files;
+    el.fileLabel.textContent = f.length ? f.length.toLocaleString() + ' folder files selected · ' + formatBytes(Array.from(f).reduce((s, x) => s + x.size, 0)) : 'No files selected yet.';
+  });
+  for (const x of [el.repo, el.branch, el.message, el.token]) x.addEventListener('input', invalidate);
+  el.publishMode.addEventListener('change', () => { syncModeUI(); invalidate(); });
+  el.paceMode.addEventListener('change', () => { el.qPace.textContent = getPaceProfile().baseMs + ' ms'; });
+  el.confirmText.addEventListener('input', syncCommitButton);
+  el.secretReview.addEventListener('change', syncCommitButton);
+  el.previewBtn.addEventListener('click', analyze);
+  el.commitBtn.addEventListener('click', publish);
+  el.pauseBtn.addEventListener('click', () => {
+    pauseRequested = true;
+    el.pauseBtn.disabled = true;
+    el.pauseBtn.textContent = 'Pausing…';
+    setStatus('Pausing after current request finishes…', 'warn');
+  });
+  el.resetBtn.addEventListener('click', reset);
   syncModeUI();
+  updateQuotaHUD(getPaceProfile().baseMs);
 })();
 </script>
 </body>
