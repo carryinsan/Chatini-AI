@@ -235,7 +235,7 @@ assert(extContentJs.includes('escapeHtml(payload.modelId'), 'chrome-extension/co
 
 // 9. app.html security, UX, sync, KaTeX, v5/v6 bridge, and Defect #7/#8/#9/#11/#12/#14/#19/#20/#21/#22 checks
 const appHtml = appHtmlRaw;
-assert(!appHtml.includes('arix-shield.vercel.app/arix-client.js'), 'Broken external arix-shield.vercel.app script tag removed from app.html');
+assert(appHtml.includes('arix-shield.vercel.app/arix-client.js') && appHtml.includes('ARIX_LIVE_BxiN8O5cpFAuP3pP00UnLQRa'), 'ArixShield client script tag integrated in app.html');
 assert(!appHtml.includes('Live Custom UI'), 'app.html does not output "Live Custom UI" label in chat');
 assert(appHtml.includes('renderMathInElement') && appHtml.includes('auto-render.min.js'), 'KaTeX auto-render injected into <arix_canvas>');
 assert(!appHtml.includes('${t.task}'), 'Sentinel task rendering does not interpolate t.task into innerHTML');

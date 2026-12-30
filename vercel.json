@@ -72,7 +72,7 @@
   "functions": {
     "api/[...path].js": {
       "maxDuration": 60,
-      "includeFiles": "{.nexus/api/**,lib/**}"
+      "includeFiles": "{.nexus/api/**,lib/**,security/**}"
     }
   },
   "rewrites": [
@@ -118,6 +118,10 @@
     },
     {
       "source": "/lib/arix-shield/(.*)",
+      "destination": "/api/_blocked"
+    },
+    {
+      "source": "/security/(.*)",
       "destination": "/api/_blocked"
     },
     {

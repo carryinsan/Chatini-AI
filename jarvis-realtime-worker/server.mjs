@@ -11,6 +11,15 @@
  *  - Upgraded 60s Proactive Watcher: fires due Redis reminders (`reminders:<userId>`), pre-meeting briefs & 02:00 AM consolidation
  *  - Hardened CORS allowlist (reflects trusted origins cleanly while preserving APK & daemon connectivity)
  */
+import { createLocalRamShield } from './security/arix-local-ram-shield.mjs';
+
+export const ramShield = createLocalRamShield({ mode: 'shadow', freezeIntrinsics: true });
+const ARIX_SHIELD_CONFIG = Object.freeze({
+  endpoint: 'https://arix-shield.vercel.app/api/shield',
+  frontendKey: 'ARIX_LIVE_BxiN8O5cpFAuP3pP00UnLQRa',
+  secretKey: 'ARIX_SECRET_JIqI-v702YeJZzRZSGiV9wCbD3089u5sQZDVcPt4djQ',
+  canaryKey: 'ARIX_CANARY_Uv_aG1V_U7mi0bbMuJ3RiRS6'
+});
 import http from 'node:http';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -655,7 +664,16 @@ function sendJson(req, res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer((req, res) => {
+  req.ramShield = ramShield;
+  ramShield.middleware(req, res, () => {
+    handleWorkerHttp(req, res).catch((err) => {
+      try { sendJson(req, res, 500, { ok: false, error: err?.message || 'Internal error' }); } catch {}
+    });
+  });
+});
+
+async function handleWorkerHttp(req, res) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': getCorsOrigin(req),
@@ -690,6 +708,17 @@ const server = http.createServer(async (req, res) => {
       agoraAppId: getAgoraAppId()
     });
   }
+
+  // ArixShield Cloud Inspect (4-line unified inspect, 900ms fail-open)
+  try {
+    const a = await fetch(ARIX_SHIELD_CONFIG.endpoint, {
+      method: 'POST',
+      signal: AbortSignal.timeout(900),
+      headers: { 'Content-Type': 'application/json', 'X-Arix-Server-Key': ARIX_SHIELD_CONFIG.secretKey },
+      body: JSON.stringify({ action: 'inspect', method: req.method, path: req.url, ip: req.socket?.remoteAddress, headers: req.headers })
+    }).then(r => r.json());
+    if (a && a.allowed === false) return sendJson(req, res, a.status || 403, a.body || { error: 'Blocked' });
+  } catch {}
 
   // V45: Authenticated Internal Mesh & Proactive Push Bridge from Vercel Serverless
   if (url.pathname === '/mesh-push' && req.method === 'POST') {
@@ -964,7 +993,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   return sendJson(req, res, 404, { ok: false, error: 'Not found' });
-});
+}
 
 // ── 5b. Twilio Media Streams Real-Time Voice Pipeline (/twilio-stream) ──────
 const twilioStreams = new Map();

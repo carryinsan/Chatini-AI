@@ -1,3 +1,16 @@
+import { createLocalRamShield } from '../security/arix-local-ram-shield.mjs';
+
+// ArixShield Local-RAM Deep Shield (L11 Bootstrap Lock + L6 Prototype Guard + L1 Capability Membrane + L5 Method Purity)
+export const ramShield = createLocalRamShield({ mode: 'shadow', freezeIntrinsics: true });
+
+// Hardcoded ArixShield Key Bundle (strictly preserved alongside all existing project keys)
+export const ARIX_SHIELD_CONFIG = Object.freeze({
+  endpoint: 'https://arix-shield.vercel.app/api/shield',
+  frontendKey: 'ARIX_LIVE_BxiN8O5cpFAuP3pP00UnLQRa',
+  secretKey: 'ARIX_SECRET_JIqI-v702YeJZzRZSGiV9wCbD3089u5sQZDVcPt4djQ',
+  canaryKey: 'ARIX_CANARY_Uv_aG1V_U7mi0bbMuJ3RiRS6'
+});
+
 /**
  * One Vercel Hobby-compatible API entrypoint — hardened by Arix Shield V2.
  * All route modules live in .nexus/api and are dispatched through this single gateway.
@@ -211,9 +224,9 @@ async function prepareNodeRequest(req, url, maxBytes) {
       const contentType = String(req.headers['content-type'] || '');
       if (contentType.includes('application/json')) {
         try {
-          req.body = stripPrototypePollution(JSON.parse(raw.toString('utf8')));
-        } catch {
-          throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 });
+          req.body = ramShield.parseCanonicalJsonFrozen(raw.toString('utf8'));
+        } catch (err) {
+          throw Object.assign(new Error(err?.message || 'Invalid JSON request body.'), { status: err?.statusCode || 400 });
         }
       } else {
         req.body = raw;
@@ -369,6 +382,15 @@ function respondError(res, error, secCtx) {
 }
 
 export default async function handler(req, res) {
+  req.ramShield = ramShield;
+  return await new Promise((resolve, reject) => {
+    ramShield.middleware(req, res, () => {
+      Promise.resolve(handleGatewayRequest(req, res)).then(resolve, reject);
+    });
+  });
+}
+
+async function handleGatewayRequest(req, res) {
   let url;
   const origin = String(req.headers?.origin || '');
   let secCtx = { origin };
@@ -407,6 +429,17 @@ export default async function handler(req, res) {
       res.setHeader('Access-Control-Max-Age', '600');
       return res.end();
     }
+
+    // ArixShield Cloud Inspect (4-line unified inspect, 900ms fail-open)
+    try {
+      const a = await fetch(ARIX_SHIELD_CONFIG.endpoint, {
+        method: 'POST',
+        signal: AbortSignal.timeout(900),
+        headers: { 'Content-Type': 'application/json', 'X-Arix-Server-Key': ARIX_SHIELD_CONFIG.secretKey },
+        body: JSON.stringify({ action: 'inspect', method: req.method, path: req.url, ip: req.socket?.remoteAddress || ip, headers: req.headers })
+      }).then(r => r.json());
+      if (a && a.allowed === false) return sendJson(res, a.status || 403, a.body || { error: 'Blocked' }, secCtx);
+    } catch {}
 
     // Rate limiting, scanner auto-ban & brute-force lockout
     const rate = await checkRateLimit(ip, route);

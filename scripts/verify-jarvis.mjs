@@ -2553,8 +2553,8 @@ assert(
     {
       const appHtmlV462 = fs.readFileSync('app.html', 'utf8');
       assert(
-        !appHtmlV462.includes('arix-shield.vercel.app/arix-client.js'),
-        'V46.2 Live Fix #4: app.html removes broken external arix-shield.vercel.app/arix-client.js script tag'
+        appHtmlV462.includes('arix-shield.vercel.app/arix-client.js') && appHtmlV462.includes('ARIX_LIVE_BxiN8O5cpFAuP3pP00UnLQRa'),
+        'ArixShield integration: app.html includes arix-shield.vercel.app/arix-client.js with live key'
       );
       assert(
         appHtmlV462.includes("async function connectGoogle()") &&
